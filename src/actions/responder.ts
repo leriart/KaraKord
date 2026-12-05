@@ -776,7 +776,7 @@ export class ResponseService {
     };
     const first = firstSegment.text;
     const messageIds: string[] = [];
-    const allowed = allowedMentions(verdict, authorId, allowMention, [...resolvedMentions.values()]);
+    const allowed = allowedMentions(verdict, authorId, allowMention, [...resolvedMentions.keys()]);
     const channel = message.channel;
     if (!('send' in channel)) {
       return { sent: false, text, latencyMs: Date.now() - started, messageIds, voiceNote: false, proposals: extracted.proposals.length };
@@ -1315,8 +1315,10 @@ function allowedMentions(
   allowMention: boolean,
   extraUsers: string[] = [],
 ): MessageMentionOptions {
-  const users = new Set<string>(extraUsers);
-  if (allowMention) users.add(authorId);
+  const users = new Set<string>(
+    extraUsers.filter((id) => /^\d{15,25}$/.test(id)),
+  );
+  if (allowMention && /^\d{15,25}$/.test(authorId)) users.add(authorId);
   return { parse: [], users: [...users], repliedUser: false };
 }
 

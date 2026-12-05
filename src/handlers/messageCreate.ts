@@ -764,7 +764,7 @@ export async function handleMessageCreate(
   // El cooldown largo queda para intervenciones proactivas; si la misma
   // persona sigue con algo sustantivo, basta una pausa breve.
   const conversationFollowUp =
-    continuingConversation && hasSubstantiveText(rawText) && !looksLikeClosure(rawText);
+    continuingConversation && !looksLikeClosure(rawText) && rawText.trim().length >= 3;
   const effectiveReplyCooldownMs = conversationFollowUp
     ? Math.min(settings.participation.replyCooldownMs, 6_000)
     : settings.participation.replyCooldownMs;
@@ -929,9 +929,8 @@ export async function handleMessageCreate(
   if (
     canRespond &&
     decision.action === 'silent' &&
-    continuingConversation &&
-    !hardDirect &&
-    hasSubstantiveText(rawText)
+    conversationFollowUp &&
+    !hardDirect
   ) {
     decision = {
       action: 'reply',

@@ -354,6 +354,25 @@ describe('ResponseService', () => {
     expect(fake.sent[0]?.content).not.toContain('CAPABILITY_PROPOSAL');
   });
 
+  it('menciona por ID y no manda nombres en allowedMentions', async () => {
+    const { responder } = build('{"text":"Hola SeraphyneVT","voice":false,"mention":false,"mentions":["SeraphyneVT"]}');
+    const fake = createFakeMessage({ mentioned: true });
+    const guild = (fake.message as unknown as { guild: Record<string, unknown> }).guild;
+    guild.members = {
+      cache: new Map([
+        ['123456789012345678', {
+          id: '123456789012345678',
+          user: { username: 'SeraphyneVT' },
+          displayName: 'SeraphyneVT',
+          nickname: 'Seraphyne',
+        }],
+      ]),
+    };
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    const options = fake.sent[0]?.options as { allowedMentions?: { users?: string[] } };
+    expect(options.allowedMentions?.users).toEqual(['123456789012345678']);
+  });
+
   it('no publica NO_REPLY como mensaje', async () => {
     const { responder } = build('NO_REPLY');
     const fake = createFakeMessage({ mentioned: true });
