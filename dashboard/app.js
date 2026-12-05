@@ -1430,12 +1430,15 @@ async function renderUsers(main) {
       <form data-form="user-create" class="grid two" autocomplete="off" data-form-type="other">
         <input type="text" name="__autofill_user" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
         <input type="password" name="__autofill_pass" autocomplete="new-password" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
-        <label class="field"><span>Usuario</span><input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" readonly onfocus="this.readOnly=false" data-lpignore="true" data-1p-ignore="true" /></label>
-        <label class="field"><span>Contraseña (mínimo 8)</span><input name="password" type="password" required minlength="8" autocomplete="new-password" readonly onfocus="this.readOnly=false" data-lpignore="true" data-1p-ignore="true" /></label>
+        <label class="field"><span>Usuario</span><input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" readonly data-unlock data-lpignore="true" data-1p-ignore="true" /></label>
+        <label class="field"><span>Contraseña (mínimo 8)</span><input name="password" type="password" required minlength="8" autocomplete="new-password" readonly data-unlock data-lpignore="true" data-1p-ignore="true" /></label>
         <label class="field"><span>Rol</span><select name="role"><option value="viewer">viewer</option><option value="admin">admin</option><option value="owner">owner</option></select></label>
         <div style="align-self:end"><button class="btn primary" type="submit">Crear</button></div>
       </form>
     </div>`;
+  main.querySelectorAll('input[data-unlock]').forEach((input) => {
+    input.addEventListener('focus', () => { input.readOnly = false; }, { once: true });
+  });
 }
 
 // -------------------------------------------------------------- event wiring
