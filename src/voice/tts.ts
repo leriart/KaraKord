@@ -1,0 +1,458 @@
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
+import { join } from 'node:path';
+import type { TtsConfig } from '../config.js';
+import type { Logger } from '../logger.js';
+import { sha256, stripEmojis, stripMarkdown, truncate } from '../util/text.js';
+import { runCommand, type CommandRunner } from './process.js';
+import { pcmToWav } from './audio.js';
+import { humanizeSpeech, type SpeechStyle } from './prosody.js';
+
+export interface TtsResult {
+  path: string;
+  durationMs: number;
+  voiceMessage: boolean;
+  provider: string;
+  cached: boolean;
+  waveform?: string;
+}
+
+export interface TtsServiceOptions {
+  getConfig: () => TtsConfig;
+  logger: Logger;
+  fetchImpl?: typeof fetch;
+  runner?: CommandRunner;
+  cacheDir?: string;
+}
+
+export interface SynthesizeOptions {
+  rate?: string;
+  pitch?: string;
+  volume?: string;
+  style?: SpeechStyle;
+  /**
+   * `false` conserva el comportamiento anterior (sin expandir abreviaturas ni
+   * insertar pausas). Por defecto se aplica prosodia.
+   */
+  prosody?: boolean;
+}
+
+interface EdgeProsody {
+  rate: string;
+  pitch: string;
+  volume: string;
+}
+
+const OGG_MAGIC = Buffer.from('OggS');
+const RIFF_MAGIC = Buffer.from('RIFF');
+
+export class TtsService {
+  private readonly fetchImpl: typeof fetch;
+  private readonly runner: CommandRunner;
+  private readonly cacheDir: string;
+
+  constructor(private readonly options: TtsServiceOptions) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.runner = options.runner ?? runCommand;
+    this.cacheDir = options.cacheDir ?? options.getConfig().cacheDir;
+  }
+
+  get enabled(): boolean {
+    return this.options.getConfig().provider !== 'none';
+  }
+
+  async synthesize(
+    text: string,
+    overrideVoice?: string,
+    options: SynthesizeOptions = {},
+  ): Promise<TtsResult> {
+    const config = this.options.getConfig();
+    if (config.provider === 'none') throw new Error('TTS no configurado');
+    const script =
+      options.prosody === false
+        ? null
+        : humanizeSpeech(text, { style: options.style, maxChars: config.maxChars });
+    const clean = sanitizeTtsText(script?.text ?? text, config.maxChars);
+    if (!clean) throw new Error('No hay texto para sintetizar');
+    const voice = overrideVoice ?? config.voice;
+    const edgeProsody = resolveEdgeProsody(config, script, options);
+    const key = sha256(
+      `${config.provider}|${voice}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
+    );
+    const target = join(this.cacheDir, `${key}.ogg`);
+    const metaPath = join(this.cacheDir, `${key}.json`);
+    await mkdir(this.cacheDir, { recursive: true });
+
+    if (await exists(target)) {
+      const durationMs = await this.durationMs(target, config.ffprobe);
+      const waveform = await this.waveform(target, config.ffmpeg);
+      return { path: target, durationMs, voiceMessage: true, provider: config.provider, cached: true, waveform };
+    }
+
+    const tempDir = join(this.cacheDir, `tmp-${key}`);
+    await mkdir(tempDir, { recursive: true });
+    try {
+      let audio: Buffer;
+      let format: 'ogg' | 'wav' | 'mp3';
+      switch (config.provider) {
+        case 'edge':
+          audio = await this.edge(clean, config, voice, tempDir, edgeProsody);
+          format = 'mp3';
+          break;
+        case 'piper':
+          audio = await this.piper(clean, config, tempDir);
+          format = 'wav';
+          break;
+        case 'elevenlabs':
+          audio = await this.elevenLabs(clean, config, voice);
+          format = sniffFormat(audio);
+          break;
+        case 'http':
+          audio = await this.http(clean, config, voice);
+          format = sniffFormat(audio);
+          break;
+        case 'openai':
+          audio = await this.openai(clean, config, voice);
+          format = sniffFormat(audio);
+          break;
+        case 'abacus':
+          audio = await this.abacus(clean, config, voice);
+          format = sniffFormat(audio);
+          break;
+        default:
+          throw new Error(`Proveedor TTS desconocido: ${config.provider}`);
+      }
+
+      if (format === 'ogg' && audio.subarray(0, 4).equals(OGG_MAGIC)) {
+        await writeFile(target, audio);
+      } else {
+        const inputPath = join(tempDir, `input.${format}`);
+        await writeFile(inputPath, audio);
+        const convert = await this.runner(
+          config.ffmpeg,
+          [
+            '-y',
+            '-i',
+            inputPath,
+            '-c:a',
+            'libopus',
+            '-b:a',
+            '48k',
+            '-ar',
+            '48000',
+            '-ac',
+            '1',
+            target,
+          ],
+          { timeoutMs: 30_000 },
+        );
+        if (convert.code !== 0) throw new Error(`ffmpeg fallo: ${convert.stderr.slice(0, 300)}`);
+      }
+
+      const durationMs = await this.durationMs(target, config.ffprobe);
+      const waveform = await this.waveform(target, config.ffmpeg);
+      await writeFile(
+        metaPath,
+        JSON.stringify({
+          provider: config.provider,
+          voice,
+          text: clean,
+          prosody: edgeProsody,
+          style: options.style ?? null,
+          durationMs,
+          at: Date.now(),
+        }),
+        'utf8',
+      );
+      return { path: target, durationMs, voiceMessage: true, provider: config.provider, cached: false, waveform };
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  async cleanup(maxAgeMs = 30 * 24 * 60 * 60 * 1_000): Promise<number> {
+    const { readdir } = await import('node:fs/promises');
+    let removed = 0;
+    try {
+      const files = await readdir(this.cacheDir);
+      const cutoff = Date.now() - maxAgeMs;
+      for (const file of files) {
+        const path = join(this.cacheDir, file);
+        try {
+          const info = await stat(path);
+          if (info.isFile() && info.mtimeMs < cutoff) {
+            await rm(path, { force: true });
+            removed += 1;
+          }
+        } catch {
+          // archivo removido por otro proceso
+        }
+      }
+    } catch {
+      // cache inexistente
+    }
+    return removed;
+  }
+
+  private async edge(
+    text: string,
+    config: TtsConfig,
+    voice: string,
+    tempDir: string,
+    prosody: EdgeProsody,
+  ): Promise<Buffer> {
+    const { EdgeTTS } = await import('node-edge-tts');
+    const lang = voice.split('-').slice(0, 2).join('-') || 'es-AR';
+    const tts = new EdgeTTS({
+      voice,
+      lang,
+      outputFormat: 'audio-24khz-96kbitrate-mono-mp3',
+      pitch: prosody.pitch,
+      rate: prosody.rate,
+      volume: prosody.volume,
+      saveSubtitles: false,
+      timeout: 20_000,
+    });
+    const out = join(tempDir, 'edge.mp3');
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await tts.ttsPromise(text, out);
+        return await readFile(out);
+      } catch (error) {
+        lastError = error;
+        const message = error instanceof Error ? error.message : String(error);
+        if (!message.includes('429') || attempt === 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 1_200 * (attempt + 1)));
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Edge TTS falló');
+  }
+
+  private async piper(text: string, config: TtsConfig, tempDir: string): Promise<Buffer> {
+    if (!config.piperModel) throw new Error('Falta KARAKORD_TTS_PIPER_MODEL');
+    const wav = join(tempDir, 'piper.wav');
+    const args = ['--model', config.piperModel, '--output_file', wav];
+    if (config.piperSpeaker) args.push('--speaker', config.piperSpeaker);
+    const result = await this.runner(config.piperBin, args, { input: text, timeoutMs: 60_000 });
+    if (result.code !== 0) throw new Error(`piper fallo: ${result.stderr.slice(0, 300)}`);
+    return readFile(wav);
+  }
+
+  private async elevenLabs(text: string, config: TtsConfig, voice: string): Promise<Buffer> {
+    if (!config.elevenLabsApiKey) throw new Error('Falta KARAKORD_TTS_ELEVENLABS_API_KEY');
+    const voiceId = config.elevenLabsVoiceId ?? voice;
+    const response = await this.fetchImpl(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=opus_48000_64`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'xi-api-key': config.elevenLabsApiKey,
+          accept: 'audio/ogg',
+        },
+        body: JSON.stringify({
+          text,
+          model_id: config.elevenLabsModel,
+          voice_settings: { stability: 0.45, similarity_boost: 0.75 },
+        }),
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    if (!response.ok) throw new Error(`ElevenLabs HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  private async http(text: string, config: TtsConfig, voice: string): Promise<Buffer> {
+    if (!config.httpUrl) throw new Error('Falta KARAKORD_TTS_HTTP_URL');
+    const response = await this.fetchImpl(config.httpUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(config.httpToken ? { authorization: `Bearer ${config.httpToken}` } : {}),
+      },
+      body: JSON.stringify({ text, voice }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`TTS HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  /**
+   * Compatible con OpenAI `/v1/audio/speech` (Speaches, Kokoro-FastAPI,
+   * LocalAI, etc.). Pide WAV para poder convertirlo a Ogg/Opus con ffmpeg.
+   */
+  private async openai(text: string, config: TtsConfig, voice: string): Promise<Buffer> {
+    if (!config.httpUrl) throw new Error('Falta KARAKORD_TTS_HTTP_URL');
+    const response = await this.fetchImpl(config.httpUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(config.httpToken ? { authorization: `Bearer ${config.httpToken}` } : {}),
+      },
+      body: JSON.stringify({
+        model: config.httpModel || 'tts-1',
+        input: text,
+        voice,
+        response_format: 'wav',
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) throw new Error(`TTS OpenAI HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  /**
+   * Abacus.AI RouteLLM: el TTS vive en `/v1/chat/completions`, con
+   * `modalities: ["text", "audio"]`. La respuesta trae el audio en base64
+   * dentro de `choices[0].message.audio.data`.
+   */
+  private async abacus(text: string, config: TtsConfig, voice: string): Promise<Buffer> {
+    if (!config.httpUrl) throw new Error('Falta KARAKORD_TTS_HTTP_URL');
+    if (!config.httpToken) throw new Error('Falta KARAKORD_TTS_HTTP_TOKEN (API key de Abacus)');
+    const model =
+      config.httpModel && config.httpModel !== 'tts-1' ? config.httpModel : 'gpt-audio-mini';
+    const style = config.abacusStyle?.trim();
+    const instruction = style
+      ? `Decí el siguiente texto ${style}, sin agregar nada:\n\n${text}`
+      : `Lee el siguiente texto en voz alta, sin agregar nada más:\n\n${text}`;
+    const response = await this.fetchImpl(config.httpUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${config.httpToken}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          {
+            role: 'user',
+            content: instruction,
+          },
+        ],
+        modalities: ['text', 'audio'],
+        audio: { voice, format: 'wav' },
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) throw new Error(`TTS Abacus HTTP ${response.status}`);
+    const payload = (await response.json()) as {
+      choices?: Array<{
+        message?: {
+          audio?: { data?: unknown; format?: unknown };
+          audios?: Array<{ data?: unknown; format?: unknown }>;
+        };
+      }>;
+    };
+    const message = payload.choices?.[0]?.message;
+    const audio = message?.audio ?? message?.audios?.find((item) => typeof item?.data === 'string');
+    const raw = audio?.data;
+    if (typeof raw !== 'string' || !raw.trim()) throw new Error('TTS Abacus sin audio');
+    const base64 = raw.includes(',') ? raw.slice(raw.indexOf(',') + 1) : raw;
+    const bytes = Buffer.from(base64, 'base64');
+    const format = typeof audio?.format === 'string' ? audio.format.toLowerCase() : '';
+    // Gemini TTS devuelve PCM L16 crudo (24 kHz, mono); el resto ya viene
+    // en un contenedor que `sniffFormat` puede reconocer.
+    if (format === 'l16' || format === 'pcm' || format === 's16le') {
+      return pcmToWav(bytes, 24_000, 1);
+    }
+    return bytes;
+  }
+
+  private async waveform(path: string, ffmpeg: string): Promise<string | undefined> {
+    let dir: string | undefined;
+    try {
+      dir = await mkdtemp(join(tmpdir(), 'karakord-wave-'));
+      const pcmPath = join(dir, 'audio.pcm');
+      await promisify(execFile)(ffmpeg, ['-y', '-i', path, '-ac', '1', '-ar', '16000', '-f', 's16le', pcmPath], {
+        timeout: 15_000,
+      });
+      const pcm = await readFile(pcmPath);
+      const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2);
+      const peaks = 256;
+      const segment = Math.max(1, Math.floor(samples.length / peaks));
+      const bytes = Buffer.alloc(peaks);
+      for (let i = 0; i < peaks; i += 1) {
+        let peak = 0;
+        const start = i * segment;
+        const end = Math.min(start + segment, samples.length);
+        for (let j = start; j < end; j += 1) {
+          const value = Math.abs(samples[j] ?? 0);
+          if (value > peak) peak = value;
+        }
+        bytes[i] = Math.round((peak / 32768) * 255);
+      }
+      return bytes.toString('base64');
+    } catch {
+      return undefined;
+    } finally {
+      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  private async durationMs(path: string, ffprobe: string): Promise<number> {
+    try {
+      const result = await this.runner(
+        ffprobe,
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', path],
+        { timeoutMs: 5_000 },
+      );
+      const seconds = Number(result.stdout.trim());
+      return Number.isFinite(seconds) ? Math.round(seconds * 1_000) : 0;
+    } catch (error) {
+      this.options.logger.debug({ err: error }, 'No se pudo medir el audio');
+      return 0;
+    }
+  }
+}
+
+function resolveEdgeProsody(
+  config: TtsConfig,
+  script: ReturnType<typeof humanizeSpeech> | null,
+  options: SynthesizeOptions,
+): EdgeProsody {
+  const styled = options.style !== undefined ? script : null;
+  const rate = options.rate ?? styled?.rate ?? config.edgeRate;
+  const pitch = options.pitch ?? styled?.pitch ?? config.edgePitch;
+  const volume = options.volume ?? styled?.volume ?? '+0%';
+  return {
+    rate: validEdgeValue(rate, '%', config.edgeRate),
+    pitch: validEdgeValue(pitch, 'Hz', config.edgePitch),
+    volume: validEdgeValue(volume, '%', '+0%'),
+  };
+}
+
+function validEdgeValue(value: string, unit: '%' | 'Hz', fallback: string): string {
+  return new RegExp(`^[+-]\\d+(?:\\.\\d+)?${unit === '%' ? '%' : 'Hz'}$`).test(value)
+    ? value
+    : fallback;
+}
+
+export function sanitizeTtsText(text: string, maxChars = 500): string {
+  const clean = stripEmojis(stripMarkdown(text))
+    .replace(/<@!?\d+>/g, '')
+    .replace(/<@&\d+>/g, '')
+    .replace(/<#\d+>/g, '')
+    .replace(/@(everyone|here)/gi, '')
+    .replace(/\b\d{15,25}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return truncate(clean, maxChars, '').trim();
+}
+
+export function sniffFormat(buffer: Buffer): 'ogg' | 'wav' | 'mp3' {
+  if (buffer.subarray(0, 4).equals(OGG_MAGIC)) return 'ogg';
+  if (buffer.subarray(0, 4).equals(RIFF_MAGIC)) return 'wav';
+  return 'mp3';
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    const info = await stat(path);
+    return info.isFile() && info.size > 0;
+  } catch {
+    return false;
+  }
+}

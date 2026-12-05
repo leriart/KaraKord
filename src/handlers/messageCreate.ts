@@ -1,0 +1,1333 @@
+import { ChannelType, type Client, type Message } from 'discord.js';
+import { basename } from 'node:path';
+import {
+  decideContextually,
+  isAddressedToBot,
+  mentionsPersona,
+  type ChannelPolicy,
+  type ParticipationCapabilities,
+} from '../filter/participation.js';
+import { formatParticipationHistory, summarizeChannelActivity } from '../filter/conversation.js';
+import { enrichMessage } from '../actions/attachments.js';
+import { describeMentions } from '../actions/mentions.js';
+import { referenceContext } from '../actions/reference.js';
+import {
+  createInvite,
+  createNativePoll,
+  forwardMessage,
+  pinMessage,
+  unpinMessage,
+} from '../actions/discordActions.js';
+import type { GifService } from '../actions/gifs.js';
+import { MEME_TEMPLATES, type MemeService } from '../actions/memes.js';
+import { extractUrls, fetchLinkPreview } from '../actions/links.js';
+import { buildMemeUrl, searchTenorGif } from '../actions/media.js';
+import { reactToMessage } from '../actions/reactions.js';
+import { listGuildEmojis } from '../actions/emojis.js';
+import { listGuildStickers } from '../actions/stickers.js';
+import type { VoiceManager } from '../voice/manager.js';
+import type { SttService } from '../voice/stt.js';
+import { isQuietNow } from '../util/ids.js';
+import { truncate } from '../util/text.js';
+import { extractFacts } from '../memory/facts.js';
+import { extractCommitments, extractConsentHints, extractProfileHints } from '../human/signals.js';
+import { relationshipDelta } from '../human/feedback.js';
+import { estimateEnergy, moodForEnergy } from '../human/mood.js';
+import { shouldLateReply } from '../human/rhythm.js';
+import type { TypingTracker } from '../human/perception.js';
+import { BurstCoordinator } from './burst.js';
+import type { MemoryStore } from '../memory/store.js';
+import type { SocialMemory } from '../memory/social.js';
+import type { CostService } from '../observability/cost.js';
+import type { Metrics } from '../observability/metrics.js';
+import type { SettingsService } from '../settings/service.js';
+import type { Logger } from '../logger.js';
+import type { ResponseOptions, ResponseService } from '../actions/responder.js';
+import type { AgentService } from '../agent/service.js';
+import type { ReminderService } from '../scheduler/reminders.js';
+import { inspectMessage } from '../actions/moderation.js';
+import { checkAccess } from '../security/access.js';
+import type { Brain } from '../brain/types.js';
+import type { AppConfig } from '../config.js';
+
+export interface ScheduledReplyInput {
+  messageId: string;
+  channelId: string;
+  guildId?: string;
+  authorId: string;
+  createdAt: number;
+  delayMs: number;
+  options: ResponseOptions;
+  proactive?: boolean;
+}
+
+export interface HandlerDeps {
+  client: Client;
+  brain: Brain;
+  /** Cerebro especializado para decidir participación; si falta, usa `brain`. */
+  judgeBrain?: Brain;
+  memory: MemoryStore;
+  social?: SocialMemory;
+  settings: SettingsService;
+  cost: CostService;
+  metrics: Metrics;
+  responder: ResponseService;
+  agent?: AgentService;
+  gifs?: GifService;
+  memes?: MemeService;
+  reminders?: ReminderService;
+  logger: Logger;
+  config: AppConfig;
+  voice?: VoiceManager;
+  stt?: SttService;
+  ffmpeg?: string;
+  fetchImpl?: typeof fetch;
+  scheduleReply?: (input: ScheduledReplyInput) => void;
+  typingTracker?: TypingTracker;
+  /** Agrupa mensajes seguidos de la misma persona. */
+  bursts?: BurstCoordinator;
+}
+
+const STABLE_GLOBAL_PREDICATES = new Set([
+  'name',
+  'birthday',
+  'lives_in',
+  'from',
+  'age',
+  'works_at',
+  'works_as',
+  'studies',
+  'pet_name',
+  'favorite',
+  'likes',
+  'dislikes',
+]);
+
+function isSupportedChannel(message: Message): boolean {
+  if (!message.inGuild()) return true;
+  return (
+    message.channel.type === ChannelType.GuildText ||
+    message.channel.type === ChannelType.GuildAnnouncement ||
+    message.channel.type === ChannelType.PublicThread ||
+    message.channel.type === ChannelType.PrivateThread
+  );
+}
+
+function isNameMentioned(content: string, name: string): boolean {
+  const text = content.toLowerCase();
+  const target = name.trim().toLowerCase();
+  if (target.length < 2) return false;
+  let start = text.indexOf(target);
+  while (start !== -1) {
+    const before = start === 0 ? '' : text[start - 1];
+    const after = text[start + target.length] ?? '';
+    const isBoundary = (char: string) => char === '' || !/[\p{L}\p{N}_]/u.test(char);
+    if (isBoundary(before) && isBoundary(after)) return true;
+    start = text.indexOf(target, start + 1);
+  }
+  return false;
+}
+
+function isMentioned(message: Message, client: Client, botName?: string): boolean {
+  if (!client.user) return false;
+  if (
+    message.mentions.users.has(client.user.id) ||
+    message.content.includes('<@' + client.user.id + '>') ||
+    message.content.includes('<@!' + client.user.id + '>')
+  ) {
+    return true;
+  }
+
+  const names = new Set<string>();
+  if (botName) names.add(botName);
+  if (client.user.username) names.add(client.user.username);
+  if (client.user.globalName) names.add(client.user.globalName);
+  if (message.inGuild()) {
+    const nickname = message.guild?.members?.me?.nickname;
+    if (nickname) names.add(nickname);
+  }
+
+  for (const name of names) {
+    if (isNameMentioned(message.content, name)) return true;
+  }
+  return false;
+}
+
+async function isReplyToBot(message: Message, client: Client): Promise<boolean> {
+  if (!message.reference?.messageId || !client.user) return false;
+  try {
+    const referenced = await message.fetchReference();
+    return referenced.author.id === client.user.id;
+  } catch {
+    return false;
+  }
+}
+
+function channelPolicy(record: { policy: ChannelPolicy }): ChannelPolicy {
+  return record.policy;
+}
+
+async function handleSocialAction(
+  message: Message,
+  deps: HandlerDeps,
+  settings: ReturnType<HandlerDeps['settings']['get']>,
+): Promise<boolean> {
+  if (!message.inGuild() || !message.guild) return false;
+  const content = message.content.trim();
+  if (!content) return false;
+
+  if (settings.humanity.actions.forwards && /\b(?:reenv[ií]a|reenviar|forward)\b/i.test(content)) {
+    const mentioned = message.mentions.channels.first();
+    const id = /<#(\d+)>/.exec(content)?.[1];
+    const name = /#([\p{L}\p{N}_-]{2,100})/u.exec(content)?.[1];
+    const target =
+      mentioned ??
+      (id ? message.guild.channels.cache.get(id) : undefined) ??
+      (name
+        ? [...message.guild.channels.cache.values()].find(
+            (channel) =>
+              'name' in channel &&
+              typeof channel.name === 'string' &&
+              channel.name.toLowerCase() === name.toLowerCase(),
+          )
+        : undefined);
+    if (!target) {
+      await message.reply({
+        content: 'Dime a qué canal lo reenvío, por ejemplo: “reenvía esto a #general”.',
+        allowedMentions: { parse: [] },
+      });
+      return true;
+    }
+    const result = await forwardMessage(message, target.id);
+    deps.memory.audit({
+      actor: settings.identity.name,
+      action: 'message.forward',
+      target: target.id,
+      detail: { messageId: message.id, ok: result.ok, error: result.error },
+    });
+    await message.reply({
+      content: result.ok
+        ? `Reenviado a ${'name' in target && target.name ? `#${target.name}` : 'el canal'}.`
+        : 'No pude reenviar el mensaje; revisa mis permisos.',
+      allowedMentions: { parse: [] },
+    });
+    return true;
+  }
+
+  if (
+    settings.humanity.actions.invites &&
+    /\b(?:invitaci[oó]n|invite)\b/i.test(content) &&
+    /\b(?:crea|crear|genera|generar|dame|p[aá]same|pasame|manda|env[ií]a)\b/i.test(content)
+  ) {
+    if (!('createInvite' in message.channel)) {
+      await message.reply({ content: 'Este canal no permite crear invitaciones.', allowedMentions: { parse: [] } });
+      return true;
+    }
+    const invite = await createInvite(
+      message.channel as unknown as Parameters<typeof createInvite>[0],
+      { maxAge: 3_600, maxUses: 0 },
+    );
+    deps.memory.audit({
+      actor: settings.identity.name,
+      action: 'invite.create',
+      target: message.channelId,
+      detail: { ok: invite.ok, code: invite.code },
+    });
+    await message.reply({
+      content: invite.ok && invite.url
+        ? `Aquí tienes: ${invite.url}`
+        : 'No pude crear la invitación; revisa mis permisos.',
+      allowedMentions: { parse: [] },
+    });
+    return true;
+  }
+
+  if (settings.humanity.actions.pins && /\b(?:desfija|desfijar|unpin|quita el pin)\b/i.test(content)) {
+    const result = await unpinMessage(message);
+    await message.reply({
+      content: result.ok ? 'Listo, quité el pin.' : 'No pude quitar el pin.',
+      allowedMentions: { parse: [] },
+    });
+    return true;
+  }
+  if (
+    settings.humanity.actions.pins &&
+    /\b(?:fija|fijar|ancla|anclar|pin)\b/i.test(content) &&
+    /\b(?:este|mi|el)\s+mensaje\b/i.test(content)
+  ) {
+    const result = await pinMessage(message);
+    await message.reply({
+      content: result.ok ? 'Listo, fijé el mensaje.' : 'No pude fijarlo; revisa mis permisos.',
+      allowedMentions: { parse: [] },
+    });
+    return true;
+  }
+
+  if (settings.humanity.actions.polls) {
+    const pollBody = /(?:haz|crea|pon|lanza|una)?\s*encuesta\s*(?:sobre|de|:)?\s*(.+)/i.exec(content)?.[1];
+    const parts = pollBody
+      ?.split('|')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts && parts.length >= 3) {
+      const [question, ...answers] = parts;
+      const poll = await createNativePoll(
+        message.channel as unknown as Parameters<typeof createNativePoll>[0],
+        { question: question ?? 'Encuesta', answers: answers.slice(0, 10), durationHours: 24 },
+      );
+      if (poll) {
+        deps.memory.recordMessage({
+          id: poll.id,
+          channelId: message.channelId,
+          guildId: message.guildId ?? undefined,
+          userId: message.client.user?.id ?? 'bot',
+          authorName: settings.identity.name,
+          role: 'assistant',
+          content: `[Encuesta] ${question}`,
+        });
+        deps.memory.audit({
+          actor: settings.identity.name,
+          action: 'poll.create',
+          target: poll.id,
+          detail: { question, answers },
+        });
+        return true;
+      }
+      await message.reply({
+        content: 'No pude crear la encuesta; revisa mis permisos o el formato.',
+        allowedMentions: { parse: [] },
+      });
+      return true;
+    }
+  }
+
+  return false;
+}
+
+async function handleReminderRequest(
+  message: Message,
+  deps: HandlerDeps,
+  settings: ReturnType<HandlerDeps['settings']['get']>,
+): Promise<boolean> {
+  if (!deps.reminders) return false;
+  const content = message.content.trim();
+  if (!/^(?:recu[eé]rdame|av[ií]same)\b/i.test(content)) return false;
+  const whenPattern =
+    /(?:en\s+\d{1,4}\s+(?:minutos?|horas?|d[ií]as?|semanas?)|pasado\s+ma[nñ]ana(?:\s+a\s+las\s+\d{1,2}(?::\d{2})?)?|ma[nñ]ana(?:\s+a\s+las\s+\d{1,2}(?::\d{2})?)?|hoy(?:\s+a\s+las\s+\d{1,2}(?::\d{2})?)?|el\s+(?:domingo|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado)(?:\s+a\s+las\s+\d{1,2}(?::\d{2})?)?|el\s+\d{1,2}\s+de\s+[a-záéíóúñ]+(?:\s+a\s+las\s+\d{1,2}(?::\d{2})?)?|a\s+las\s+\d{1,2}(?::\d{2})?)/i;
+  const match = whenPattern.exec(content);
+  if (!match) return false;
+
+  const when = match[0];
+  let text = `${content.slice(0, match.index)} ${content.slice(match.index + when.length)}`
+    .replace(/^(?:recu[eé]rdame|av[ií]same)\b/i, '')
+    .replace(/\b(?:que|de|a)\s*$/i, '')
+    .replace(/^\s*(?:que|de|a)\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) text = 'eso que hablamos';
+  try {
+    const result = deps.reminders.schedule({
+      channelId: message.channelId,
+      userId: message.author.id,
+      text,
+      when,
+      timezone: settings.participation.quietHours.timezone,
+      actor: message.author.id,
+    });
+    await message.reply({
+      content: `Listo. Te lo recuerdo ${result.description} (<t:${Math.floor(result.at / 1_000)}:R>).`,
+      allowedMentions: { parse: [] },
+    });
+    deps.memory.audit({
+      actor: message.author.id,
+      action: 'reminder.create',
+      target: result.id,
+      detail: { channelId: message.channelId, when, text },
+    });
+  } catch (error) {
+    await message.reply({
+      content:
+        error instanceof Error
+          ? `No pude programarlo: ${error.message}`
+          : 'No pude programar el recordatorio.',
+      allowedMentions: { parse: [] },
+    });
+  }
+  return true;
+}
+
+async function handleVoiceCommand(
+  message: Message,
+  deps: HandlerDeps,
+): Promise<boolean> {
+  if (!message.inGuild() || !message.guild) return false;
+  const content = message.content;
+  const wantsSound = /\b(?:pon|poner|haz|toca|reproduce)\b[\s\S]{0,25}\b(?:sonido|soundboard|efecto)\b/i.test(
+    content,
+  );
+  const wantsMusic = /\b(?:pon|poner|reproduce|toca)\b[\s\S]{0,25}\b(?:m[uú]sica|canci[oó]n|tema|ambiente)\b/i.test(
+    content,
+  );
+  if (!wantsSound && !wantsMusic) return false;
+
+  if (wantsMusic) {
+    if (!deps.voice || !deps.voice.isConnected(message.guild.id)) {
+      await message.reply({ content: 'Primero tengo que estar en un canal de voz.', allowedMentions: { parse: [] } });
+      return true;
+    }
+    const query = content
+      .replace(/^.*?\b(?:m[uú]sica|canci[oó]n|tema|ambiente)\b\s*(?:de|del|que se llama|llamado)?\s*/i, '')
+      .replace(/[¿?¡!.]/g, '')
+      .trim();
+    const played = await deps.voice.playMusic(message.guild.id, query || undefined);
+    await message.reply({
+      content: played.ok
+        ? `Suena «${played.title ?? 'la pista'}».`
+        : 'No encontré esa pista en la biblioteca local o no pude reproducirla.',
+      allowedMentions: { parse: [] },
+    });
+    return true;
+  }
+
+  if (wantsSound) {
+    if (!deps.voice || !deps.voice.isConnected(message.guild.id)) {
+      await message.reply({ content: 'Primero tengo que estar en un canal de voz.', allowedMentions: { parse: [] } });
+      return true;
+    }
+    const query = content
+      .replace(/^.*?\b(?:sonido|soundboard|efecto)\b\s*(?:de|del|que se llama|llamado)?\s*/i, '')
+      .replace(/[¿?¡!.]/g, '')
+      .trim();
+    const played = await deps.voice.playSoundboard(message.guild.id, query);
+    await message.reply({
+      content: played
+        ? 'Ahí va el sonido.'
+        : 'No encontré ese sonido en el soundboard del servidor (o no tengo permiso para usarlo).',
+      allowedMentions: { parse: [] },
+    });
+    return true;
+  }
+  return false;
+}
+
+export async function handleMessageCreate(
+  message: Message,
+  deps: HandlerDeps,
+  options: { force?: boolean } = {},
+): Promise<void> {
+  if (message.author.bot || message.system) return;
+  if (!deps.client.user) return;
+  if (!isSupportedChannel(message)) return;
+
+  const isDM = !message.inGuild();
+  const guildId = message.guildId ?? undefined;
+  const settings = deps.settings.get();
+  const access = checkAccess(settings, {
+    isDM,
+    guildId,
+    userId: message.author.id,
+  });
+  if (!access.allowed) {
+    deps.logger.debug(
+      { channelId: message.channelId, guildId, userId: message.author.id, reason: access.reason },
+      'Mensaje ignorado por whitelist',
+    );
+    return;
+  }
+  const channelName = 'name' in message.channel ? message.channel.name ?? undefined : undefined;
+
+  deps.memory.ensureUser(message.author.id, message.author.username, message.author.displayName);
+  deps.memory.ensureChannel(message.channelId, guildId, channelName);
+  const savedGuild = guildId ? deps.memory.getGuild(guildId) : null;
+  if (guildId && message.guild && (!savedGuild || savedGuild.name !== message.guild.name)) {
+    const icon =
+      typeof message.guild.iconURL === 'function'
+        ? message.guild.iconURL({ size: 128 })
+        : undefined;
+    deps.memory.upsertGuild(guildId, message.guild.name, icon, message.guild.memberCount);
+  }
+
+  const isNew = deps.memory.recordMessage({
+    id: message.id,
+    channelId: message.channelId,
+    guildId,
+    userId: message.author.id,
+    authorName:
+      message.member?.displayName ?? message.author.globalName ?? message.author.displayName ?? message.author.username,
+    role: 'user',
+    content: message.content,
+    isDm: isDM,
+    createdAt: message.createdTimestamp,
+  });
+  if (!isNew && !options.force) {
+    deps.logger.debug({ messageId: message.id }, 'Mensaje ya procesado; se ignora duplicado');
+    return;
+  }
+
+  deps.social?.touchAttention(message.channelId, message.createdTimestamp);
+
+  // Señal social: si el autor continúa justo después de una respuesta del bot,
+  // se registra como interacción positiva y la relación se afianza.
+  const previousMessage = deps.memory
+    .recentMessages(message.channelId, 2)
+    .find((entry) => entry.id !== message.id && entry.role === 'assistant');
+  if (previousMessage?.role === 'assistant') {
+    const age = message.createdTimestamp - previousMessage.createdAt;
+    if (age >= 0 && age < 30 * 60_000) {
+      deps.social?.recordFeedback({
+        messageId: previousMessage.id,
+        replyId: message.id,
+        channelId: message.channelId,
+        guildId,
+        userId: message.author.id,
+        outcome: 'replied',
+        sentiment: 0.2,
+      });
+      deps.social?.bumpRelationship(
+        message.author.id,
+        guildId ?? '',
+        { ...relationshipDelta('replied'), interaction: true },
+        message.createdTimestamp,
+      );
+    }
+  }
+
+  if (await handleReminderRequest(message, deps, settings)) return;
+  if (await handleVoiceCommand(message, deps)) return;
+
+  const consentGuildKey = guildId ?? '';
+  if (deps.social) {
+    const consent = extractConsentHints(message.content);
+    if (Object.keys(consent).length > 0) {
+      deps.social.upsertProfile({
+        userId: message.author.id,
+        guildId: consentGuildKey,
+        ...consent,
+      });
+    }
+  }
+  const canRememberEarly = !deps.social || deps.social.canRemember(message.author.id, consentGuildKey);
+
+  // Memoria barata de todos los mensajes: hechos explícitos y texto indexado.
+  if (canRememberEarly) {
+    const extracted = extractFacts(message.content);
+    if (extracted.length > 0) {
+      await deps.memory
+        .saveFacts(message.author.id, extracted, {
+          scope: isDM ? 'dm' : 'guild',
+          channelId: message.channelId,
+          messageId: message.id,
+          source: 'rule',
+          subjectName: message.author.username,
+        })
+        .catch((error: unknown) => deps.logger.warn({ err: error }, 'No se pudieron guardar hechos'));
+      const stable = extracted.filter((fact) =>
+        STABLE_GLOBAL_PREDICATES.has(fact.predicate),
+      );
+      if (
+        stable.length > 0 &&
+        (!deps.social || deps.social.canRememberGlobally(message.author.id))
+      ) {
+        await deps.memory
+          .saveFacts(message.author.id, stable, {
+            scope: 'user',
+            messageId: message.id,
+            source: 'rule-global',
+            subjectName: message.author.username,
+          })
+          .catch((error: unknown) =>
+            deps.logger.debug({ err: error }, 'No se pudieron guardar hechos globales'),
+          );
+      }
+    }
+    void deps.memory
+      .indexText('message', message.id, message.content)
+      .catch((error: unknown) => deps.logger.debug({ err: error }, 'No se pudo indexar el mensaje'));
+  }
+
+  const channelState = deps.memory.ensureChannel(message.channelId, guildId, channelName);
+  const policy = channelPolicy(channelState);
+
+  if (settings.behavior.moderationEnabled) {
+    const verdict = inspectMessage(message.content, message.mentions.users.size);
+    if (verdict.spam) {
+      deps.metrics.counter('karakord_moderation_flags_total', { reason: verdict.reason ?? 'spam' });
+      if (settings.behavior.moderationDeleteSpam) {
+        try {
+          await message.delete();
+          deps.memory.audit({
+            actor: settings.identity.name,
+            action: 'moderation.delete',
+            target: message.id,
+            detail: { reason: verdict.reason, authorId: message.author.id, channelId: message.channelId },
+          });
+        } catch (error) {
+          deps.logger.warn({ err: error, messageId: message.id }, 'No se pudo borrar el spam');
+        }
+      }
+      return;
+    }
+  }
+
+  if (await handleSocialAction(message, deps, settings)) return;
+
+  const guildPersona = guildId ? deps.memory.getGuildPersona(guildId) : null;
+  const personaName = guildPersona?.name ?? settings.identity.name;
+  const personaNickname = guildPersona?.nickname ?? settings.identity.nickname;
+  const quickAliases = [personaName, personaNickname, deps.client.user?.username]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
+  const quickAddressed =
+    isMentioned(message, deps.client, personaName) ||
+    mentionsPersona(message.content, quickAliases);
+  let turns: Message[] = [message];
+  if (deps.bursts && !options.force) {
+    const grouped = await deps.bursts.join(message, { quietMs: quickAddressed ? 900 : 1_800 });
+    if (!grouped) return;
+    turns = grouped;
+  }
+  const turnStartedAt = Date.now();
+  const burstKey = BurstCoordinator.keyOf(message);
+  const enrichedTurns = await Promise.all(
+    turns.map((turn) =>
+      enrichMessage(turn, { stt: deps.stt, ffmpeg: deps.ffmpeg, fetchImpl: deps.fetchImpl }),
+    ),
+  );
+  for (let index = 0; index < turns.length; index += 1) {
+    const turn = turns[index];
+    const item = enrichedTurns[index];
+    if (turn && item?.text && item.text !== turn.content) {
+      deps.memory.updateMessageContent(turn.id, item.text);
+    }
+  }
+  const enriched = {
+    text: enrichedTurns.map((item) => item.text).filter(Boolean).join('\n'),
+    parts: enrichedTurns.flatMap((item) => item.parts).slice(0, 4),
+    notes: enrichedTurns.flatMap((item) => item.notes),
+    hasImages: enrichedTurns.some((item) => item.hasImages),
+  };
+  const lastTurn = turns[turns.length - 1] ?? message;
+  const rawText = turns.map((turn) => turn.content).filter(Boolean).join('\n');
+
+  if (settings.humanity.actions.linkReading) {
+    const [url] = extractUrls(enriched.text || message.content, 1);
+    if (url) {
+      const preview = await fetchLinkPreview(url, { timeoutMs: 4_000, maxBytes: 256 * 1024 });
+      if (preview.ok) {
+        const bits = [preview.title, preview.description, preview.text]
+          .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+          .map((value) => value.trim());
+        if (bits.length > 0) {
+          enriched.text += `\n[Enlace leído: ${truncate(bits.join(' — '), 700)}]`;
+          deps.memory.updateMessageContent(lastTurn.id, enriched.text);
+        }
+      }
+    }
+  }
+
+  const guildKey = guildId ?? '';
+  const social = deps.social;
+  if (social) {
+    const consent = extractConsentHints(enriched.text || message.content);
+    if (Object.keys(consent).length > 0) {
+      social.upsertProfile({ userId: message.author.id, guildId: guildKey, ...consent });
+    }
+  }
+  const memoryAllowed = social ? social.canRemember(message.author.id, guildKey) : false;
+  if (
+    social &&
+    memoryAllowed &&
+    settings.humanity.enabled &&
+    settings.humanity.relationship.enabled &&
+    settings.humanity.relationship.extraction
+  ) {
+    const text = enriched.text || message.content;
+    const hints = extractProfileHints(text);
+    if (Object.keys(hints).length > 0) {
+      social.upsertProfile({
+        userId: message.author.id,
+        guildId: guildKey,
+        ...hints,
+      });
+    }
+    const commitments = extractCommitments(text, message.createdTimestamp);
+    if (commitments.length > 0) {
+      const existing = social.listOpenCommitments({
+        userId: message.author.id,
+        guildId: guildKey,
+        limit: 20,
+      });
+      for (const commitment of commitments) {
+        if (existing.some((entry) => entry.description === commitment.description)) continue;
+        social.addCommitment({
+          userId: message.author.id,
+          guildId: guildKey,
+          channelId: message.channelId,
+          kind: commitment.kind,
+          description: commitment.description,
+          dueAt: commitment.dueAt,
+          followUpAt: commitment.followUpAt,
+          sourceMessageId: message.id,
+        });
+      }
+    }
+    social.bumpRelationship(
+      message.author.id,
+      guildKey,
+      { interaction: true, warmth: 0.005, familiarity: 0.008 },
+      message.createdTimestamp,
+    );
+  }
+
+  const profile = social?.getProfile(message.author.id, guildKey) ??
+    social?.getProfile(message.author.id, '') ??
+    null;
+  const timeZone =
+    profile?.timezone?.trim() ||
+    settings.participation.quietHours.timezone ||
+    deps.config.karakord.timezone;
+  if (social) {
+    const energy = estimateEnergy(message.createdTimestamp, timeZone);
+    social.upsertRelationship({
+      userId: message.author.id,
+      guildId: guildKey,
+      energy,
+      mood: moodForEnergy(energy),
+    });
+  }
+  const relationship =
+    social?.getRelationship(message.author.id, guildKey) ??
+    social?.getRelationship(message.author.id, '') ??
+    null;
+  const commitments = social
+    ? social.listOpenCommitments({ userId: message.author.id, guildId: guildKey, limit: 5 })
+    : [];
+  const insideJokes =
+    social && settings.humanity.relationship.insideJokes
+      ? social.listJokes(guildKey, message.author.id, 3).map((joke) => joke.text)
+      : [];
+  const availableEmojis =
+    settings.humanity.actions.customEmojis ? listGuildEmojis(message.guild) : [];
+  const botAliases = [
+    personaName,
+    personaNickname,
+    deps.client.user?.username,
+    deps.client.user?.globalName,
+    message.guild?.members?.me?.displayName,
+  ].filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
+  const mentioned =
+    turns.some((turn) => isMentioned(turn, deps.client, personaName)) ||
+    mentionsPersona(enriched.text, botAliases);
+  const replyToBot = await isReplyToBot(lastTurn, deps.client);
+  const now = Date.now();
+  const recent = deps.memory
+    .recentMessages(message.channelId, 20)
+    .filter((entry) => !turns.some((turn) => turn.id === entry.id));
+  const mentionedContext = describeMentions(lastTurn, recent);
+  const quotedContext = await referenceContext(lastTurn, {
+    stt: deps.stt,
+    ffmpeg: deps.ffmpeg,
+    fetchImpl: deps.fetchImpl,
+  }).catch(() => undefined);
+  const activity = summarizeChannelActivity(recent, { now, windowMs: 15 * 60_000 });
+  const lastBot = [...recent].reverse().find((entry) => entry.role === 'assistant');
+  const beforeLastBot = lastBot ? recent.slice(0, recent.indexOf(lastBot)) : [];
+  const lastUserBeforeBot = [...beforeLastBot].reverse().find((entry) => entry.role === 'user');
+  const recentAuthors = new Set(
+    recent.filter((entry) => entry.role === 'user').map((entry) => entry.userId),
+  );
+  const newParticipant = !recentAuthors.has(message.author.id);
+  const conversationParticipant = Boolean(
+    lastBot &&
+      recentAuthors.has(message.author.id) &&
+      now - lastBot.createdAt < 20 * 60_000,
+  );
+  const continuingConversation = Boolean(
+    lastBot &&
+      lastUserBeforeBot?.userId === message.author.id &&
+      now - lastBot.createdAt < 20 * 60_000,
+  );
+  // Dirigido de verdad: mención, respuesta directa o DM. La continuación
+  // conversacional solo informa al juez; no debe saltarse cooldowns ni límites.
+  const hardDirect = isDM || mentioned || replyToBot;
+  const direct = hardDirect || continuingConversation;
+  const repliesLastHour = deps.memory.botResponseCountSince(message.channelId, now - 60 * 60_000);
+  const overBudget = deps.cost.budgetExceeded();
+  const inQuietHours =
+    settings.participation.quietHours.enabled &&
+    isQuietNow(
+      `${settings.participation.quietHours.start}-${settings.participation.quietHours.end}`,
+      new Date(now),
+      settings.participation.quietHours.timezone,
+    );
+  const samePartnerAsLastReply = !lastUserBeforeBot || lastUserBeforeBot.userId === message.author.id;
+  // En una conversación ya abierta, 90 s de silencio se sienten como un corte.
+  // El cooldown largo queda para intervenciones proactivas; si la misma
+  // persona sigue con algo sustantivo, basta una pausa breve.
+  const conversationFollowUp =
+    continuingConversation && hasSubstantiveText(rawText) && !looksLikeClosure(rawText);
+  const effectiveReplyCooldownMs = conversationFollowUp
+    ? Math.min(settings.participation.replyCooldownMs, 6_000)
+    : settings.participation.replyCooldownMs;
+  const replyCooling =
+    samePartnerAsLastReply &&
+    channelState.lastReplyAt !== undefined &&
+    now - channelState.lastReplyAt < effectiveReplyCooldownMs;
+  const proactiveCooling =
+    !conversationFollowUp &&
+    samePartnerAsLastReply &&
+    channelState.lastChimeAt !== undefined &&
+    now - channelState.lastChimeAt < settings.participation.chimeCooldownMs;
+  const reactCooling =
+    channelState.lastReactAt !== undefined &&
+    now - channelState.lastReactAt < settings.participation.reactCooldownMs;
+
+  const policyAllowed = policy !== 'off' || hardDirect;
+  const quietAllowed = !inQuietHours || hardDirect;
+  const contextualAllowed =
+    hardDirect || (policy !== 'off' && settings.participation.contextualReplies);
+  // El límite por hora frena la iniciativa, no una conversación dirigida.
+  const rateAllowed =
+    hardDirect || repliesLastHour < settings.participation.maxRepliesPerHour;
+  const budgetAllowed = !overBudget || hardDirect;
+  const replyPossible = hardDirect || (!replyCooling && !proactiveCooling);
+  const reactPossible = !reactCooling;
+  const canRespond =
+    policyAllowed &&
+    quietAllowed &&
+    contextualAllowed &&
+    rateAllowed &&
+    budgetAllowed &&
+    (replyPossible || reactPossible);
+
+  const stickers =
+    canRespond && settings.behavior.stickersEnabled
+      ? await listGuildStickers(message.guild)
+      : [];
+  const capabilities: ParticipationCapabilities = {
+    mention: settings.behavior.mentionAuthor,
+    voice: settings.voice.ttsEnabled,
+    reactions: settings.behavior.reactionsEnabled,
+    stickers: settings.behavior.stickersEnabled && stickers.length > 0,
+    gifs:
+      settings.behavior.gifsEnabled &&
+      (Boolean(deps.gifs) || Boolean(deps.config.karakord.tenorApiKey)),
+    memes: settings.behavior.memesEnabled,
+    threads: settings.humanity.actions.threads,
+    polls: settings.humanity.actions.polls,
+    pins: settings.humanity.actions.pins,
+    mediaOnly: settings.humanity.actions.mediaOnly,
+    customEmojis: settings.humanity.actions.customEmojis && availableEmojis.length > 0,
+    linkReading: settings.humanity.actions.linkReading,
+  };
+
+  let decision = await decideContextually({
+    brain: deps.judgeBrain ?? deps.brain,
+    personaName,
+    content: enriched.text,
+    authorName:
+      message.member?.displayName ?? message.author.globalName ?? message.author.displayName ?? message.author.username,
+    channelName,
+    guildName: message.guild?.name,
+    isDM,
+    isMentioned: mentioned,
+    addressedByName: isAddressedToBot({
+      content: enriched.text,
+      aliases: botAliases,
+      isMentioned: mentioned,
+      isReplyToBot: replyToBot,
+    }),
+    botAliases,
+    lastBotReplyAgeMs: activity.lastBotReplyAgeMs,
+    recentBotReplies: activity.recentBotReplies,
+    channelActivity: activity.channelActivity,
+    isReplyToBot: replyToBot,
+    continuingConversation,
+    conversationParticipant,
+    history: formatParticipationHistory(recent, 16),
+    canRespond,
+    cost: deps.cost,
+    channelId: message.channelId,
+    capabilities,
+    availableStickers: stickers,
+    time: { now, timeZone },
+    channelPolicy: policy,
+    profile: profile
+      ? {
+          timezone: profile.timezone,
+          birthday: profile.birthday,
+          pronouns: profile.pronouns,
+          language: profile.language,
+          interests: profile.interests,
+          dislikes: profile.dislikes,
+          boundaries: profile.boundaries,
+          communicationStyle: profile.communicationStyle,
+        }
+      : undefined,
+    relationship: relationship
+      ? {
+          warmth: relationship.warmth,
+          familiarity: relationship.familiarity,
+          trust: relationship.trust,
+          mood: relationship.mood,
+          energy: relationship.energy,
+        }
+      : undefined,
+    commitments: commitments.map((entry) => ({
+      description: entry.description,
+      dueAt: entry.dueAt,
+    })),
+    typing: deps.typingTracker?.isTyping(message.author.id, message.channelId, now) ?? false,
+    mentionedContext,
+    quotedContext,
+    disclosure: settings.humanity.disclosure,
+    availableEmojis,
+    availableMemeTemplates: [...new Set(MEME_TEMPLATES)],
+    parts: enriched.parts.slice(0, 4),
+  }, { minProactiveScore: policy === 'social' ? 0.42 : 0.55 });
+
+  if (
+    canRespond &&
+    decision.action === 'silent' &&
+    (conversationParticipant || newParticipant) &&
+    !hardDirect &&
+    !replyCooling &&
+    !proactiveCooling &&
+    activity.channelActivity !== 'quiet' &&
+    activity.recentBotReplies > 0 &&
+    activity.lastBotReplyAgeMs !== undefined &&
+    activity.lastBotReplyAgeMs < 8 * 60_000 &&
+    hasSubstantiveText(rawText) &&
+    !looksLikeClosure(rawText)
+  ) {
+    decision = {
+      action: 'reply',
+      reason: 'participa en la conversación activa; respuesta breve para no ignorarlo',
+      score: Math.max(decision.score, 0.5),
+      mentionAuthor: false,
+      useVoice: false,
+      emoji: null,
+      stickerId: null,
+      gifSearch: null,
+      meme: null,
+    };
+  }
+  const judgeFailed =
+    decision.action === 'silent' && /evaluador|no válida|sin contenido/i.test(decision.reason);
+  if (judgeFailed && hardDirect) {
+    decision = {
+      action: 'reply',
+      reason: 'el juez falló; se responde con criterio mínimo para no ignorar',
+      score: Math.max(decision.score, 0.5),
+      mentionAuthor: false,
+      useVoice: false,
+      emoji: null,
+      stickerId: null,
+      gifSearch: null,
+      meme: null,
+    };
+  }
+  if (
+    canRespond &&
+    decision.action === 'silent' &&
+    continuingConversation &&
+    !hardDirect &&
+    hasSubstantiveText(rawText)
+  ) {
+    decision = {
+      action: 'reply',
+      reason: 'continúa la conversación directa con el bot',
+      score: Math.max(decision.score, 0.6),
+      mentionAuthor: false,
+      useVoice: false,
+      emoji: null,
+      stickerId: null,
+      gifSearch: null,
+      meme: null,
+    };
+  }
+  if (decision.action === 'reply' && !hardDirect && (replyCooling || proactiveCooling)) {
+    decision = {
+      action: 'silent',
+      reason: 'la IA decidió responder, pero los límites proactivos lo impiden',
+      score: decision.score,
+      mentionAuthor: false,
+      useVoice: false,
+      emoji: null,
+      stickerId: null,
+      gifSearch: null,
+      meme: null,
+    };
+  }
+  if (decision.action === 'react' && reactCooling) {
+    decision = {
+      ...decision,
+      action: 'silent',
+      reason: 'cooldown de reacción',
+      emoji: null,
+    };
+  }
+
+  // Si piden un GIF o un meme de forma explícita, no dependemos de que el juez
+  // lo adivine: se fuerza el recurso. Así el bot no contesta "no puedo" cuando
+  // la capacidad está activa.
+  const lastUserMessage = [...recent].reverse().find((entry) => entry.role === 'user');
+  const lastUserText = lastUserMessage?.content ?? '';
+  const goAhead = /^(?:pues\s+)?(?:dale|manda|m[aá]ndalo|env[ií]a|env[ií]alo|hazlo|el que quieras|lo que quieras)\b/i.test(
+    message.content.trim(),
+  );
+  const gifRequested =
+    capabilities.gifs &&
+    (isGifImperative(message.content) ||
+      (/gifs?/i.test(lastUserText) && goAhead));
+  const memeRequested =
+    settings.behavior.memesEnabled &&
+    (isMemeImperative(message.content) ||
+      (/memes?/i.test(lastUserText) && goAhead));
+  if (gifRequested && !memeRequested && canRespond) {
+    const query =
+      extractGifQuery(message.content) ??
+      extractGifQuery(lastUserText) ??
+      'reaction';
+    decision = {
+      action: 'reply',
+      reason: 'el usuario pidió un GIF explícitamente',
+      score: Math.max(decision.score, 0.8),
+      mentionAuthor: false,
+      useVoice: false,
+      emoji: null,
+      stickerId: null,
+      gifSearch: decision.gifSearch ?? query,
+      meme: null,
+      mediaOnly: true,
+    };
+  } else if (memeRequested && canRespond) {
+    const text =
+      extractMemeText(message.content) ??
+      extractMemeText(lastUserText) ??
+      'mandar memes';
+    decision = {
+      action: 'reply',
+      reason: 'el usuario pidió un meme explícitamente',
+      score: Math.max(decision.score, 0.8),
+      mentionAuthor: false,
+      useVoice: false,
+      emoji: null,
+      stickerId: null,
+      gifSearch: null,
+      meme: decision.meme ?? { template: 'drake', topText: 'no mandar memes', bottomText: text },
+      mediaOnly: true,
+    };
+  }
+
+  // Un emoji o sticker suelto no es una invitación a conversar. Aunque el
+  // juez quiera responder, sin texto sustantivo no se envía nada.
+  if (decision.action === 'reply' && !hardDirect && !hasSubstantiveText(rawText)) {
+    decision = {
+      action: 'silent',
+      reason: 'mensaje sin texto sustantivo; no se responde a emojis o stickers sueltos',
+      score: decision.score,
+      mentionAuthor: false,
+      useVoice: false,
+      emoji: null,
+      stickerId: null,
+      gifSearch: null,
+      meme: null,
+    };
+  }
+
+  const mediaKind = decision.stickerId
+    ? 'sticker'
+    : decision.gifSearch
+      ? 'gif'
+      : decision.meme
+        ? 'meme'
+        : decision.useVoice
+          ? 'voice'
+          : 'text';
+
+  deps.metrics.counter('karakord_decisions_total', {
+    action: decision.action,
+    policy,
+    dm: isDM,
+    guild: guildId ?? 'dm',
+  });
+  deps.metrics.observe('karakord_participation_score', decision.score, {
+    policy,
+    guild: guildId ?? 'dm',
+  });
+  deps.logger.debug(
+    {
+      channelId: message.channelId,
+      userId: message.author.id,
+      action: decision.action,
+      reason: decision.reason,
+      score: Number(decision.score.toFixed(3)),
+      mentionAuthor: decision.mentionAuthor,
+      useVoice: decision.useVoice,
+      media: mediaKind,
+    },
+    'Decisión de participación',
+  );
+
+  if (decision.action === 'silent') return;
+
+  const claimed = deps.memory.claimMessage(message.id, message.channelId, decision.action);
+  if (!claimed) {
+    deps.logger.debug({ messageId: message.id }, 'Mensaje reclamado por otra instancia; se ignora');
+    return;
+  }
+
+  if (decision.action === 'react') {
+    const result = await reactToMessage(message, decision.emoji ?? '👀', {
+      metrics: deps.metrics,
+      logger: deps.logger,
+    });
+    if (result.ok) {
+      deps.memory.markReact(message.channelId);
+      deps.memory.audit({
+        actor: settings.identity.name,
+        action: 'reaction.add',
+        target: message.id,
+        detail: { emoji: result.emoji, channelId: message.channelId, decision: decision.reason },
+      });
+    }
+    if (settings.agent.enabled && deps.agent) {
+      void deps.agent
+        .run({
+          type: 'after_reply',
+          guildId,
+          channelId: message.channelId,
+          userId: message.author.id,
+          messageId: message.id,
+          reason: decision.reason,
+        })
+        .catch((error: unknown) => {
+          deps.logger.debug({ err: error, messageId: message.id }, 'Agente: turno tras reacción falló');
+        });
+    }
+    return;
+  }
+
+  let stickerId = decision.stickerId ?? undefined;
+  let gifUrl: string | undefined;
+  let memeUrl: string | undefined;
+  let gifPath: string | undefined;
+  let memePath: string | undefined;
+  let mediaAttribution: string | undefined;
+  if (!decision.useVoice) {
+    if (!stickerId && decision.gifSearch) {
+      const found = deps.gifs ? await deps.gifs.find(decision.gifSearch) : null;
+      if (found) {
+        gifPath = found.path;
+        mediaAttribution = found.attribution;
+      } else {
+        gifUrl =
+          (await searchTenorGif(decision.gifSearch, {
+            apiKey: deps.config.karakord.tenorApiKey,
+            fetchImpl: deps.fetchImpl,
+          })) ?? undefined;
+      }
+    }
+    if (!stickerId && !gifPath && !gifUrl && decision.meme) {
+      const meme = deps.memes ? await deps.memes.create(decision.meme) : null;
+      if (meme?.kind === 'file' && meme.path) {
+        memePath = meme.path;
+      } else {
+        memeUrl = meme?.url ?? buildMemeUrl(decision.meme) ?? undefined;
+      }
+    }
+  } else {
+    stickerId = undefined;
+  }
+
+  const localMediaPath = gifPath ?? memePath;
+  const mediaFile = localMediaPath
+    ? {
+        path: localMediaPath,
+        name: basename(localMediaPath) || (gifPath ? 'gif.gif' : 'meme.png'),
+        ...(mediaAttribution ? { attribution: mediaAttribution } : {}),
+      }
+    : undefined;
+
+  // Respuesta tardía: una persona no siempre contesta al instante. Solo se
+  // aplica a intervenciones no dirigidas y queda persistida como job.
+  if (
+    !direct &&
+    decision.action === 'reply' &&
+    settings.humanity.timing.enabled &&
+    deps.scheduleReply &&
+    shouldLateReply(settings.humanity.timing, Math.random, true)
+  ) {
+    const min = Math.max(0, settings.humanity.timing.lateReplyMinMs);
+    const max = Math.max(min, settings.humanity.timing.lateReplyMaxMs);
+    const delayMs = Math.round(min + (max - min) * Math.random());
+    deps.scheduleReply({
+      messageId: message.id,
+      channelId: message.channelId,
+      guildId,
+      authorId: message.author.id,
+      createdAt: message.createdTimestamp,
+      delayMs,
+      options: {
+        isMentioned: mentioned,
+        replyToBot,
+        mentionAuthor: decision.mentionAuthor,
+        useVoice: decision.useVoice,
+        stickerId,
+        gifUrl,
+        memeUrl,
+        mediaFile,
+        mediaOnly: decision.mediaOnly === true,
+        availableEmojis,
+        quote: decision.quote === true,
+        thread: decision.thread === true,
+      },
+      proactive: !direct,
+    });
+    deps.logger.debug(
+      { messageId: message.id, delayMs, reason: 'respuesta tardía' },
+      'Respuesta programada para más tarde',
+    );
+    return;
+  }
+
+  // No reaccionar automáticamente acompañando una respuesta de texto.
+  // La reacción solo ocurre cuando la decisión es explícitamente 'react'.
+
+  const turnAbort = new AbortController();
+  if (deps.bursts) deps.bursts.activate(burstKey, turnAbort);
+  try {
+    const outcome = await deps.responder.respond(lastTurn, 'reply', {
+      isMentioned: mentioned,
+      replyToBot,
+      mentionAuthor: decision.mentionAuthor,
+      useVoice: decision.useVoice,
+      stickerId,
+      gifUrl,
+      memeUrl,
+      mediaFile,
+      mediaOnly: decision.mediaOnly === true,
+      availableEmojis,
+      quote: decision.quote === true,
+      thread: decision.thread === true,
+      contentOverride: enriched.text,
+      partsOverride: enriched.parts,
+      shouldHold: deps.bursts
+        ? () => deps.bursts!.hasNewerSince(burstKey, turnStartedAt)
+        : undefined,
+      abortSignal: turnAbort.signal,
+      inVoice: Boolean(guildId && deps.voice?.status(guildId)),
+    });
+    if (outcome.sent && !direct) deps.memory.markChime(message.channelId);
+    deps.metrics.counter('karakord_actions_total', {
+      action: 'reply',
+      media: stickerId
+        ? 'sticker'
+        : gifPath
+          ? 'gif-file'
+          : memePath
+            ? 'meme-file'
+            : gifUrl
+              ? 'gif'
+              : memeUrl
+                ? 'meme'
+                : decision.useVoice
+                  ? 'voice'
+                  : 'text',
+      sent: outcome.sent ? 'true' : 'false',
+    });
+    if (outcome.sent && settings.agent.enabled && deps.agent) {
+      void deps.agent
+        .run({
+          type: 'after_reply',
+          guildId,
+          channelId: message.channelId,
+          userId: message.author.id,
+          messageId: message.id,
+          reason: decision.reason,
+        })
+        .catch((error: unknown) => {
+          deps.logger.debug({ err: error, messageId: message.id }, 'Agente: turno autónomo falló');
+        });
+    }
+  } catch (error) {
+    deps.metrics.counter('karakord_handler_errors_total', { stage: 'respond' });
+    deps.logger.error({ err: error, messageId: message.id }, 'Fallo al responder');
+  } finally {
+    if (deps.bursts) deps.bursts.deactivate(burstKey, turnAbort);
+  }
+}
+
+function isGifImperative(text: string): boolean {
+  return /\b(?:manda|mandar|m[aá]ndame|mandame|env[ií]a|enviar|env[ií]ame|pon|busca|tira|p[aá]same|pasame|quiero)\b[\s\S]{0,35}\bgifs?\b|\bgifs?\s+(?:de|sobre)\b/i.test(
+    text,
+  );
+}
+
+function isMemeImperative(text: string): boolean {
+  return /\b(?:manda|mandar|m[aá]ndame|mandame|env[ií]a|enviar|env[ií]ame|haz|crea|pon|busca|tira|p[aá]same|pasame|quiero)\b[\s\S]{0,35}\bmemes?\b|\bmemes?\s+(?:de|sobre)\b/i.test(
+    text,
+  );
+}
+
+function extractGifQuery(text: string): string | undefined {
+  const patterns = [
+    /\bgifs?\s+(?:de|sobre)\s+(.+)/i,
+    /\b(?:manda|mandar|m[aá]ndame|mandame|env[ií]a|enviar|env[ií]ame|pon|busca|tira|p[aá]same|pasame|quiero)\s+(?:un|una|el|la)?\s*gifs?\s*(?:de|sobre)?\s*(.+)/i,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(text);
+    const query = cleanMediaQuery(match?.[1]);
+    if (query) return query;
+  }
+  return undefined;
+}
+
+function extractMemeText(text: string): string | undefined {
+  const patterns = [
+    /\bmemes?\s+(?:de|sobre|que\s+diga)\s+(.+)/i,
+    /\b(?:manda|mandar|m[aá]ndame|mandame|env[ií]a|enviar|env[ií]ame|haz|crea|pon|busca|tira|p[aá]same|pasame|quiero)\s+(?:un|una|el|la)?\s*memes?\s*(?:de|sobre|que\s+diga)?\s*(.+)/i,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(text);
+    const value = cleanMediaQuery(match?.[1], 80);
+    if (value) return value;
+  }
+  return undefined;
+}
+
+function cleanMediaQuery(value: string | undefined, max = 60): string | undefined {
+  if (!value) return undefined;
+  const clean = value
+    .replace(/<@!?\d+>/g, '')
+    .replace(/[¿?¡!.,;:]+/g, ' ')
+    .replace(/\b(?:porfa|por favor|please|ahora|ya)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || /^(?:un|una|el|la|uno|gif|gifs|meme|memes|que quieras|lo que quieras)$/i.test(clean)) {
+    return undefined;
+  }
+  return clean.slice(0, max);
+}
+
+function hasSubstantiveText(text: string): boolean {
+  const stripped = text
+    .replace(/<a?:[a-zA-Z0-9_]+:\d+>/g, ' ')
+    .replace(/<@!?\d+>/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .trim();
+  const letters = (stripped.match(/\p{L}/gu) ?? []).length;
+  const words = stripped.split(/\s+/).filter((word) => word.length >= 2).length;
+  if (/[¿?]/.test(text) && letters >= 6) return true;
+  return letters >= 8 && words >= 2;
+}
+
+function looksLikeClosure(text: string): boolean {
+  return /^(?:ok(?:ay)?|vale|gracias|thanks|thx|jaja(?:ja)*|lol|xd+|👍|❤️|💜|🙌|nos vemos|hasta luego|buenas noches)\b/iu.test(
+    text.trim(),
+  );
+}
+
+export const __testing = { isSupportedChannel, isMentioned, channelPolicy };

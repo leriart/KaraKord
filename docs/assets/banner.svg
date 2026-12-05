@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="KaraKord">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b0d12"/>
+      <stop offset="0.55" stop-color="#121528"/>
+      <stop offset="1" stop-color="#1b1236"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7c5cff"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.85" cy="0.1" r="0.7">
+      <stop offset="0" stop-color="#7c5cff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="320" fill="url(#bg)"/>
+  <rect width="1200" height="320" fill="url(#glow)"/>
+  <g opacity="0.35" stroke="#2a2f4a" stroke-width="1">
+    <path d="M0 250 C 250 200, 420 300, 700 240 S 1050 180, 1200 220" fill="none"/>
+    <path d="M0 275 C 300 230, 470 320, 760 265 S 1080 210, 1200 250" fill="none"/>
+  </g>
+  <g transform="translate(70, 84)">
+    <rect x="0" y="0" width="72" height="72" rx="20" fill="url(#accent)"/>
+    <text x="36" y="49" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="38" font-weight="800" fill="#081018" text-anchor="middle">K</text>
+    <text x="100" y="34" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="56" font-weight="800" fill="#f2f4ff" letter-spacing="-2">KaraKord</text>
+    <text x="102" y="72" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="22" fill="#a7b0c8">Tu persona digital para Discord</text>
+    <g transform="translate(102, 100)" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" fill="#8b94ad">
+      <text x="0" y="0">open source · self-hosted · memoria · voz · dashboard</text>
+    </g>
+    <g transform="translate(102, 142)">
+      <rect x="0" y="0" width="118" height="34" rx="17" fill="#171b26" stroke="#2a2f4a"/>
+      <text x="59" y="22" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="14" fill="#c7cde0" text-anchor="middle">Node 22+</text>
+      <rect x="130" y="0" width="132" height="34" rx="17" fill="#171b26" stroke="#2a2f4a"/>
+      <text x="196" y="22" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="14" fill="#c7cde0" text-anchor="middle">TypeScript</text>
+      <rect x="274" y="0" width="140" height="34" rx="17" fill="#171b26" stroke="#2a2f4a"/>
+      <text x="344" y="22" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="14" fill="#c7cde0" text-anchor="middle">SQLite</text>
+    </g>
+  </g>
+</svg>

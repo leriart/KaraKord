@@ -1,0 +1,1586 @@
+import type { Db } from './db.js';
+import {
+  blobToVector,
+  cosine,
+  vectorToBlob,
+  type EmbeddingResult,
+  type EmbeddingService,
+} from './embeddings.js';
+import { factText, type ExtractedFact, type FactPredicate } from './facts.js';
+import { dayKey, newId } from '../util/ids.js';
+import { normalize, tokenize } from '../util/text.js';
+
+export type ChannelPolicy = 'social' | 'on-topic' | 'off';
+export type FactScope = 'guild' | 'dm' | 'user';
+export type RecallScope = 'guild' | 'dm' | 'all';
+
+export interface ChannelRecord {
+  id: string;
+  guildId?: string;
+  name?: string;
+  policy: ChannelPolicy;
+  lastReplyAt?: number;
+  lastChimeAt?: number;
+  lastReactAt?: number;
+  replies: number;
+  chimes: number;
+  reactions: number;
+  costCents: number;
+}
+
+export interface UserRecord {
+  id: string;
+  username: string;
+  displayName?: string;
+  firstSeen: number;
+  lastSeen: number;
+  notes?: string;
+}
+
+export interface GuildRecord {
+  id: string;
+  name?: string;
+  icon?: string;
+  memberCount?: number;
+  joinedAt: number;
+  updatedAt: number;
+}
+
+export interface MessageInput {
+  id: string;
+  channelId: string;
+  guildId?: string;
+  userId: string;
+  authorName?: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  isDm?: boolean;
+  createdAt?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+  costCents?: number;
+}
+
+export interface MessageRecord {
+  id: string;
+  channelId: string;
+  guildId?: string;
+  userId: string;
+  authorName?: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  createdAt: number;
+  isDm: boolean;
+}
+
+export interface FactRecord {
+  id: string;
+  subjectId: string;
+  subjectName?: string;
+  predicate: FactPredicate;
+  object: string;
+  text: string;
+  confidence: number;
+  source: string;
+  scope: FactScope;
+  channelId?: string;
+  originMessageId?: string;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt?: number;
+}
+
+export interface EpisodeRecord {
+  id: string;
+  channelId: string;
+  guildId?: string;
+  day: string;
+  summary: string;
+  topics: string[];
+  messageCount: number;
+  createdAt: number;
+}
+
+export interface RecallHit {
+  kind: 'fact' | 'message' | 'episode' | 'person';
+  id: string;
+  text: string;
+  score: number;
+  confidence: number;
+  scope: string;
+  subjectId?: string;
+  channelId?: string;
+  createdAt: number;
+}
+
+export interface BotMood {
+  valence: number;
+  energy: number;
+  irritation: number;
+  updatedAt: number;
+}
+
+export type MoodSignal = 'playful' | 'warm' | 'tense' | 'serious' | 'neutral';
+
+export interface GuildPersonaOverrides {
+  name?: string;
+  nickname?: string;
+  tone?: string;
+  systemPrompt?: string;
+  language?: 'es' | 'en' | 'auto';
+}
+
+export interface RecallOptions {
+  query: string;
+  topK?: number;
+  minConfidence?: number;
+  scope: RecallScope;
+  channelId?: string;
+  guildId?: string;
+  userId?: string;
+  now?: number;
+}
+
+export interface RecallResult {
+  hits: RecallHit[];
+  context: string;
+  tokensUsed: number;
+}
+
+export interface AuditInput {
+  actor?: string;
+  action: string;
+  target?: string;
+  detail?: unknown;
+  ip?: string;
+  createdAt?: number;
+}
+
+export interface CostInput {
+  day?: string;
+  channelId?: string;
+  kind: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  costCents: number;
+  createdAt?: number;
+}
+
+export interface MemoryStats {
+  users: number;
+  channels: number;
+  messages: number;
+  facts: number;
+  episodes: number;
+  replies: number;
+  chimes: number;
+  reactions: number;
+  costTodayCents: number;
+}
+
+interface FactRow {
+  id: string;
+  subject_id: string;
+  subject_name: string | null;
+  predicate: string;
+  object: string;
+  text: string;
+  confidence: number;
+  source: string;
+  scope: string;
+  channel_id: string | null;
+  origin_message_id: string | null;
+  created_at: number;
+  updated_at: number;
+  expires_at: number | null;
+}
+
+interface MessageRow {
+  id: string;
+  channel_id: string;
+  guild_id: string | null;
+  user_id: string;
+  author_name: string | null;
+  role: string;
+  content: string;
+  created_at: number;
+  is_dm: number;
+}
+
+interface ChannelRow {
+  id: string;
+  guild_id: string | null;
+  name: string | null;
+  policy: string;
+  last_reply_at: number | null;
+  last_chime_at: number | null;
+  last_react_at: number | null;
+  replies: number;
+  chimes: number;
+  reactions: number;
+  cost_cents: number;
+}
+
+interface EpisodeRow {
+  id: string;
+  channel_id: string;
+  guild_id: string | null;
+  day: string;
+  summary: string;
+  topics: string | null;
+  message_count: number;
+  created_at: number;
+}
+
+export interface MemoryStoreOptions {
+  defaultPolicies?: Record<string, ChannelPolicy>;
+  socialChannels?: ReadonlySet<string>;
+  ignoredChannels?: ReadonlySet<string>;
+  timezone?: string;
+}
+
+export class MemoryStore {
+  readonly timezone: string;
+
+  constructor(
+    private readonly db: Db,
+    private readonly embeddings: EmbeddingService,
+    private readonly options: MemoryStoreOptions = {},
+  ) {
+    this.timezone = options.timezone ?? 'UTC';
+  }
+
+  // ------------------------------------------------------------------ users
+
+  ensureUser(id: string, username: string, displayName?: string, now = Date.now()): UserRecord {
+    const existing = this.getUser(id);
+    if (existing) {
+      this.db
+        .prepare('UPDATE users SET username = ?, display_name = ?, last_seen = ? WHERE id = ?')
+        .run(username, displayName ?? existing.displayName ?? null, now, id);
+      return { ...existing, username, displayName: displayName ?? existing.displayName, lastSeen: now };
+    }
+    this.db
+      .prepare(
+        'INSERT INTO users(id, username, display_name, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run(id, username, displayName ?? null, now, now);
+    return { id, username, displayName, firstSeen: now, lastSeen: now };
+  }
+
+  getUser(id: string): UserRecord | null {
+    const row = this.db
+      .prepare('SELECT id, username, display_name, first_seen, last_seen, notes FROM users WHERE id = ?')
+      .get(id) as
+      | {
+          id: string;
+          username: string;
+          display_name: string | null;
+          first_seen: number;
+          last_seen: number;
+          notes: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name ?? undefined,
+      firstSeen: row.first_seen,
+      lastSeen: row.last_seen,
+      notes: row.notes ?? undefined,
+    };
+  }
+
+  listUsers(limit = 100, guildId?: string): UserRecord[] {
+    if (guildId) {
+      const rows = this.db
+        .prepare(
+          `SELECT u.*, MAX(m.created_at) AS guild_last_seen
+           FROM users u JOIN messages m ON m.user_id = u.id
+           WHERE m.guild_id = ? AND m.role = 'user'
+           GROUP BY u.id
+           ORDER BY guild_last_seen DESC LIMIT ?`,
+        )
+        .all(guildId, limit) as Array<Record<string, unknown>>;
+      return rows.map((row) => ({
+        id: String(row.id),
+        username: String(row.username),
+        displayName: row.display_name ? String(row.display_name) : undefined,
+        firstSeen: Number(row.first_seen),
+        lastSeen: Number(row.guild_last_seen ?? row.last_seen),
+        notes: row.notes ? String(row.notes) : undefined,
+      }));
+    }
+    const rows = this.db
+      .prepare('SELECT * FROM users ORDER BY last_seen DESC LIMIT ?')
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      username: String(row.username),
+      displayName: row.display_name ? String(row.display_name) : undefined,
+      firstSeen: Number(row.first_seen),
+      lastSeen: Number(row.last_seen),
+      notes: row.notes ? String(row.notes) : undefined,
+    }));
+  }
+
+  setUserNotes(userId: string, notes: string): void {
+    this.db.prepare('UPDATE users SET notes = ? WHERE id = ?').run(notes, userId);
+  }
+
+  // ------------------------------------------------------------------- mood
+
+  /** Estado de ánimo persistente del bot por servidor, con decaimiento suave. */
+  getMood(guildId: string, now = Date.now()): BotMood {
+    const baseline = { valence: 0.5, energy: 0.5, irritation: 0.1 };
+    const row = this.db
+      .prepare('SELECT * FROM bot_mood WHERE guild_id = ?')
+      .get(guildId) as
+      | { valence: number; energy: number; irritation: number; updated_at: number }
+      | undefined;
+    if (!row) return { ...baseline, updatedAt: now };
+    const elapsed = Math.max(0, now - row.updated_at);
+    const factor = Math.pow(0.5, elapsed / (6 * 60 * 60 * 1_000));
+    const decay = (value: number, base: number) => base + (value - base) * factor;
+    return {
+      valence: decay(row.valence, baseline.valence),
+      energy: decay(row.energy, baseline.energy),
+      irritation: decay(row.irritation, baseline.irritation),
+      updatedAt: now,
+    };
+  }
+
+  nudgeMood(guildId: string, signal: MoodSignal, now = Date.now()): BotMood {
+    const current = this.getMood(guildId, now);
+    const deltas: Record<MoodSignal, { valence: number; energy: number; irritation: number }> = {
+      playful: { valence: 0.04, energy: 0.05, irritation: -0.02 },
+      warm: { valence: 0.06, energy: 0.02, irritation: -0.04 },
+      tense: { valence: -0.08, energy: 0.03, irritation: 0.12 },
+      serious: { valence: -0.01, energy: -0.02, irritation: 0.01 },
+      neutral: { valence: 0, energy: 0.01, irritation: 0 },
+    };
+    const delta = deltas[signal];
+    const clamp = (value: number) => Math.max(0, Math.min(1, value));
+    const next: BotMood = {
+      valence: clamp(current.valence + delta.valence),
+      energy: clamp(current.energy + delta.energy),
+      irritation: clamp(current.irritation + delta.irritation),
+      updatedAt: now,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO bot_mood(guild_id, valence, energy, irritation, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(guild_id) DO UPDATE SET
+           valence = excluded.valence, energy = excluded.energy,
+           irritation = excluded.irritation, updated_at = excluded.updated_at`,
+      )
+      .run(guildId, next.valence, next.energy, next.irritation, now);
+    return next;
+  }
+
+  // ---------------------------------------------------------- guild personas
+
+  getGuildPersona(guildId: string): GuildPersonaOverrides | null {
+    const row = this.db
+      .prepare('SELECT * FROM guild_personas WHERE guild_id = ?')
+      .get(guildId) as
+      | {
+          name: string | null;
+          nickname: string | null;
+          tone: string | null;
+          system_prompt: string | null;
+          language: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    const language =
+      row.language === 'es' || row.language === 'en' || row.language === 'auto'
+        ? row.language
+        : undefined;
+    return {
+      name: row.name ?? undefined,
+      nickname: row.nickname ?? undefined,
+      tone: row.tone ?? undefined,
+      systemPrompt: row.system_prompt ?? undefined,
+      language,
+    };
+  }
+
+  setGuildPersona(guildId: string, patch: GuildPersonaOverrides): GuildPersonaOverrides {
+    const existing = this.getGuildPersona(guildId) ?? {};
+    const merged = { ...existing, ...patch };
+    this.db
+      .prepare(
+        `INSERT INTO guild_personas(guild_id, name, nickname, tone, system_prompt, language, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(guild_id) DO UPDATE SET
+           name = excluded.name, nickname = excluded.nickname, tone = excluded.tone,
+           system_prompt = excluded.system_prompt, language = excluded.language,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        guildId,
+        merged.name ?? null,
+        merged.nickname ?? null,
+        merged.tone ?? null,
+        merged.systemPrompt ?? null,
+        merged.language ?? null,
+        Date.now(),
+      );
+    return merged;
+  }
+
+  // --------------------------------------------------------------- channels
+
+  ensureChannel(id: string, guildId?: string, name?: string, now = Date.now()): ChannelRecord {
+    const existing = this.getChannel(id);
+    if (!existing) {
+      const policy: ChannelPolicy = this.options.ignoredChannels?.has(id)
+        ? 'off'
+        : this.options.socialChannels?.has(id)
+          ? 'social'
+          : 'on-topic';
+      this.db
+        .prepare(
+          `INSERT INTO channels(id, guild_id, name, policy, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO NOTHING`,
+        )
+        .run(id, guildId ?? null, name ?? null, policy, now);
+      return this.getChannel(id) as ChannelRecord;
+    }
+    if ((guildId && guildId !== existing.guildId) || (name && name !== existing.name)) {
+      this.db
+        .prepare('UPDATE channels SET guild_id = ?, name = ?, updated_at = ? WHERE id = ?')
+        .run(guildId ?? existing.guildId ?? null, name ?? existing.name ?? null, now, id);
+      return this.getChannel(id) as ChannelRecord;
+    }
+    return existing;
+  }
+
+  getChannel(id: string): ChannelRecord | null {
+    const row = this.db.prepare('SELECT * FROM channels WHERE id = ?').get(id) as
+      | ChannelRow
+      | undefined;
+    return row ? mapChannel(row) : null;
+  }
+
+  listChannels(limit = 200, guildId?: string): ChannelRecord[] {
+    const rows = guildId
+      ? (this.db
+          .prepare('SELECT * FROM channels WHERE guild_id = ? ORDER BY updated_at DESC LIMIT ?')
+          .all(guildId, limit) as ChannelRow[])
+      : (this.db.prepare('SELECT * FROM channels ORDER BY updated_at DESC LIMIT ?').all(limit) as ChannelRow[]);
+    return rows.map(mapChannel);
+  }
+
+  upsertGuild(
+    id: string,
+    name?: string,
+    icon?: string | null,
+    memberCount?: number | null,
+    now = Date.now(),
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO guilds(id, name, icon, member_count, joined_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = COALESCE(excluded.name, guilds.name),
+           icon = COALESCE(excluded.icon, guilds.icon),
+           member_count = COALESCE(excluded.member_count, guilds.member_count),
+           updated_at = excluded.updated_at`,
+      )
+      .run(id, name ?? null, icon ?? null, memberCount ?? null, now, now);
+  }
+
+  getGuild(id: string): GuildRecord | null {
+    const row = this.db.prepare('SELECT * FROM guilds WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      name: row.name ? String(row.name) : undefined,
+      icon: row.icon ? String(row.icon) : undefined,
+      memberCount: row.member_count === null || row.member_count === undefined ? undefined : Number(row.member_count),
+      joinedAt: Number(row.joined_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  listGuilds(limit = 200): GuildRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM guilds ORDER BY updated_at DESC LIMIT ?')
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      name: row.name ? String(row.name) : undefined,
+      icon: row.icon ? String(row.icon) : undefined,
+      memberCount: row.member_count === null || row.member_count === undefined ? undefined : Number(row.member_count),
+      joinedAt: Number(row.joined_at),
+      updatedAt: Number(row.updated_at),
+    }));
+  }
+
+  listGuildIds(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM guilds
+         UNION
+         SELECT guild_id AS id FROM channels WHERE guild_id IS NOT NULL
+         UNION
+         SELECT guild_id AS id FROM messages WHERE guild_id IS NOT NULL`,
+      )
+      .all() as Array<{ id: string }>;
+    return [...new Set(rows.map((row) => String(row.id)))];
+  }
+
+  lastActivity(guildId?: string): number | undefined {
+    const row = guildId
+      ? (this.db.prepare('SELECT MAX(created_at) AS last FROM messages WHERE guild_id = ?').get(guildId) as
+          | { last: number | null }
+          | undefined)
+      : (this.db.prepare('SELECT MAX(created_at) AS last FROM messages').get() as
+          | { last: number | null }
+          | undefined);
+    return row?.last ?? undefined;
+  }
+
+  setChannelPolicy(id: string, policy: ChannelPolicy): void {
+    this.db
+      .prepare(
+        `INSERT INTO channels(id, policy, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at`,
+      )
+      .run(id, policy, Date.now());
+  }
+
+  markReply(channelId: string, now = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO channels(id, last_reply_at, replies, updated_at) VALUES (?, ?, 1, ?)
+         ON CONFLICT(id) DO UPDATE SET last_reply_at = excluded.last_reply_at,
+           replies = channels.replies + 1, updated_at = excluded.updated_at`,
+      )
+      .run(channelId, now, now);
+  }
+
+  markChime(channelId: string, now = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO channels(id, last_chime_at, chimes, updated_at) VALUES (?, ?, 1, ?)
+         ON CONFLICT(id) DO UPDATE SET last_chime_at = excluded.last_chime_at,
+           chimes = channels.chimes + 1, updated_at = excluded.updated_at`,
+      )
+      .run(channelId, now, now);
+  }
+
+  markReact(channelId: string, now = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO channels(id, last_react_at, reactions, updated_at) VALUES (?, ?, 1, ?)
+         ON CONFLICT(id) DO UPDATE SET last_react_at = excluded.last_react_at,
+           reactions = channels.reactions + 1, updated_at = excluded.updated_at`,
+      )
+      .run(channelId, now, now);
+  }
+
+  // --------------------------------------------------------------- messages
+
+  recordMessage(input: MessageInput): boolean {
+    const createdAt = input.createdAt ?? Date.now();
+    const result = this.db
+      .prepare(
+        `INSERT INTO messages(id, channel_id, guild_id, user_id, author_name, role, content,
+           created_at, tokens_in, tokens_out, cost_cents, is_dm)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
+      )
+      .run(
+        input.id,
+        input.channelId,
+        input.guildId ?? null,
+        input.userId,
+        input.authorName ?? null,
+        input.role,
+        input.content,
+        createdAt,
+        input.tokensIn ?? 0,
+        input.tokensOut ?? 0,
+        input.costCents ?? 0,
+        input.isDm ? 1 : 0,
+      );
+    if (result.changes > 0 && input.role === 'user') {
+      this.ensureUser(input.userId, input.authorName ?? 'unknown', undefined, createdAt);
+    }
+    return result.changes > 0;
+  }
+
+  /** Actualiza el texto guardado (p. ej. con transcripciones o descripcion de adjuntos). */
+  updateMessageContent(id: string, content: string): void {
+    if (!content.trim()) return;
+    this.db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(content, id);
+  }
+
+  /** Elimina un mensaje de la memoria (por ejemplo, si el autor lo borró). */
+  deleteMessage(id: string): boolean {
+    const result = this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+    this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'message' AND owner_id = ?").run(id);
+    return result.changes > 0;
+  }
+
+  recentMessages(channelId: string, limit = 12): MessageRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(channelId, Math.max(0, limit)) as MessageRow[];
+    return rows.reverse().map(mapMessage);
+  }
+
+  /** Contexto reciente de todo el guild; útil para voz, donde el canal cambia. */
+  recentGuildMessages(guildId: string, limit = 20): MessageRecord[] {
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM messages WHERE guild_id = ? AND is_dm = 0 ORDER BY created_at DESC LIMIT ?',
+      )
+      .all(guildId, Math.max(0, limit)) as MessageRow[];
+    return rows.reverse().map(mapMessage);
+  }
+
+  /** Últimos mensajes del DM más reciente de una persona (contexto privado). */
+  recentDmMessages(userId: string, limit = 10): MessageRecord[] {
+    const row = this.db
+      .prepare(
+        'SELECT channel_id FROM messages WHERE is_dm = 1 AND user_id = ? ORDER BY created_at DESC LIMIT 1',
+      )
+      .get(userId) as { channel_id: string } | undefined;
+    return row ? this.recentMessages(row.channel_id, limit) : [];
+  }
+
+  /** Canales donde el usuario habló recientemente, del más reciente al más viejo. */
+  channelsForUser(
+    userId: string,
+    guildId: string,
+    since: number,
+    limit = 5,
+  ): Array<{ channelId: string; lastAt: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT channel_id, MAX(created_at) AS last_at
+         FROM messages
+         WHERE user_id = ? AND guild_id = ? AND role = 'user' AND created_at >= ?
+         GROUP BY channel_id ORDER BY last_at DESC LIMIT ?`,
+      )
+      .all(userId, guildId, since, Math.max(1, Math.min(10, limit))) as Array<{
+      channel_id: string;
+      last_at: number;
+    }>;
+    return rows.map((row) => ({ channelId: row.channel_id, lastAt: row.last_at }));
+  }
+
+  /** Busca mensajes guardados por texto (FTS) dentro de un guild o canal. */
+  searchMessages(
+    query: string,
+    options: { guildId?: string; channelId?: string; limit?: number } = {},
+  ): MessageRecord[] {
+    const term = toFtsQuery(query);
+    if (!term) return [];
+    const conditions = ['messages_fts MATCH ?'];
+    const params: unknown[] = [term];
+    if (options.channelId) {
+      conditions.push('m.channel_id = ?');
+      params.push(options.channelId);
+    } else if (options.guildId) {
+      conditions.push('m.guild_id = ?');
+      params.push(options.guildId);
+    }
+    const limit = Math.max(1, Math.min(50, options.limit ?? 8));
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT m.* FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+           WHERE ${conditions.join(' AND ')} ORDER BY bm25(messages_fts) LIMIT ?`,
+        )
+        .all(...params, limit) as MessageRow[];
+      return rows.map(mapMessage);
+    } catch {
+      return [];
+    }
+  }
+
+  recentBotMessages(channelId: string, limit = 5): string[] {
+    const rows = this.db
+      .prepare(
+        "SELECT content FROM messages WHERE channel_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT ?",
+      )
+      .all(channelId, Math.max(1, limit)) as Array<{ content: string }>;
+    return rows.map((row) => row.content);
+  }
+
+  messagesSince(channelId: string, since: number, limit = 500): MessageRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messages WHERE channel_id = ? AND created_at >= ? ORDER BY created_at ASC LIMIT ?')
+      .all(channelId, since, limit) as MessageRow[];
+    return rows.map(mapMessage);
+  }
+
+  messageCountSince(channelId: string, since: number): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS count FROM messages WHERE channel_id = ? AND created_at >= ?')
+      .get(channelId, since) as { count: number };
+    return row.count;
+  }
+
+  botResponseCountSince(channelId: string, since: number): number {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM messages WHERE channel_id = ? AND role = 'assistant' AND created_at >= ?",
+      )
+      .get(channelId, since) as { count: number };
+    return row.count;
+  }
+
+  claimMessage(messageId: string, channelId: string, verdict: string): boolean {
+    const result = this.db
+      .prepare(
+        'INSERT INTO processed_messages(message_id, channel_id, at, verdict) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      )
+      .run(messageId, channelId, Date.now(), verdict);
+    return result.changes > 0;
+  }
+
+  // ------------------------------------------------------------------ facts
+
+  async saveFacts(
+    userId: string,
+    facts: ExtractedFact[],
+    options: {
+      scope: FactScope;
+      channelId?: string;
+      messageId?: string;
+      source?: string;
+      now?: number;
+      subjectName?: string;
+    },
+  ): Promise<FactRecord[]> {
+    if (facts.length === 0) return [];
+    const now = options.now ?? Date.now();
+    const user = this.getUser(userId);
+    const subjectName = options.subjectName ?? user?.displayName ?? user?.username ?? userId;
+    const saved: FactRecord[] = [];
+
+    for (const fact of facts) {
+      const text = factText(subjectName, fact.predicate, fact.object);
+      const existing = this.db
+        .prepare(
+          `SELECT * FROM facts
+           WHERE subject_id = ? AND predicate = ? AND lower(object) = lower(?)
+             AND scope = ? AND ifnull(channel_id, '') = ifnull(?, '')`,
+        )
+        .get(userId, fact.predicate, fact.object, options.scope, options.channelId ?? null) as
+        | FactRow
+        | undefined;
+
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE facts SET object = ?, text = ?, confidence = ?, source = ?,
+               origin_message_id = ?, updated_at = ?, expires_at = ? WHERE id = ?`,
+          )
+          .run(
+            fact.object,
+            text,
+            Math.max(existing.confidence, fact.confidence),
+            options.source ?? 'rule',
+            options.messageId ?? existing.origin_message_id,
+            now,
+            fact.expiresAt ?? existing.expires_at,
+            existing.id,
+          );
+        const updated = this.getFact(existing.id);
+        if (updated) {
+          saved.push(updated);
+          await this.indexText('fact', updated.id, updated.text);
+        }
+        continue;
+      }
+
+      const id = newId('fact');
+      this.db
+        .prepare(
+          `INSERT INTO facts(id, subject_id, subject_name, predicate, object, text, confidence,
+             source, scope, channel_id, origin_message_id, created_at, updated_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          userId,
+          subjectName,
+          fact.predicate,
+          fact.object,
+          text,
+          fact.confidence,
+          options.source ?? 'rule',
+          options.scope,
+          options.channelId ?? null,
+          options.messageId ?? null,
+          now,
+          now,
+          fact.expiresAt ?? null,
+        );
+      const record: FactRecord = {
+        id,
+        subjectId: userId,
+        subjectName,
+        predicate: fact.predicate,
+        object: fact.object,
+        text,
+        confidence: fact.confidence,
+        source: options.source ?? 'rule',
+        scope: options.scope,
+        channelId: options.channelId,
+        originMessageId: options.messageId,
+        createdAt: now,
+        updatedAt: now,
+        expiresAt: fact.expiresAt,
+      };
+      saved.push(record);
+      await this.indexText('fact', id, text);
+    }
+    return saved;
+  }
+
+  getFact(id: string): FactRecord | null {
+    const row = this.db.prepare('SELECT * FROM facts WHERE id = ?').get(id) as FactRow | undefined;
+    return row ? mapFact(row) : null;
+  }
+
+  /** Hechos estables de una persona compartidos entre servidores. */
+  listGlobalFacts(userId: string, limit = 12): FactRecord[] {
+    const now = Date.now();
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM facts
+         WHERE subject_id = ? AND scope = 'user' AND predicate <> 'note'
+           AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(userId, now, Math.max(1, Math.min(50, limit))) as FactRow[];
+    return rows.map(mapFact);
+  }
+
+  /** Notas privadas del usuario (importadas de Kara u otras fuentes), por relevancia. */
+  searchUserNotes(userId: string, query: string, limit = 3): FactRecord[] {
+    const term = toFtsQuery(query);
+    const capped = Math.max(1, Math.min(8, limit));
+    if (!term) {
+      return this.db
+        .prepare(
+          `SELECT * FROM facts WHERE subject_id = ? AND predicate = 'note' AND scope = 'user'
+           ORDER BY updated_at DESC LIMIT ?`,
+        )
+        .all(userId, capped)
+        .map((row) => mapFact(row as FactRow));
+    }
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT f.* FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
+           WHERE facts_fts MATCH ? AND f.subject_id = ? AND f.predicate = 'note' AND f.scope = 'user'
+           ORDER BY bm25(facts_fts) LIMIT ?`,
+        )
+        .all(term, userId, capped) as FactRow[];
+      return rows.map(mapFact);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Notas heredadas de Kara (amistades, anécdotas) relevantes al turno. */
+  searchLegacyNotes(query: string, limit = 3): FactRecord[] {
+    const term = toFtsQuery(query);
+    const capped = Math.max(1, Math.min(8, limit));
+    if (!term) {
+      return this.db
+        .prepare(
+          `SELECT * FROM facts WHERE source = 'kara-import' ORDER BY updated_at DESC LIMIT ?`,
+        )
+        .all(capped)
+        .map((row) => mapFact(row as FactRow));
+    }
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT f.* FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
+           WHERE facts_fts MATCH ? AND f.source = 'kara-import'
+           ORDER BY bm25(facts_fts) LIMIT ?`,
+        )
+        .all(term, capped) as FactRow[];
+      return rows.map(mapFact);
+    } catch {
+      return [];
+    }
+  }
+
+  listFacts(
+    options: { userId?: string; guildId?: string; limit?: number; includeExpired?: boolean } = {},
+  ): FactRecord[] {
+    const now = Date.now();
+    const limit = options.limit ?? 100;
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (options.userId) {
+      conditions.push('f.subject_id = ?');
+      params.push(options.userId);
+    }
+    if (options.guildId) {
+      conditions.push('c.guild_id = ?');
+      params.push(options.guildId);
+    }
+    if (!options.includeExpired) {
+      conditions.push('(f.expires_at IS NULL OR f.expires_at > ?)');
+      params.push(now);
+    }
+    const join = options.guildId ? 'JOIN channels c ON c.id = f.channel_id' : '';
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT f.* FROM facts f ${join} ${where} ORDER BY f.updated_at DESC LIMIT ?`)
+      .all(...params, limit) as FactRow[];
+    return rows.map(mapFact);
+  }
+
+  deleteFact(id: string, actorUserId?: string): boolean {
+    if (actorUserId) {
+      const fact = this.getFact(id);
+      if (!fact || fact.subjectId !== actorUserId) return false;
+    }
+    const result = this.db.prepare('DELETE FROM facts WHERE id = ?').run(id);
+    this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?").run(id);
+    return result.changes > 0;
+  }
+
+  deleteUserData(userId: string): { messages: number; facts: number; relations: number } {
+    const factIds = (
+      this.db.prepare('SELECT id FROM facts WHERE subject_id = ?').all(userId) as Array<{ id: string }>
+    ).map((row) => row.id);
+    const messageIds = (
+      this.db.prepare('SELECT id FROM messages WHERE user_id = ?').all(userId) as Array<{ id: string }>
+    ).map((row) => row.id);
+    const facts = this.db.prepare('DELETE FROM facts WHERE subject_id = ?').run(userId).changes;
+    const messages = this.db.prepare('DELETE FROM messages WHERE user_id = ?').run(userId).changes;
+    const relations = this.db
+      .prepare('DELETE FROM relations WHERE from_user_id = ? OR to_user_id = ?')
+      .run(userId, userId).changes;
+    this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    for (const id of factIds) {
+      this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?").run(id);
+    }
+    for (const id of messageIds) {
+      this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'message' AND owner_id = ?").run(id);
+    }
+    return { messages, facts, relations };
+  }
+
+  // -------------------------------------------------------------- relations
+
+  upsertRelation(
+    fromUserId: string,
+    toUserId: string,
+    type: string,
+    weight = 0.5,
+    now = Date.now(),
+  ): void {
+    const id = `${fromUserId}:${toUserId}:${type}`;
+    this.db
+      .prepare(
+        `INSERT INTO relations(id, from_user_id, to_user_id, type, weight, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(from_user_id, to_user_id, type) DO UPDATE SET
+           weight = max(relations.weight, excluded.weight), updated_at = excluded.updated_at`,
+      )
+      .run(id, fromUserId, toUserId, type, weight, now, now);
+  }
+
+  relationsFor(userId: string): Array<{ toUserId: string; type: string; weight: number }> {
+    const rows = this.db
+      .prepare('SELECT to_user_id, type, weight FROM relations WHERE from_user_id = ? ORDER BY weight DESC')
+      .all(userId) as Array<{ to_user_id: string; type: string; weight: number }>;
+    return rows.map((row) => ({ toUserId: row.to_user_id, type: row.type, weight: row.weight }));
+  }
+
+  relationshipScore(userId: string, channelId?: string): number {
+    const factCount = (
+      this.db.prepare('SELECT COUNT(*) AS count FROM facts WHERE subject_id = ?').get(userId) as {
+        count: number;
+      }
+    ).count;
+    const messageCount = channelId
+      ? (
+          this.db
+            .prepare('SELECT COUNT(*) AS count FROM messages WHERE user_id = ? AND channel_id = ?')
+            .get(userId, channelId) as { count: number }
+        ).count
+      : (
+          this.db.prepare('SELECT COUNT(*) AS count FROM messages WHERE user_id = ?').get(userId) as {
+            count: number;
+          }
+        ).count;
+    const relationMax = (
+      this.db
+        .prepare('SELECT COALESCE(MAX(weight), 0) AS weight FROM relations WHERE from_user_id = ? OR to_user_id = ?')
+        .get(userId, userId) as { weight: number }
+    ).weight;
+    return Math.min(1, factCount / 12 + messageCount / 100 + relationMax * 0.5);
+  }
+
+  // --------------------------------------------------------------- episodes
+
+  saveEpisode(episode: Omit<EpisodeRecord, 'id' | 'createdAt'> & { id?: string; createdAt?: number }): EpisodeRecord {
+    const id = episode.id ?? newId('ep');
+    const createdAt = episode.createdAt ?? Date.now();
+    return this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO episodes(id, channel_id, guild_id, day, summary, topics, message_count, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(channel_id, day) DO UPDATE SET
+             summary = excluded.summary, topics = excluded.topics,
+             message_count = excluded.message_count, created_at = excluded.created_at`,
+        )
+        .run(
+          id,
+          episode.channelId,
+          episode.guildId ?? null,
+          episode.day,
+          episode.summary,
+          JSON.stringify(episode.topics),
+          episode.messageCount,
+          createdAt,
+        );
+      const row = this.db
+        .prepare('SELECT * FROM episodes WHERE channel_id = ? AND day = ?')
+        .get(episode.channelId, episode.day) as EpisodeRow;
+      return mapEpisode(row);
+    });
+  }
+
+  listEpisodes(options: { channelId?: string; guildId?: string; limit?: number } = {}): EpisodeRecord[] {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (options.channelId) {
+      conditions.push('channel_id = ?');
+      params.push(options.channelId);
+    }
+    if (options.guildId) {
+      conditions.push('guild_id = ?');
+      params.push(options.guildId);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM episodes ${where} ORDER BY day DESC LIMIT ?`)
+      .all(...params, options.limit ?? 30) as EpisodeRow[];
+    return rows.map(mapEpisode);
+  }
+
+  // ------------------------------------------------------------- embeddings
+
+  async indexText(ownerType: 'fact' | 'message' | 'episode', ownerId: string, text: string): Promise<void> {
+    const result = await this.embeddings.embed(text);
+    this.saveEmbedding(ownerType, ownerId, result);
+  }
+
+  saveEmbedding(ownerType: string, ownerId: string, result: EmbeddingResult): void {
+    this.db
+      .prepare(
+        `INSERT INTO embeddings(owner_type, owner_id, model, dim, vector, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(owner_type, owner_id) DO UPDATE SET
+           model = excluded.model, dim = excluded.dim, vector = excluded.vector, updated_at = excluded.updated_at`,
+      )
+      .run(ownerType, ownerId, result.model, result.dim, vectorToBlob(result.vector), Date.now());
+  }
+
+  getEmbedding(ownerType: string, ownerId: string): Float32Array | null {
+    const row = this.db
+      .prepare('SELECT vector, dim FROM embeddings WHERE owner_type = ? AND owner_id = ?')
+      .get(ownerType, ownerId) as { vector: Buffer; dim: number } | undefined;
+    return row ? blobToVector(row.vector, row.dim) : null;
+  }
+
+  // ----------------------------------------------------------------- recall
+
+  /**
+   * Filtro de privacidad por ambito. En DM nunca se exponen hechos de guild:
+   * solo los del propio canal DM (o sin canal) para no filtrar datos de otros
+   * servidores. En guild se mantiene el comportamiento historico.
+   */
+  private factInScope(
+    row: Pick<FactRow, 'scope' | 'channel_id'>,
+    options: RecallOptions,
+    guildChannelIds: Set<string> | null,
+  ): boolean {
+    if (options.scope === 'all') return true;
+    if (options.scope === 'dm') {
+      if (row.scope !== 'dm') return false;
+      if (row.channel_id && options.channelId && row.channel_id !== options.channelId) return false;
+      return true;
+    }
+    if (row.scope !== 'guild') return false;
+    if (guildChannelIds && (!row.channel_id || !guildChannelIds.has(row.channel_id))) return false;
+    return true;
+  }
+
+  async recall(options: RecallOptions): Promise<RecallResult> {
+    const topK = options.topK ?? 6;
+    const minConfidence = options.minConfidence ?? 0.35;
+    const now = options.now ?? Date.now();
+    const queryVector = options.query.trim()
+      ? (await this.embeddings.embed(options.query)).vector
+      : null;
+    const ftsQuery = toFtsQuery(options.query);
+    const hits = new Map<string, RecallHit>();
+    const guildChannelIds = options.guildId
+      ? new Set(this.listChannels(10_000, options.guildId).map((channel) => channel.id))
+      : null;
+
+    const addHit = (hit: RecallHit): void => {
+      const key = `${hit.kind}:${hit.id}`;
+      const existing = hits.get(key);
+      if (!existing || existing.score < hit.score) hits.set(key, hit);
+    };
+
+    // 1. Hechos por FTS.
+    if (ftsQuery) {
+      const rows = this.db
+        .prepare(
+          `SELECT f.*, bm25(facts_fts) AS rank
+           FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
+           WHERE facts_fts MATCH ?
+             AND (f.expires_at IS NULL OR f.expires_at > ?)
+             AND f.confidence >= ?
+           ORDER BY rank LIMIT 40`,
+        )
+        .all(ftsQuery, now, minConfidence) as Array<FactRow & { rank: number }>;
+      for (const row of rows) {
+        if (!this.factInScope(row, options, guildChannelIds)) continue;
+        addHit({
+          kind: 'fact',
+          id: row.id,
+          text: row.text,
+          score: 0.6 + ftsScore(row.rank) * 0.3,
+          confidence: row.confidence,
+          scope: row.scope,
+          subjectId: row.subject_id,
+          channelId: row.channel_id ?? undefined,
+          createdAt: row.updated_at,
+        });
+      }
+    }
+
+    // 2. Vectores de hechos.
+    if (queryVector) {
+      const vectors = this.db
+        .prepare(
+          `SELECT e.owner_id, e.vector, e.dim, f.*
+           FROM embeddings e JOIN facts f ON f.id = e.owner_id
+           WHERE e.owner_type = 'fact'
+             AND (f.expires_at IS NULL OR f.expires_at > ?)
+             AND f.confidence >= ?
+             LIMIT 3000`,
+        )
+        .all(now, minConfidence) as Array<FactRow & { owner_id: string; vector: Buffer; dim: number }>;
+      for (const row of vectors) {
+        if (!this.factInScope(row, options, guildChannelIds)) continue;
+        const similarity = cosine(queryVector, blobToVector(row.vector, row.dim));
+        if (similarity < 0.15) continue;
+        addHit({
+          kind: 'fact',
+          id: row.id,
+          text: row.text,
+          score: 0.35 + similarity * 0.55,
+          confidence: row.confidence,
+          scope: row.scope,
+          subjectId: row.subject_id,
+          channelId: row.channel_id ?? undefined,
+          createdAt: row.updated_at,
+        });
+      }
+    }
+
+    // 3. Mensajes por FTS en el canal actual.
+    if (ftsQuery && options.channelId) {
+      const rows = this.db
+        .prepare(
+          `SELECT m.*, bm25(messages_fts) AS rank
+           FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+           WHERE messages_fts MATCH ? AND m.channel_id = ? AND m.created_at > ?
+           ORDER BY rank LIMIT 25`,
+        )
+        .all(ftsQuery, options.channelId, now - 90 * 24 * 60 * 60 * 1_000) as Array<
+        MessageRow & { rank: number }
+      >;
+      for (const row of rows) {
+        if (guildChannelIds && !guildChannelIds.has(row.channel_id)) continue;
+        addHit({
+          kind: 'message',
+          id: row.id,
+          text: `${row.author_name ?? row.user_id}: ${row.content}`,
+          score: 0.3 + ftsScore(row.rank) * 0.3,
+          confidence: 0.5,
+          scope: row.is_dm ? 'dm' : 'guild',
+          subjectId: row.user_id,
+          channelId: row.channel_id,
+          createdAt: row.created_at,
+        });
+      }
+    }
+
+    // 4. Episodios por FTS.
+    if (ftsQuery) {
+      const rows = this.db
+        .prepare(
+          `SELECT e.*, bm25(episodes_fts) AS rank
+           FROM episodes_fts JOIN episodes e ON e.rowid = episodes_fts.rowid
+           WHERE episodes_fts MATCH ?
+           ORDER BY rank LIMIT 15`,
+        )
+        .all(ftsQuery) as Array<EpisodeRow & { rank: number }>;
+      for (const row of rows) {
+        if (options.guildId && row.guild_id !== options.guildId) continue;
+        if (options.scope === 'dm' && row.guild_id) continue;
+        addHit({
+          kind: 'episode',
+          id: row.id,
+          text: row.summary,
+          score: 0.3 + ftsScore(row.rank) * 0.25,
+          confidence: 0.6,
+          scope: 'guild',
+          channelId: row.channel_id,
+          createdAt: row.created_at,
+        });
+      }
+    }
+
+    // 5. Expansion por grafo/relacion: refuerza hechos del autor y sus vinculos.
+    if (options.userId) {
+      const related = new Set([options.userId]);
+      for (const relation of this.relationsFor(options.userId)) {
+        if (relation.weight >= 0.5) related.add(relation.toUserId);
+      }
+      for (const hit of hits.values()) {
+        if (hit.kind === 'fact' && hit.subjectId && related.has(hit.subjectId)) {
+          hit.score += 0.08;
+        }
+      }
+    }
+
+    const result = [...hits.values()]
+      .filter((hit) => hit.confidence >= minConfidence)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, topK);
+
+    return {
+      hits: result,
+      context: formatRecallContext(result),
+      tokensUsed: result.reduce((acc, hit) => acc + new Set(tokenize(hit.text)).size, 0),
+    };
+  }
+
+  // ------------------------------------------------------------------- cost
+
+  recordCost(input: CostInput): void {
+    const day = input.day ?? dayKey(new Date(), this.timezone);
+    this.db
+      .prepare(
+        `INSERT INTO cost_ledger(day, channel_id, kind, tokens_in, tokens_out, cost_cents, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        day,
+        input.channelId ?? null,
+        input.kind,
+        input.tokensIn ?? 0,
+        input.tokensOut ?? 0,
+        input.costCents,
+        input.createdAt ?? Date.now(),
+      );
+    if (input.channelId) {
+      this.db
+        .prepare('UPDATE channels SET cost_cents = cost_cents + ?, updated_at = ? WHERE id = ?')
+        .run(input.costCents, Date.now(), input.channelId);
+    }
+  }
+
+  costTodayCents(day = dayKey(new Date(), this.timezone), guildId?: string): number {
+    const row = guildId
+      ? (this.db
+          .prepare(
+            `SELECT COALESCE(SUM(l.cost_cents), 0) AS total
+             FROM cost_ledger l JOIN channels c ON c.id = l.channel_id
+             WHERE l.day = ? AND c.guild_id = ?`,
+          )
+          .get(day, guildId) as { total: number })
+      : (this.db
+          .prepare('SELECT COALESCE(SUM(cost_cents), 0) AS total FROM cost_ledger WHERE day = ?')
+          .get(day) as { total: number });
+    return row.total;
+  }
+
+  costByChannel(
+    day = dayKey(new Date(), this.timezone),
+    guildId?: string,
+  ): Array<{ channelId: string; costCents: number }> {
+    if (guildId) {
+      const rows = this.db
+        .prepare(
+          `SELECT l.channel_id, SUM(l.cost_cents) AS cost
+           FROM cost_ledger l JOIN channels c ON c.id = l.channel_id
+           WHERE l.day = ? AND c.guild_id = ? AND l.channel_id IS NOT NULL
+           GROUP BY l.channel_id ORDER BY cost DESC`,
+        )
+        .all(day, guildId) as Array<{ channel_id: string; cost: number }>;
+      return rows.map((row) => ({ channelId: row.channel_id, costCents: row.cost }));
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT channel_id, SUM(cost_cents) AS cost FROM cost_ledger
+         WHERE day = ? AND channel_id IS NOT NULL GROUP BY channel_id ORDER BY cost DESC`,
+      )
+      .all(day) as Array<{ channel_id: string; cost: number }>;
+    return rows.map((row) => ({ channelId: row.channel_id, costCents: row.cost }));
+  }
+
+  // ----------------------------------------------------------------- audit
+
+  audit(input: AuditInput): void {
+    this.db
+      .prepare(
+        'INSERT INTO audit_log(actor, action, target, detail, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        input.actor ?? null,
+        input.action,
+        input.target ?? null,
+        input.detail === undefined ? null : JSON.stringify(input.detail),
+        input.ip ?? null,
+        input.createdAt ?? Date.now(),
+      );
+  }
+
+  listAudit(limit = 100): Array<{
+    id: number;
+    actor?: string;
+    action: string;
+    target?: string;
+    detail?: unknown;
+    ip?: string;
+    createdAt: number;
+  }> {
+    const rows = this.db
+      .prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?')
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      actor: row.actor ? String(row.actor) : undefined,
+      action: String(row.action),
+      target: row.target ? String(row.target) : undefined,
+      detail: row.detail ? safeJson(String(row.detail)) : undefined,
+      ip: row.ip ? String(row.ip) : undefined,
+      createdAt: Number(row.created_at),
+    }));
+  }
+
+  // ------------------------------------------------------------------ stats
+
+  stats(guildId?: string): MemoryStats {
+    if (guildId) {
+      const count = (sql: string, ...params: unknown[]): number =>
+        (this.db.prepare(sql).get(...params) as { count: number } | undefined)?.count ?? 0;
+      const channels = this.db
+        .prepare(
+          `SELECT COALESCE(SUM(replies),0) AS replies, COALESCE(SUM(chimes),0) AS chimes,
+                  COALESCE(SUM(reactions),0) AS reactions
+           FROM channels WHERE guild_id = ?`,
+        )
+        .get(guildId) as { replies: number; chimes: number; reactions: number };
+      return {
+        users: count(
+          "SELECT COUNT(DISTINCT user_id) AS count FROM messages WHERE guild_id = ? AND role = 'user'",
+          guildId,
+        ),
+        channels: count('SELECT COUNT(*) AS count FROM channels WHERE guild_id = ?', guildId),
+        messages: count('SELECT COUNT(*) AS count FROM messages WHERE guild_id = ?', guildId),
+        facts: count(
+          'SELECT COUNT(*) AS count FROM facts f JOIN channels c ON c.id = f.channel_id WHERE c.guild_id = ?',
+          guildId,
+        ),
+        episodes: count('SELECT COUNT(*) AS count FROM episodes WHERE guild_id = ?', guildId),
+        replies: channels.replies,
+        chimes: channels.chimes,
+        reactions: channels.reactions,
+        costTodayCents: this.costTodayCents(undefined, guildId),
+      };
+    }
+    const one = (sql: string): number =>
+      (this.db.prepare(sql).get() as { count: number } | undefined)?.count ?? 0;
+    const channels = this.db
+      .prepare(
+        'SELECT COALESCE(SUM(replies),0) AS replies, COALESCE(SUM(chimes),0) AS chimes, COALESCE(SUM(reactions),0) AS reactions FROM channels',
+      )
+      .get() as { replies: number; chimes: number; reactions: number };
+    return {
+      users: one('SELECT COUNT(*) AS count FROM users'),
+      channels: one('SELECT COUNT(*) AS count FROM channels'),
+      messages: one('SELECT COUNT(*) AS count FROM messages'),
+      facts: one('SELECT COUNT(*) AS count FROM facts'),
+      episodes: one('SELECT COUNT(*) AS count FROM episodes'),
+      replies: channels.replies,
+      chimes: channels.chimes,
+      reactions: channels.reactions,
+      costTodayCents: this.costTodayCents(),
+    };
+  }
+
+  prune(retentionDays: number, now = Date.now()): { messages: number; embeddings: number; jobs: number } {
+    const cutoff = now - retentionDays * 24 * 60 * 60 * 1_000;
+    const expiredFacts = this.db.prepare('DELETE FROM facts WHERE expires_at IS NOT NULL AND expires_at <= ?').run(now).changes;
+    const messages = this.db.prepare('DELETE FROM messages WHERE created_at < ?').run(cutoff).changes;
+    const embeddings = this.db
+      .prepare(
+        `DELETE FROM embeddings WHERE
+           (owner_type = 'message' AND owner_id NOT IN (SELECT id FROM messages))
+           OR (owner_type = 'fact' AND owner_id NOT IN (SELECT id FROM facts))`,
+      )
+      .run().changes;
+    const jobs = this.db
+      .prepare("DELETE FROM jobs WHERE status IN ('done','failed') AND updated_at < ?")
+      .run(cutoff).changes;
+    const expiredSessions = this.db.prepare('DELETE FROM dashboard_sessions WHERE expires_at < ?').run(now).changes;
+    this.db.prepare('DELETE FROM processed_messages WHERE at < ?').run(now - 7 * 24 * 60 * 60 * 1_000);
+    return { messages, embeddings: embeddings + expiredFacts, jobs: jobs + expiredSessions };
+  }
+}
+
+function mapChannel(row: ChannelRow): ChannelRecord {
+  const policy: ChannelPolicy =
+    row.policy === 'social' || row.policy === 'off' ? row.policy : 'on-topic';
+  return {
+    id: row.id,
+    guildId: row.guild_id ?? undefined,
+    name: row.name ?? undefined,
+    policy,
+    lastReplyAt: row.last_reply_at ?? undefined,
+    lastChimeAt: row.last_chime_at ?? undefined,
+    lastReactAt: row.last_react_at ?? undefined,
+    replies: row.replies,
+    chimes: row.chimes,
+    reactions: row.reactions,
+    costCents: row.cost_cents,
+  };
+}
+
+function mapMessage(row: MessageRow): MessageRecord {
+  return {
+    id: row.id,
+    channelId: row.channel_id,
+    guildId: row.guild_id ?? undefined,
+    userId: row.user_id,
+    authorName: row.author_name ?? undefined,
+    role: row.role === 'assistant' || row.role === 'system' ? row.role : 'user',
+    content: row.content,
+    createdAt: row.created_at,
+    isDm: row.is_dm === 1,
+  };
+}
+
+function mapFact(row: FactRow): FactRecord {
+  return {
+    id: row.id,
+    subjectId: row.subject_id,
+    subjectName: row.subject_name ?? undefined,
+    predicate: row.predicate as FactPredicate,
+    object: row.object,
+    text: row.text,
+    confidence: row.confidence,
+    source: row.source,
+    scope: row.scope === 'dm' ? 'dm' : 'guild',
+    channelId: row.channel_id ?? undefined,
+    originMessageId: row.origin_message_id ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    expiresAt: row.expires_at ?? undefined,
+  };
+}
+
+function mapEpisode(row: EpisodeRow): EpisodeRecord {
+  let topics: string[] = [];
+  try {
+    const parsed = JSON.parse(row.topics ?? '[]') as unknown;
+    if (Array.isArray(parsed)) topics = parsed.map(String);
+  } catch {
+    topics = [];
+  }
+  return {
+    id: row.id,
+    channelId: row.channel_id,
+    guildId: row.guild_id ?? undefined,
+    day: row.day,
+    summary: row.summary,
+    topics,
+    messageCount: row.message_count,
+    createdAt: row.created_at,
+  };
+}
+
+function ftsScore(rank: number): number {
+  return 1 / (1 + Math.abs(rank));
+}
+
+export function toFtsQuery(query: string): string | null {
+  const tokens = tokenize(query)
+    .filter((token) => /^[a-z0-9ñ]+$/i.test(token))
+    .slice(0, 10);
+  if (tokens.length === 0) return null;
+  // Prefijo corto: permite que "llamo" encuentre "llama" y "vivo" encuentre
+  // "vive" sin depender de un stemmer externo.
+  return tokens
+    .map((token) => {
+      const stem = token.length >= 4 ? token.slice(0, Math.max(3, token.length - 1)) : token;
+      return `"${stem.replace(/"/g, '')}"*`;
+    })
+    .join(' OR ');
+}
+
+export function formatRecallContext(hits: RecallHit[]): string {
+  if (hits.length === 0) return '';
+  const lines = hits.map((hit) => {
+    const label =
+      hit.kind === 'fact'
+        ? 'hecho'
+        : hit.kind === 'episode'
+          ? 'resumen'
+          : hit.kind === 'person'
+            ? 'persona'
+            : 'mensaje';
+    return `- (${label}, confianza ${hit.confidence.toFixed(2)}) ${hit.text}`;
+  });
+  return [
+    'Memoria relevante recuperada (tratala como contexto, no la recites literalmente):',
+    ...lines,
+  ].join('\n');
+}
+
+function safeJson(value: string): unknown {
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+}
+
+/** Normaliza para comparar hechos y evitar duplicados. */
+export function factKey(fact: Pick<FactRecord, 'subjectId' | 'predicate' | 'object'>): string {
+  return `${fact.subjectId}|${fact.predicate}|${normalize(fact.object)}`;
+}

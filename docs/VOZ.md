@@ -1,0 +1,234 @@
+# Voz open source
+
+KaraKord puede entrar a un canal de voz, hablar, escuchar y reproducir audio
+local sin depender de una API de pago. El stack recomendado es:
+
+| Pieza | Proyecto | Licencia | Uso |
+| --- | --- | --- | --- |
+| Transporte | [@discordjs/voice](https://github.com/discordjs/voice) + Opus | MIT / Apache-2.0 | Conexión y audio de Discord |
+| TTS | [Piper](https://github.com/rhasspy/piper) | MIT | Texto a voz local |
+| STT | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | Voz a texto local |
+| Audio | [FFmpeg](https://ffmpeg.org/) | LGPL/GPL | Transcodificación Ogg/Opus/WAV |
+
+La alternativa `KARAKORD_TTS_PROVIDER=http` / `KARAKORD_STT_PROVIDER=http` sirve
+para conectar cualquier servidor propio compatible; no es obligatorio usar la
+nube. También existe `abacus` para usar la API RouteLLM de Abacus.AI, y
+Edge/ElevenLabs siguen disponibles, pero no son el camino open source.
+
+## Requisitos
+
+- Node 22+ y el bot ya funcionando.
+- `ffmpeg` y `ffprobe` en el `PATH`.
+- Permisos de Discord en el canal: **Ver canal**, **Conectar** y **Hablar**.
+  Para soundboard, **Usar soundboard**.
+- El intent `GuildVoiceStates` ya viene activo en el bot.
+
+En Debian/Ubuntu: `sudo apt install -y ffmpeg build-essential cmake python3
+python3-venv`. En Arch/Manjaro: `sudo pacman -S ffmpeg cmake base-devel python`.
+
+## 1. Piper (TTS local)
+
+Instala Piper en un entorno aislado:
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv
+sudo python3 -m venv /opt/piper
+sudo /opt/piper/bin/pip install --upgrade pip piper-tts
+```
+
+Descarga una voz en español. El modelo `.onnx` y su `.onnx.json` deben estar
+juntos:
+
+```bash
+mkdir -p data/voices
+curl -L -o data/voices/es_MX-claude-high.onnx \
+  https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/claude/high/es_MX-claude-high.onnx
+curl -L -o data/voices/es_MX-claude-high.onnx.json \
+  https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/claude/high/es_MX-claude-high.onnx.json
+```
+
+Puedes usar otra voz de
+[rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices). Si el modelo
+es multihablante, define `KARAKORD_TTS_PIPER_SPEAKER`.
+
+## 2. whisper.cpp (STT local)
+
+Compila `whisper-cli`:
+
+```bash
+sudo apt install -y build-essential cmake git
+git clone https://github.com/ggml-org/whisper.cpp.git /opt/whisper.cpp
+cd /opt/whisper.cpp
+cmake -B build
+cmake --build build -j --config Release
+sudo install -m 755 build/bin/whisper-cli /usr/local/bin/whisper-cli
+```
+
+Descarga el modelo multilingüe `base` (buen equilibrio para un VPS pequeño).
+Para más precisión usa `small` o `medium`, a cambio de más CPU/RAM:
+
+```bash
+mkdir -p data/models
+curl -L -o data/models/ggml-base.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+```
+
+## 3. Configuración
+
+En `.env`:
+
+```env
+KARAKORD_VOICE_ENABLED=true
+
+KARAKORD_TTS_PROVIDER=piper
+KARAKORD_TTS_PIPER_BIN=/opt/piper/bin/piper
+KARAKORD_TTS_PIPER_MODEL=./data/voices/es_MX-claude-high.onnx
+KARAKORD_TTS_MAX_CHARS=500
+
+KARAKORD_STT_PROVIDER=whisper
+KARAKORD_STT_WHISPER_BIN=whisper-cli
+KARAKORD_STT_WHISPER_MODEL=./data/models/ggml-base.bin
+KARAKORD_STT_LANGUAGE=es
+
+# Solo responde cuando lo nombran; pon true para responder a todo.
+KARAKORD_VOICE_RESPOND_TO_ALL=false
+KARAKORD_VOICE_BARGE_IN=true
+```
+
+Si usas Docker, los binarios y modelos deben existir dentro del contenedor. La
+imagen incluye `ffmpeg` pero no Piper ni whisper.cpp. Opciones:
+
+1. Ejecutar KaraKord con systemd en el host, donde están los binarios.
+2. Extender la imagen para instalar Piper/whisper.cpp y montar `./data`.
+3. Usar los proveedores `http` con un servidor propio (por ejemplo, un wrapper
+   local de Piper/whisper) y apuntar `KARAKORD_TTS_HTTP_URL` /
+   `KARAKORD_STT_HTTP_URL` a él.
+
+En Docker, las rutas de modelo deben ser absolutas dentro del contenedor, por
+ejemplo `/app/data/voices/es_MX-claude-high.onnx` y
+`/app/data/models/ggml-base.bin`.
+
+## 3.1. Abacus.AI RouteLLM (TTS/STT en la nube)
+
+Abacus.AI no tiene endpoints dedicados `/v1/audio/speech` ni
+`/v1/audio/transcriptions`: expone audio de entrada y salida a través de
+`POST /v1/chat/completions` (RouteLLM). KaraKord lo soporta con el proveedor
+`abacus`, reutilizando las mismas variables `HTTP` que los otros proveedores.
+
+```env
+# TTS: gpt-audio-mini, gpt-audio-1.5, gemini-2.5-flash-preview-tts...
+KARAKORD_TTS_PROVIDER=abacus
+KARAKORD_TTS_HTTP_URL=https://routellm.abacus.ai/v1/chat/completions
+KARAKORD_TTS_HTTP_TOKEN=tu_api_key_de_abacus
+KARAKORD_TTS_HTTP_MODEL=gpt-audio-mini
+KARAKORD_TTS_VOICE=nova
+# Opcional: estilo/tono para Gemini TTS.
+KARAKORD_TTS_ABACUS_STYLE=con una voz joven, tierna y cercana
+
+# STT: gemini-3.5-flash-lite es la opción más rápida y precisa en las pruebas.
+KARAKORD_STT_PROVIDER=abacus
+KARAKORD_STT_HTTP_URL=https://routellm.abacus.ai/v1/chat/completions
+KARAKORD_STT_HTTP_TOKEN=tu_api_key_de_abacus
+KARAKORD_STT_HTTP_MODEL=gemini-3.5-flash-lite
+KARAKORD_STT_LANGUAGE=es
+```
+
+Voces TTS disponibles: `alloy`, `echo`, `fable`, `onyx`, `nova`, `shimmer`.
+Abacus las mapea a voces de OpenAI/Gemini; **no hay una voz `es-AR`** ni está
+garantizado el acento argentino. Para TTS, `gpt-audio-mini` y `gpt-audio-1.5`
+devuelven WAV; `gemini-2.5-flash-preview-tts` devuelve PCM L16 que KaraKord
+convierte a WAV. `KARAKORD_TTS_ABACUS_STYLE` permite pedir un tono concreto
+(joven, tierno, cercano, acento rioplatense, etc.) sin cambiar el código. Para
+STT, usá `gemini-3.5-flash-lite`: `gpt-audio-mini` puede negarse a transcribir. El STT es un modelo multimodal que transcribe por
+prompt, no un ASR dedicado con streaming: para voz en tiempo real suele ser más
+lento que whisper.cpp local. A cambio, no consume CPU/RAM del VPS.
+
+Al usar `abacus`, el audio sale de la máquina hacia Abacus.AI. La caché TTS
+sigue siendo local.
+
+## 4. Diagnóstico
+
+```bash
+npm run voice:check
+```
+
+Comprueba proveedores, `ffmpeg`/`ffprobe`, binarios, modelos y carpetas. Si
+`KARAKORD_VOICE_ENABLED=true`, los elementos obligatorios que falten hacen que
+el comando termine con código 1.
+
+También puedes probar el TTS desde **Dashboard → Voz → Probar TTS**.
+
+## 5. Herramientas del agente
+
+El agente decide con `voice_status` si ya está conectado y usa:
+
+| Herramienta | Acción |
+| --- | --- |
+| `voice_join` | Entrar al canal indicado o al canal de voz del usuario. `listen=false` entra sin escuchar. |
+| `voice_speak` | Decir un texto; si no está conectado, entra primero. Acepta `style`: `neutral`, `warm`, `excited`, `tired`, `serious`. |
+| `voice_listen` | Activar/desactivar la escucha y las respuestas por voz. |
+| `voice_leave` | Salir del canal. |
+| `voice_play` | Reproducir una pista local de `data/music`. |
+| `voice_soundboard` | Reproducir un sonido del soundboard del servidor. |
+| `voice_status` | Consultar conexión, canal, escucha, reproducción y proveedores. |
+
+Para habilitarlas, en el dashboard activa **Humanidad → Agente → Permitir
+herramientas de voz**. Sin esa opción el agente no puede usar voz.
+
+El saludo automático cuando alguien entra al canal usa **Humanidad → Iniciativa
+clásica → Saludos por horario** y está desactivado por defecto. Si quieres que el
+bot salude sin depender de esa iniciativa, pídeselo con `voice_speak` o activa
+la opción.
+
+Ejemplos en Discord:
+
+- «entra al canal de voz y preséntate»
+- «di en voz que ya estoy aquí»
+- «deja de escuchar un momento»
+- «pon música de fondo»
+- «saca un sonido de aplausos»
+- «sal del canal»
+
+## 6. Música y soundboard
+
+- La música es **local**: coloca archivos `.ogg`, `.opus`, `.mp3`, `.wav`,
+  `.m4a`, `.flac` o `.webm` con derechos en `data/music`. El bot no descarga
+  contenido de terceros.
+- El soundboard usa los sonidos del servidor y requiere el permiso **Usar
+  soundboard**.
+- Activa **Humanidad → Voz → Música y audio ambiental** y/o **Soundboard del
+  servidor** para permitir esas herramientas.
+
+## 7. Privacidad y seguridad
+
+- Piper y whisper.cpp procesan el audio en la máquina; no se envía a la nube.
+- Los WAV temporales de cada utterance se escriben en `data/voice` y se borran
+  después de transcribir. La caché TTS queda en `data/tts-cache`.
+- No pongas audio privado en `data/music` si el bot corre en un servidor
+  compartido.
+- La escucha se puede desactivar por herramienta (`voice_listen`) o apagando la
+  voz en el dashboard.
+- El bot solo responde a transcripciones que lo nombran, salvo que actives
+  `KARAKORD_VOICE_RESPOND_TO_ALL=true`.
+
+## Problemas frecuentes
+
+**No entra al canal.**
+Revisa permisos **Conectar**/**Hablar**, que `KARAKORD_VOICE_ENABLED=true` y que
+`npm run voice:check` no marque fallos. El agente necesita
+`agent.allowVoice=true`.
+
+**Entra pero no habla.**
+Comprueba el TTS con **Dashboard → Voz → Probar TTS** y que
+`KARAKORD_TTS_PROVIDER=piper` con el modelo correcto. Si falla `ffmpeg`, no se
+genera el Ogg/Opus.
+
+**No escucha o no transcribe.**
+Comprueba `whisper-cli`, el modelo `ggml-*.bin`, `KARAKORD_STT_LANGUAGE` y que
+la escucha esté activa (`voice_listen`). Si `KARAKORD_VOICE_RESPOND_TO_ALL=false`,
+solo responde cuando lo nombran.
+
+**Suena cortado o con ruido.**
+Usa un modelo whisper `base` o superior, revisa la CPU y baja
+`KARAKORD_VOICE_MAX_UTTERANCE_SECONDS` si el VPS no da abasto.

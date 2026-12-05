@@ -1,0 +1,626 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import Database from 'better-sqlite3';
+
+export type SqliteDatabase = Database.Database;
+
+export interface Migration {
+  version: number;
+  name: string;
+  up: (db: SqliteDatabase) => void;
+}
+
+const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: 'esquema_inicial',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          username TEXT NOT NULL,
+          display_name TEXT,
+          is_bot INTEGER NOT NULL DEFAULT 0,
+          first_seen INTEGER NOT NULL,
+          last_seen INTEGER NOT NULL,
+          notes TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS channels (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT,
+          name TEXT,
+          policy TEXT NOT NULL DEFAULT 'on-topic',
+          last_reply_at INTEGER,
+          last_chime_at INTEGER,
+          last_react_at INTEGER,
+          replies INTEGER NOT NULL DEFAULT 0,
+          chimes INTEGER NOT NULL DEFAULT 0,
+          reactions INTEGER NOT NULL DEFAULT 0,
+          cost_cents REAL NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS messages (
+          id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL,
+          guild_id TEXT,
+          user_id TEXT NOT NULL,
+          author_name TEXT,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          tokens_in INTEGER NOT NULL DEFAULT 0,
+          tokens_out INTEGER NOT NULL DEFAULT 0,
+          cost_cents REAL NOT NULL DEFAULT 0,
+          is_dm INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_channel_time ON messages(channel_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_messages_user_time ON messages(user_id, created_at);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+          content,
+          content='messages',
+          content_rowid='rowid',
+          tokenize='unicode61 remove_diacritics 2'
+        );
+        CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+          INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+          INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+          INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+          INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+        END;
+
+        CREATE TABLE IF NOT EXISTS processed_messages (
+          message_id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL,
+          at INTEGER NOT NULL,
+          verdict TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS facts (
+          id TEXT PRIMARY KEY,
+          subject_id TEXT NOT NULL,
+          subject_name TEXT,
+          predicate TEXT NOT NULL,
+          object TEXT NOT NULL,
+          text TEXT NOT NULL,
+          confidence REAL NOT NULL,
+          source TEXT NOT NULL,
+          scope TEXT NOT NULL DEFAULT 'guild',
+          channel_id TEXT,
+          origin_message_id TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          expires_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_facts_subject ON facts(subject_id, predicate);
+        CREATE INDEX IF NOT EXISTS idx_facts_scope ON facts(scope, confidence);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_facts_unique
+          ON facts(subject_id, predicate, lower(object), scope, ifnull(channel_id, ''));
+        CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
+          text,
+          content='facts',
+          content_rowid='rowid',
+          tokenize='unicode61 remove_diacritics 2'
+        );
+        CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
+          INSERT INTO facts_fts(rowid, text) VALUES (new.rowid, new.text);
+        END;
+        CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
+          INSERT INTO facts_fts(facts_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+        END;
+        CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
+          INSERT INTO facts_fts(facts_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+          INSERT INTO facts_fts(rowid, text) VALUES (new.rowid, new.text);
+        END;
+
+        CREATE TABLE IF NOT EXISTS relations (
+          id TEXT PRIMARY KEY,
+          from_user_id TEXT NOT NULL,
+          to_user_id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          weight REAL NOT NULL DEFAULT 0.5,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(from_user_id, to_user_id, type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_relations_from ON relations(from_user_id);
+        CREATE INDEX IF NOT EXISTS idx_relations_to ON relations(to_user_id);
+
+        CREATE TABLE IF NOT EXISTS episodes (
+          id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL,
+          guild_id TEXT,
+          day TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          topics TEXT,
+          message_count INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          UNIQUE(channel_id, day)
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
+          summary,
+          content='episodes',
+          content_rowid='rowid',
+          tokenize='unicode61 remove_diacritics 2'
+        );
+        CREATE TRIGGER IF NOT EXISTS episodes_ai AFTER INSERT ON episodes BEGIN
+          INSERT INTO episodes_fts(rowid, summary) VALUES (new.rowid, new.summary);
+        END;
+        CREATE TRIGGER IF NOT EXISTS episodes_ad AFTER DELETE ON episodes BEGIN
+          INSERT INTO episodes_fts(episodes_fts, rowid, summary) VALUES ('delete', old.rowid, old.summary);
+        END;
+        CREATE TRIGGER IF NOT EXISTS episodes_au AFTER UPDATE ON episodes BEGIN
+          INSERT INTO episodes_fts(episodes_fts, rowid, summary) VALUES ('delete', old.rowid, old.summary);
+          INSERT INTO episodes_fts(rowid, summary) VALUES (new.rowid, new.summary);
+        END;
+
+        CREATE TABLE IF NOT EXISTS embeddings (
+          owner_type TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          model TEXT NOT NULL,
+          dim INTEGER NOT NULL,
+          vector BLOB NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY(owner_type, owner_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS jobs (
+          id TEXT PRIMARY KEY,
+          type TEXT NOT NULL,
+          run_at INTEGER NOT NULL,
+          payload TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_jobs_due ON jobs(status, run_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_unique_key ON jobs(type, ifnull(json_extract(payload, '$.key'), id));
+
+        CREATE TABLE IF NOT EXISTS capabilities (
+          id TEXT PRIMARY KEY,
+          manifest TEXT NOT NULL,
+          code TEXT,
+          status TEXT NOT NULL DEFAULT 'proposed',
+          version INTEGER NOT NULL DEFAULT 1,
+          proposed_by TEXT,
+          approved_by TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS capability_versions (
+          id TEXT PRIMARY KEY,
+          capability_id TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          manifest TEXT NOT NULL,
+          code TEXT,
+          status TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cap_versions ON capability_versions(capability_id, version);
+
+        CREATE TABLE IF NOT EXISTS capability_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          capability_id TEXT NOT NULL,
+          actor TEXT,
+          input TEXT,
+          output TEXT,
+          ok INTEGER NOT NULL,
+          error TEXT,
+          ms INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cap_runs ON capability_runs(capability_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS cost_ledger (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          day TEXT NOT NULL,
+          channel_id TEXT,
+          kind TEXT NOT NULL,
+          tokens_in INTEGER NOT NULL DEFAULT 0,
+          tokens_out INTEGER NOT NULL DEFAULT 0,
+          cost_cents REAL NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cost_day ON cost_ledger(day, channel_id);
+
+        CREATE TABLE IF NOT EXISTS audit_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          actor TEXT,
+          action TEXT NOT NULL,
+          target TEXT,
+          detail TEXT,
+          ip TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(created_at);
+
+        CREATE TABLE IF NOT EXISTS dashboard_users (
+          id TEXT PRIMARY KEY,
+          username TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'viewer',
+          created_at INTEGER NOT NULL,
+          disabled INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS dashboard_sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          csrf TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          last_seen INTEGER NOT NULL,
+          ip TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON dashboard_sessions(expires_at);
+      `);
+    },
+  },
+  {
+    version: 2,
+    name: 'indices_y_vistas',
+    up: (db) => {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_channels_policy ON channels(policy);
+        CREATE INDEX IF NOT EXISTS idx_messages_guild_time ON messages(guild_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_facts_channel ON facts(channel_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log(actor);
+      `);
+    },
+  },
+  {
+    version: 3,
+    name: 'propuestas_de_capacidades',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS capability_proposals (
+          id TEXT PRIMARY KEY,
+          capability_id TEXT NOT NULL,
+          manifest TEXT NOT NULL,
+          code TEXT,
+          status TEXT NOT NULL DEFAULT 'proposed',
+          proposed_by TEXT,
+          created_at INTEGER NOT NULL,
+          reviewed_by TEXT,
+          reviewed_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_cap_proposals_status ON capability_proposals(status, created_at);
+      `);
+    },
+  },
+  {
+    version: 4,
+    name: 'versiones_unicas_de_capacidades',
+    up: (db) => {
+      db.exec(`
+        DELETE FROM capability_versions
+        WHERE id NOT IN (
+          SELECT MIN(id) FROM capability_versions GROUP BY capability_id, version
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_cap_version_unique
+          ON capability_versions(capability_id, version);
+      `);
+    },
+  },
+  {
+    version: 5,
+    name: 'secretos_y_2fa',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS secrets (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        ALTER TABLE dashboard_users ADD COLUMN totp_secret TEXT;
+        ALTER TABLE dashboard_users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;
+      `);
+    },
+  },
+  {
+    version: 6,
+    name: 'servidores_multi_guild',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS guilds (
+          id TEXT PRIMARY KEY,
+          name TEXT,
+          icon TEXT,
+          member_count INTEGER,
+          joined_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    },
+  },
+  {
+    version: 7,
+    name: 'memoria_social_y_humanizacion',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS user_profiles (
+          user_id TEXT NOT NULL,
+          guild_id TEXT NOT NULL DEFAULT '',
+          timezone TEXT,
+          birthday TEXT,
+          pronouns TEXT,
+          language TEXT,
+          interests TEXT,
+          dislikes TEXT,
+          boundaries TEXT,
+          communication_style TEXT,
+          notes TEXT,
+          dm_consent INTEGER NOT NULL DEFAULT 0,
+          proactive_consent INTEGER NOT NULL DEFAULT 0,
+          memory_consent INTEGER NOT NULL DEFAULT 1,
+          voice_consent INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY(user_id, guild_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_user_profiles_guild ON user_profiles(guild_id);
+
+        CREATE TABLE IF NOT EXISTS relationship_state (
+          user_id TEXT NOT NULL,
+          guild_id TEXT NOT NULL DEFAULT '',
+          warmth REAL NOT NULL DEFAULT 0.5,
+          familiarity REAL NOT NULL DEFAULT 0.1,
+          trust REAL NOT NULL DEFAULT 0.5,
+          mood TEXT,
+          energy REAL NOT NULL DEFAULT 0.6,
+          interactions INTEGER NOT NULL DEFAULT 0,
+          last_interaction_at INTEGER,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY(user_id, guild_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_relationship_warmth ON relationship_state(guild_id, warmth DESC);
+
+        CREATE TABLE IF NOT EXISTS commitments (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          guild_id TEXT,
+          channel_id TEXT,
+          kind TEXT NOT NULL DEFAULT 'follow_up',
+          description TEXT NOT NULL,
+          due_at INTEGER,
+          follow_up_at INTEGER,
+          status TEXT NOT NULL DEFAULT 'open',
+          source_message_id TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_commitments_open
+          ON commitments(status, follow_up_at);
+        CREATE INDEX IF NOT EXISTS idx_commitments_user
+          ON commitments(user_id, status);
+
+        CREATE TABLE IF NOT EXISTS interaction_feedback (
+          id TEXT PRIMARY KEY,
+          message_id TEXT,
+          reply_id TEXT,
+          channel_id TEXT,
+          guild_id TEXT,
+          user_id TEXT,
+          outcome TEXT NOT NULL,
+          sentiment REAL,
+          detail TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_feedback_channel
+          ON interaction_feedback(channel_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS social_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_key TEXT NOT NULL UNIQUE,
+          guild_id TEXT,
+          channel_id TEXT,
+          kind TEXT NOT NULL,
+          actor_id TEXT,
+          target_id TEXT,
+          detail TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_social_events_guild
+          ON social_events(guild_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS inside_jokes (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL DEFAULT '',
+          user_id TEXT NOT NULL DEFAULT '',
+          text TEXT NOT NULL,
+          meaning TEXT,
+          origin_message_id TEXT,
+          uses INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(guild_id, user_id, text)
+        );
+
+        CREATE TABLE IF NOT EXISTS initiative_log (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          user_id TEXT,
+          channel_id TEXT,
+          guild_id TEXT,
+          reason TEXT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          payload TEXT,
+          created_at INTEGER NOT NULL,
+          sent_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_initiative_status
+          ON initiative_log(status, created_at);
+
+        CREATE TABLE IF NOT EXISTS channel_attention (
+          channel_id TEXT PRIMARY KEY,
+          last_seen_at INTEGER,
+          last_backfill_at INTEGER,
+          pending_reply_id TEXT,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    },
+  },
+  {
+    version: 10,
+    name: 'estado_de_animo',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS bot_mood (
+          guild_id TEXT PRIMARY KEY,
+          valence REAL NOT NULL DEFAULT 0.5,
+          energy REAL NOT NULL DEFAULT 0.5,
+          irritation REAL NOT NULL DEFAULT 0.1,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    },
+  },
+  {
+    version: 9,
+    name: 'persona_por_servidor',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS guild_personas (
+          guild_id TEXT PRIMARY KEY,
+          name TEXT,
+          nickname TEXT,
+          tone TEXT,
+          system_prompt TEXT,
+          language TEXT,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    },
+  },
+  {
+    version: 8,
+    name: 'iniciativa_idempotente',
+    up: (db) => {
+      db.exec(`
+        ALTER TABLE initiative_log ADD COLUMN dedupe_key TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_initiative_dedupe
+          ON initiative_log(dedupe_key)
+          WHERE dedupe_key IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_social_events_kind
+          ON social_events(kind, created_at);
+      `);
+    },
+  },
+];
+
+export interface DbOptions {
+  readonly?: boolean;
+  backupDir?: string;
+  fileMustExist?: boolean;
+  verbose?: boolean;
+}
+
+export class Db {
+  readonly raw: SqliteDatabase;
+  readonly path: string;
+
+  constructor(path: string, options: DbOptions = {}) {
+    this.path = path;
+    if (path !== ':memory:') {
+      mkdirSync(dirname(path), { recursive: true });
+    }
+    if (options.fileMustExist && path !== ':memory:' && !existsSync(path)) {
+      throw new Error(`No existe la base de datos ${path}`);
+    }
+    this.raw = new Database(path, {
+      readonly: options.readonly ?? false,
+      fileMustExist: options.fileMustExist ?? false,
+    });
+    this.raw.pragma('journal_mode = WAL');
+    this.raw.pragma('synchronous = NORMAL');
+    this.raw.pragma('foreign_keys = ON');
+    this.raw.pragma('busy_timeout = 5000');
+    if (!options.readonly) {
+      this.migrate(options.backupDir);
+    }
+  }
+
+  prepare(sql: string): Database.Statement {
+    return this.raw.prepare(sql);
+  }
+
+  exec(sql: string): void {
+    this.raw.exec(sql);
+  }
+
+  transaction<T>(fn: () => T): T {
+    return this.raw.transaction(fn)();
+  }
+
+  private migrate(backupDir?: string): void {
+    this.raw.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at INTEGER NOT NULL
+      );
+    `);
+    const current =
+      (this.raw.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as {
+        version: number | null;
+      })?.version ?? 0;
+    const pending = MIGRATIONS.filter((migration) => migration.version > current).sort(
+      (a, b) => a.version - b.version,
+    );
+    if (pending.length === 0) return;
+
+    if (current > 0 && this.path !== ':memory:') {
+      const dir = backupDir ?? dirname(this.path);
+      mkdirSync(dir, { recursive: true });
+      const target = join(dir, `pre-migration-v${current}-${Date.now()}.bak`);
+      try {
+        this.raw.prepare('VACUUM INTO ?').run(target);
+      } catch {
+        // El backup es defensivo: si falla, la migracion sigue y queda en logs.
+      }
+    }
+
+    for (const migration of pending) {
+      this.raw.transaction(() => {
+        migration.up(this.raw);
+        this.raw
+          .prepare('INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)')
+          .run(migration.version, migration.name, Date.now());
+      })();
+    }
+  }
+
+  async backup(target: string): Promise<void> {
+    mkdirSync(dirname(target), { recursive: true });
+    await this.raw.backup(target);
+  }
+
+  close(): void {
+    if (this.raw.open) this.raw.close();
+  }
+
+  get version(): number {
+    const row = this.raw
+      .prepare('SELECT MAX(version) AS version FROM schema_migrations')
+      .get() as { version: number | null } | undefined;
+    return row?.version ?? 0;
+  }
+}
+
+export const migrations = MIGRATIONS;

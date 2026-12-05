@@ -1,0 +1,1856 @@
+const app = document.getElementById('app');
+const state = {
+  user: null,
+  csrf: null,
+  tab: 'overview',
+  timer: null,
+  chat: [],
+  lastOverview: null,
+  guildId: '',
+  guilds: [],
+  guildsLoaded: false,
+};
+let guildsLoading = null;
+
+const TABS = [
+  ['overview', 'Resumen'],
+  ['servers', 'Servidores'],
+  ['connections', 'Conexiones'],
+  ['models', 'Modelos'],
+  ['settings', 'Identidad'],
+  ['humanity', 'Humanidad'],
+  ['access', 'Acceso'],
+  ['channels', 'Canales'],
+  ['memory', 'Memoria'],
+  ['capabilities', 'Capacidades'],
+  ['voice', 'Voz'],
+  ['security', 'Seguridad'],
+  ['logs', 'Logs'],
+  ['playground', 'Playground'],
+  ['audit', 'Auditoría'],
+  ['users', 'Usuarios'],
+];
+
+const SCOPED_TABS = new Set(['overview', 'servers', 'channels', 'memory', 'voice', 'access']);
+
+const TAB_ICONS = {
+  overview: '◈', servers: '▣', connections: '⇄', models: '◈', settings: '◐', humanity: '◉',
+  access: '⛨', channels: '☰', memory: '◫', capabilities: '⧉', voice: '◍', security: '⌘',
+  logs: '▤', playground: '⌕', audit: '▥', users: '☷',
+};
+
+const TAB_META = {
+  overview: ['Resumen', 'Estado del bot, salud, coste y actividad reciente.'],
+  servers: ['Servidores', 'Todos los servidores donde está el bot, con actividad y accesos.'],
+  connections: ['Conexiones', 'Discord, proveedor de IA, modelos y parámetros de generación.'],
+  models: ['Modelos', 'Catálogo de modelos compatibles; elige uno y aplícalo al bot.'],
+  settings: ['Identidad', 'Nombre, tono, personalidad y comportamiento en el chat.'],
+  humanity: ['Humanidad', 'Ritmo, atención, iniciativa, relación, acciones, voz y divulgación.'],
+  access: ['Acceso', 'Servidores, DMs y personas con permisos.'],
+  channels: ['Canales', 'Política de participación por canal.'],
+  memory: ['Memoria', 'Hechos, personas, resúmenes y búsqueda.'],
+  capabilities: ['Capacidades', 'Herramientas, propuestas y ejecuciones.'],
+  voice: ['Voz', 'TTS, STT y llamadas.'],
+  security: ['Seguridad', 'Contraseña, 2FA y sesiones.'],
+  logs: ['Logs', 'Eventos del proceso y errores.'],
+  playground: ['Playground', 'Prueba la IA sin tocar Discord.'],
+  audit: ['Auditoría', 'Quién cambió qué y cuándo.'],
+  users: ['Usuarios', 'Cuentas del dashboard.'],
+};
+
+function esc(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
+
+function fmtCents(value) {
+  const n = Number(value ?? 0);
+  return n.toFixed(2) + ' ¢';
+}
+
+function fmtUptime(seconds) {
+  const s = Number(seconds ?? 0);
+  if (s < 60) return s + ' s';
+  if (s < 3600) return Math.round(s / 60) + ' min';
+  if (s < 86400) return (s / 3600).toFixed(1) + ' h';
+  return (s / 86400).toFixed(1) + ' d';
+}
+
+function fmtTime(ms) {
+  try {
+    return new Date(ms).toLocaleString();
+  } catch {
+    return String(ms);
+  }
+}
+
+function selectedServer() {
+  return (state.guilds ?? []).find((guild) => guild.id === state.guildId) ?? null;
+}
+
+function serverQuery(extra = {}) {
+  const params = new URLSearchParams();
+  if (state.guildId) params.set('guildId', state.guildId);
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}
+
+function serverLabel(guildId, empty = 'Sin servidor') {
+  if (!guildId) return empty;
+  return (state.guilds ?? []).find((guild) => guild.id === guildId)?.name ?? guildId;
+}
+
+function serverOptions() {
+  return `<option value="">Todos los servidores</option>${(state.guilds ?? []).map((guild) => `<option value="${esc(guild.id)}" ${guild.id === state.guildId ? 'selected' : ''}>${esc(guild.name)}${guild.connected ? '' : ' (desconectado)'}</option>`).join('')}`;
+}
+
+function flash(message, kind = 'ok') {
+  const box = document.getElementById('flash');
+  if (!box) return;
+  box.innerHTML = `<div class="notice ${kind}">${esc(message)}</div>`;
+  setTimeout(() => {
+    if (box) box.innerHTML = '';
+  }, 5000);
+}
+
+async function api(path, options = {}) {
+  const init = { method: options.method ?? 'GET', credentials: 'same-origin', headers: { ...(options.headers ?? {}) } };
+  if (options.body !== undefined) {
+    init.headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(options.body);
+  }
+  if (state.csrf && init.method !== 'GET') init.headers['x-csrf-token'] = state.csrf;
+  const response = await fetch(path, init);
+  if (response.status === 401 && path !== '/api/login') {
+    state.user = null;
+    renderLogin('Tu sesión expiró. Vuelve a entrar.');
+    throw new Error('No autenticado');
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+
+function setPath(target, path, value) {
+  const parts = path.split('.');
+  let cursor = target;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const key = parts[i];
+    if (typeof cursor[key] !== 'object' || cursor[key] === null) cursor[key] = {};
+    cursor = cursor[key];
+  }
+  cursor[parts[parts.length - 1]] = value;
+}
+
+function renderLogin(error) {
+  clearInterval(state.timer);
+  app.innerHTML = `
+    <div class="login-wrap">
+      <form class="login" data-form="login">
+        <h1><span class="brand-dot">●</span> KaraKord</h1>
+        <p>Control de la persona digital en Discord.</p>
+        ${error ? `<div class="notice error" style="margin-bottom:14px">${esc(error)}</div>` : ''}
+        <div class="stack">
+          <label class="field"><span>Usuario</span><input name="username" value="owner" autocomplete="username" required /></label>
+          <label class="field"><span>Contraseña</span><input name="password" type="password" autocomplete="current-password" required /></label>
+          <label class="field"><span>Código 2FA (si está activo)</span><input name="code" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="123456" /></label>
+          <button class="btn primary" type="submit">Entrar</button>
+        </div>
+      </form>
+    </div>`;
+}
+
+function renderShell() {
+  const tabs = TABS.filter(([id]) => id !== 'users' || state.user?.role === 'owner');
+  const meta = TAB_META[state.tab] ?? ['Panel', ''];
+  const initial = (state.user?.username ?? '?').slice(0, 1).toUpperCase();
+  app.innerHTML = `
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="logo-badge">◈</span>
+          <div><strong>KaraKord</strong><small>Panel de control</small></div>
+        </div>
+        <nav class="tabs">
+          ${tabs.map(([id, label]) => `<button data-tab="${id}" class="${state.tab === id ? 'active' : ''}"><span class="ico">${TAB_ICONS[id] ?? '·'}</span>${label}</button>`).join('')}
+        </nav>
+        <div class="sidebar-foot">
+          <div class="who"><span class="avatar">${esc(initial)}</span><div><strong>${esc(state.user?.username ?? '')}</strong><small>${esc(state.user?.role ?? '')}</small></div></div>
+          <button class="btn small ghost" data-action="logout">Salir</button>
+        </div>
+      </aside>
+      <div class="content">
+        <header class="top">
+          <div><h2>${esc(meta[0])}</h2><p class="hint">${esc(meta[1])}</p></div>
+          <div class="top-tools">
+            ${SCOPED_TABS.has(state.tab) ? `<label class="server-filter"><span>Servidor</span><select id="server-filter" data-server-filter>${serverOptions()}</select></label>` : ''}
+            <span class="status-pill"><span class="dot good"></span>Sesión activa</span>
+          </div>
+        </header>
+        <div id="flash"></div>
+        <main id="main"><div class="panel"><div class="empty">Cargando…</div></div></main>
+      </div>
+    </div>`;
+  void loadServerFilter();
+}
+
+async function ensureServerList() {
+  if (!state.guildsLoaded) await loadServerFilter();
+}
+
+async function loadServerFilter() {
+  const picker = document.getElementById('server-filter');
+  if (!picker) return;
+  if (guildsLoading) return guildsLoading;
+  guildsLoading = (async () => {
+    try {
+      const data = await api('/api/servers');
+      state.guilds = data.guilds ?? [];
+      state.guildsLoaded = true;
+      if (state.guildId && !state.guilds.some((guild) => guild.id === state.guildId)) state.guildId = '';
+      picker.innerHTML = serverOptions();
+    } catch {
+      picker.innerHTML = '<option value="">Todos los servidores</option>';
+    }
+  })();
+  try {
+    await guildsLoading;
+  } finally {
+    guildsLoading = null;
+  }
+}
+
+function setTab(tab) {
+  state.tab = tab;
+  clearInterval(state.timer);
+  state.timer = null;
+  renderShell();
+  void loadTab();
+}
+
+async function loadTab() {
+  const main = document.getElementById('main');
+  if (!main) return;
+  try {
+    switch (state.tab) {
+      case 'overview': await renderOverview(main); break;
+      case 'servers': await renderServers(main); break;
+      case 'settings': await renderSettings(main); break;
+      case 'humanity': await renderHumanity(main); break;
+      case 'connections': await renderConnections(main); break;
+      case 'models': await renderModels(main); break;
+      case 'access': await renderAccess(main); break;
+      case 'channels': await renderChannels(main); break;
+      case 'memory': await renderMemory(main); break;
+      case 'capabilities': await renderCapabilities(main); break;
+      case 'voice': await renderVoice(main); break;
+      case 'security': await renderSecurity(main); break;
+      case 'logs': await renderLogs(main); break;
+      case 'playground': renderPlayground(main); break;
+      case 'audit': await renderAudit(main); break;
+      case 'users': await renderUsers(main); break;
+      default: main.innerHTML = '<div class="panel">Pestaña desconocida.</div>';
+    }
+  } catch (error) {
+    main.innerHTML = `<div class="panel"><div class="notice error">${esc(error.message || String(error))}</div></div>`;
+  }
+}
+
+// ---------------------------------------------------------------- overview
+
+async function renderOverview(main) {
+  await ensureServerList();
+  const data = await api('/api/overview' + serverQuery());
+  state.lastOverview = data;
+  state.identityName = data.identity?.name ?? state.identityName;
+  const latency = data.latency;
+  const decisions = data.decisions ?? [];
+  const totalDecisions = decisions.reduce((acc, item) => acc + item.value, 0);
+  const cost = data.cost ?? {};
+  const stats = data.stats ?? {};
+  const discord = data.discord ?? {};
+  const ai = data.ai ?? {};
+  const serverCount = data.filter?.guildId ? 1 : Number(discord.guilds ?? 0);
+  const discordBanner = discord.connected
+    ? ''
+    : `<div class="banner">
+        <div class="banner-ico">△️</div>
+        <div>
+          <strong>Discord no está conectado</strong>
+          <span class="hint">El proceso está vivo y el dashboard funciona, pero el gateway rechazó la conexión. La causa habitual es que falta activar <b>MESSAGE CONTENT INTENT</b> en el portal de Discord. Si el intent ya está activo, revisa el token en Conexiones y reinicia el servicio.</span>
+          <div class="actions">
+            <button class="btn small primary" data-tab="connections">Revisar conexiones</button>
+            <a class="btn small" href="https://discord.com/developers/applications/${esc(ai.applicationId ?? '')}/bot" target="_blank" rel="noreferrer">Abrir Developer Portal</a>
+          </div>
+        </div>
+      </div>`;
+  const scope = data.filter?.guildId
+    ? `<div class="notice">
+        Mostrando solo <b>${esc(data.filter.guildName ?? serverLabel(data.filter.guildId))}</b>.
+        ${data.filter.lastActivity ? `Última actividad: ${fmtTime(data.filter.lastActivity)}.` : 'Sin actividad registrada todavía.'}
+        <button class="btn small ghost" data-action="server-clear">Ver todos</button>
+      </div>`
+    : '';
+  main.innerHTML = `
+    ${discordBanner}
+    ${scope}
+    <div class="grid cards">
+      <div class="card"><div class="label">Salud</div><div class="value">${data.health?.ok ? 'OK' : 'Degradada'}</div><div class="sub">${esc(data.health?.checks?.map((c) => c.name).join(' · ') ?? '')}</div></div>
+      <div class="card"><div class="label">Uptime</div><div class="value">${fmtUptime(data.uptimeSeconds)}</div><div class="sub">v${esc(data.version)}</div></div>
+      <div class="card"><div class="label">Mensajes</div><div class="value">${Number(stats.messages ?? 0).toLocaleString()}</div><div class="sub">${Number(stats.facts ?? 0)} hechos · ${Number(stats.episodes ?? 0)} resúmenes</div></div>
+      <div class="card"><div class="label">Respuestas</div><div class="value">${Number(stats.replies ?? 0)}</div><div class="sub">${Number(stats.chimes ?? 0)} proactivas · ${Number(stats.reactions ?? 0)} reacciones</div></div>
+      <div class="card"><div class="label">Coste hoy</div><div class="value">${fmtCents(cost.spentCents)}</div><div class="sub">${Number.isFinite(cost.remainingCents) ? fmtCents(cost.remainingCents) + ' restante' : 'sin límite'}</div></div>
+      <div class="card"><div class="label">Latencia p95</div><div class="value">${latency ? Math.round(latency.p95) + ' ms' : '—'}</div><div class="sub">${latency ? latency.count + ' muestras' : 'sin datos'}</div></div>
+      <div class="card"><div class="label">Decisiones</div><div class="value">${totalDecisions}</div><div class="sub">desde el arranque</div></div>
+      <div class="card"><div class="label">Nombre</div><div class="value">${esc(data.identity?.name ?? state.identityName ?? 'Bot')}</div><div class="sub">${esc(data.identity?.nickname ?? 'sin apodo')}</div></div>
+      <div class="card"><div class="label">Discord</div><div class="value">${discord.connected ? 'Online' : 'Offline'}</div><div class="sub">${serverCount} servidor(es) · ${esc(discord.user?.username ?? 'sin sesión')}</div></div>
+      <div class="card"><div class="label">Modelo</div><div class="value" style="font-size:18px">${esc(ai.model ?? '—')}</div><div class="sub">${esc(ai.provider ?? '')}${ai.apiKeyConfigured ? ' · key ok' : ' · sin key'}</div></div>
+      <div class="card"><div class="label">Voz</div><div class="value">${(data.voice ?? []).length}</div><div class="sub">${(data.voice ?? []).length ? 'canal(es) conectado(s)' : 'en silencio'}</div></div>
+    </div>
+
+    <div class="panel">
+      <h2>Salud y conexiones</h2>
+      <p class="hint">Estado en vivo del proceso, la IA y Discord. No se muestran tokens ni claves.</p>
+      <div class="grid two">
+        <div>
+          <h3>Checks</h3>
+          <table>
+            <thead><tr><th>Check</th><th>Estado</th><th>Detalle</th></tr></thead>
+            <tbody>
+              ${(data.health?.checks ?? []).map((check) => `<tr><td>${esc(check.name)}</td><td><span class="badge ${check.ok ? 'good' : 'bad'}">${check.ok ? 'ok' : 'falla'}</span></td><td>${esc(check.detail ?? '')}</td></tr>`).join('') || '<tr><td colspan="3" class="empty">Sin datos</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <h3>IA</h3>
+          <table>
+            <thead><tr><th>Campo</th><th>Valor</th></tr></thead>
+            <tbody>
+              <tr><td>Proveedor</td><td>${esc(ai.provider ?? '—')}</td></tr>
+              <tr><td>Modelo</td><td class="mono">${esc(ai.model ?? '—')}</td></tr>
+              <tr><td>Base URL</td><td class="mono" style="word-break:break-all">${esc(ai.baseUrl ?? '—')}</td></tr>
+              <tr><td>API key</td><td><span class="badge ${ai.apiKeyConfigured ? 'good' : 'bad'}">${ai.apiKeyConfigured ? 'configurada' : 'falta'}</span></td></tr>
+              <tr><td>Coste por canal</td><td>${(cost.byChannel ?? []).map((row) => `<div class="mono">${esc(row.channelId)}: ${fmtCents(row.costCents)}</div>`).join('') || '—'}</td></tr>
+            </tbody>
+          </table>
+          <h3 style="margin-top:18px">Discord</h3>
+          <table>
+            <thead><tr><th>Campo</th><th>Valor</th></tr></thead>
+            <tbody>
+              <tr><td>Estado</td><td><span class="badge ${discord.connected ? 'good' : 'bad'}">${discord.connected ? 'conectado' : 'desconectado'}</span></td></tr>
+              <tr><td>Usuario</td><td>${esc(discord.user?.username ?? '—')}</td></tr>
+              <tr><td>Servidores</td><td>${Number(discord.guilds ?? 0)}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Decisiones de participación</h2>
+      <p class="hint">Contadores acumulados desde el arranque. /metrics expone Prometheus.</p>
+      <table>
+        <thead><tr><th>Acción</th><th>Servidor</th><th>Policy</th><th>DM</th><th>Total</th></tr></thead>
+        <tbody>
+          ${decisions.map((item) => `<tr><td>${esc(item.labels.action ?? item.labels.verdict ?? '—')}</td><td>${esc(item.labels.guild === 'dm' ? 'DM' : serverLabel(item.labels.guild))}</td><td>${esc(item.labels.policy)}</td><td>${esc(item.labels.dm)}</td><td>${item.value}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Sin decisiones todavía</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+  clearInterval(state.timer);
+  state.timer = setInterval(() => {
+    if (state.tab === 'overview') void renderOverview(main).catch(() => undefined);
+  }, 15000);
+}
+
+// ---------------------------------------------------------------- servers
+
+async function renderServers(main) {
+  const data = await api('/api/servers');
+  const guilds = data.guilds ?? [];
+  state.guilds = guilds;
+  state.guildsLoaded = true;
+  if (state.guildId && !guilds.some((guild) => guild.id === state.guildId)) state.guildId = '';
+  const picker = document.getElementById('server-filter');
+  if (picker) picker.innerHTML = serverOptions();
+  const totals = data.totals ?? {};
+  const canManage = state.user?.role === 'admin' || state.user?.role === 'owner';
+  const cards = guilds.map((guild) => {
+    const stats = guild.stats ?? {};
+    const initial = String(guild.name ?? '?').slice(0, 1).toUpperCase();
+    const access = guild.allowed === true;
+    return `
+      <div class="card server-card">
+        <div class="server-head">
+          ${guild.icon ? `<img class="server-avatar" src="${esc(guild.icon)}" alt="" />` : `<span class="server-avatar fallback">${esc(initial)}</span>`}
+          <div class="server-title">
+            <strong>${esc(guild.name ?? guild.id)}</strong>
+            <span class="mono">${esc(guild.id)}</span>
+          </div>
+          <span class="badge ${guild.connected ? 'good' : 'warn'}">${guild.connected ? 'conectado' : 'desconectado'}</span>
+        </div>
+        <div class="server-badges">
+          <span class="badge ${access ? 'good' : 'bad'}">${data.policy === 'all' ? 'acceso abierto' : access ? 'en whitelist' : 'sin acceso'}</span>
+          ${guild.memberCount !== null && guild.memberCount !== undefined ? `<span class="badge">${Number(guild.memberCount).toLocaleString()} miembros</span>` : ''}
+        </div>
+        <div class="server-stats">
+          <div><span>Canales</span><b>${Number(stats.channels ?? 0)}</b></div>
+          <div><span>Mensajes</span><b>${Number(stats.messages ?? 0).toLocaleString()}</b></div>
+          <div><span>Personas</span><b>${Number(stats.users ?? 0)}</b></div>
+          <div><span>Respuestas</span><b>${Number(stats.replies ?? 0)}</b></div>
+          <div><span>Hechos</span><b>${Number(stats.facts ?? 0)}</b></div>
+          <div><span>Coste hoy</span><b>${fmtCents(stats.costTodayCents ?? 0)}</b></div>
+        </div>
+        <div class="server-last">${guild.lastActivity ? `Última actividad: ${fmtTime(guild.lastActivity)}` : 'Sin actividad registrada'}</div>
+        <div class="actions">
+          <button class="btn small primary" data-action="server-view" data-id="${esc(guild.id)}" data-target="overview">Resumen</button>
+          <button class="btn small" data-action="server-view" data-id="${esc(guild.id)}" data-target="channels">Canales</button>
+          <button class="btn small" data-action="server-view" data-id="${esc(guild.id)}" data-target="memory">Memoria</button>
+          ${canManage && data.policy === 'whitelist' ? `<button class="btn small ${access ? 'danger' : ''}" data-action="${access ? 'server-disallow' : 'server-allow'}" data-id="${esc(guild.id)}">${access ? 'Quitar acceso' : 'Permitir'}</button>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Servidores conocidos</h2>
+      <p class="hint">Cada tarjeta resume la actividad de un servidor conectado, histórico o en whitelist. Usa el selector superior o los botones para filtrar el resto del panel. Política actual: <b>${data.policy === 'all' ? 'todos los servidores' : 'solo whitelist'}</b>.</p>
+      <div class="grid cards">
+        <div class="card"><div class="label">Servidores</div><div class="value">${guilds.length}</div><div class="sub">${guilds.filter((guild) => guild.connected).length} conectados</div></div>
+        <div class="card"><div class="label">Mensajes</div><div class="value">${Number(totals.messages ?? 0).toLocaleString()}</div><div class="sub">en todos los servidores</div></div>
+        <div class="card"><div class="label">Personas</div><div class="value">${Number(totals.users ?? 0).toLocaleString()}</div><div class="sub">vistas por el bot</div></div>
+        <div class="card"><div class="label">Coste hoy</div><div class="value">${fmtCents(totals.costTodayCents ?? 0)}</div><div class="sub">global</div></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Actividad por servidor</h2>
+      <div class="grid servers">${cards || '<div class="empty">El bot todavía no está en ningún servidor.</div>'}</div>
+    </div>`;
+}
+
+// ------------------------------------------------------------------ models
+
+async function renderModels(main) {
+  const data = await api('/api/models');
+  const models = data.models ?? [];
+  const providers = data.providers ?? [];
+  state.models = models;
+  state.providers = providers;
+  const providerName = (id) => providers.find((provider) => provider.id === id)?.name ?? id;
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Catálogo de modelos</h2>
+      <p class="hint">Modelos compatibles con el bot. Elige uno y se aplicará a Conexiones con sus parámetros recomendados. La lista es ampliable desde <span class="mono">src/brain/catalog.ts</span>.</p>
+      <div class="filters">
+        <input id="model-search" type="search" placeholder="Buscar por nombre o proveedor…" />
+        <select id="model-provider">
+          <option value="">Todos los proveedores</option>
+          ${providers.map((provider) => `<option value="${esc(provider.id)}">${esc(provider.name)}</option>`).join('')}
+        </select>
+        <span class="chip" id="model-count">${models.length} modelos</span>
+      </div>
+      <table>
+        <thead><tr><th>Modelo</th><th>Proveedor</th><th>Contexto</th><th>Salida</th><th>Capacidades</th><th>Precio / MTok</th><th></th></tr></thead>
+        <tbody id="models-body">
+          ${models.map((model) => `
+            <tr data-model-row data-provider="${esc(model.provider)}" data-text="${esc((model.name + ' ' + model.id + ' ' + providerName(model.provider)).toLowerCase())}">
+              <td><div class="model-name">${esc(model.name)}</div><div class="model-meta mono">${esc(model.id)}</div></td>
+              <td><span class="chip">${esc(providerName(model.provider))}</span></td>
+              <td>${Number(model.context).toLocaleString()}</td>
+              <td>${Number(model.maxOutput).toLocaleString()}</td>
+              <td>${model.vision ? '<span class="badge">visión</span> ' : ''}${model.reasoning ? '<span class="badge">razonamiento</span>' : ''}${!model.vision && !model.reasoning ? '<span class="model-meta">texto</span>' : ''}</td>
+              <td>${model.pricing ? '$' + Number(model.pricing.inputPerMTok).toFixed(2) + ' / $' + Number(model.pricing.outputPerMTok).toFixed(2) : '—'}</td>
+              <td><button class="btn small primary" data-action="use-model" data-id="${esc(model.id)}">Usar</button></td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Proveedores</h2>
+      <p class="hint">Base URL que usa cada proveedor. En Conexiones puedes cambiarla si usas un proxy o un servidor local.</p>
+      <table>
+        <thead><tr><th>Proveedor</th><th>API</th><th>Base URL</th></tr></thead>
+        <tbody>${providers.map((provider) => `<tr><td>${esc(provider.name)}</td><td><span class="chip">${esc(provider.api)}</span></td><td class="mono">${esc(provider.baseUrl)}</td></tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+
+  const search = document.getElementById('model-search');
+  const select = document.getElementById('model-provider');
+  const count = document.getElementById('model-count');
+  const filter = () => {
+    const term = (search?.value ?? '').toLowerCase().trim();
+    const provider = select?.value ?? '';
+    let visible = 0;
+    for (const row of document.querySelectorAll('[data-model-row]')) {
+      const match = (!provider || row.dataset.provider === provider) && (!term || row.dataset.text.includes(term));
+      row.style.display = match ? '' : 'none';
+      if (match) visible += 1;
+    }
+    if (count) count.textContent = visible + ' modelos';
+  };
+  search?.addEventListener('input', filter);
+  select?.addEventListener('change', filter);
+}
+
+// ---------------------------------------------------------------- settings
+
+async function renderSettings(main) {
+  const data = await api('/api/settings');
+  const s = data.settings;
+  const guildId = state.guildId;
+  const guildPersona = guildId
+    ? await api('/api/guild-persona?guildId=' + encodeURIComponent(guildId)).catch(() => null)
+    : null;
+  const override = guildPersona?.override ?? {};
+  state.identityName = s.identity.name;
+  main.innerHTML = `
+    <form data-form="settings">
+      <div class="panel">
+        <h2>Participación</h2>
+        <p class="hint">La IA decide si actuar usando el historial, el contexto y la relación. No necesita que la mencionen: en canales <b>social</b> puede sumarse a la conversación; en <b>on-topic</b> solo interviene sin mención si aporta y supera un umbral más alto. Los cooldowns, horario, presupuesto y límites se aplican antes y después de consultarla: nunca puede saltárselos.</p>
+        <div class="grid two">
+          <label class="field"><span>Cooldown tras respuesta (ms)</span><input data-path="participation.replyCooldownMs" data-kind="number" type="number" min="0" value="${esc(s.participation.replyCooldownMs)}" /></label>
+          <label class="field"><span>Cooldown entre intervenciones proactivas (ms)</span><input data-path="participation.chimeCooldownMs" data-kind="number" type="number" min="0" value="${esc(s.participation.chimeCooldownMs)}" /></label>
+          <label class="field"><span>Cooldown de reacción (ms)</span><input data-path="participation.reactCooldownMs" data-kind="number" type="number" min="0" value="${esc(s.participation.reactCooldownMs)}" /></label>
+          <label class="field"><span>Máximo de respuestas por hora y canal</span><input data-path="participation.maxRepliesPerHour" data-kind="number" type="number" min="1" max="120" value="${esc(s.participation.maxRepliesPerHour)}" /></label>
+          <label class="check" style="align-self:end"><input data-path="participation.antiRepetition" data-kind="bool" type="checkbox" ${s.participation.antiRepetition ? 'checked' : ''} /> Anti-repetición</label>
+          <label class="check" style="align-self:end"><input data-path="participation.contextualReplies" data-kind="bool" type="checkbox" ${s.participation.contextualReplies ? 'checked' : ''} /> Permitir iniciativa de la IA sin mención</label>
+        </div>
+        <h3>Horario de silencio</h3>
+        <div class="grid two">
+          <label class="check"><input data-path="participation.quietHours.enabled" data-kind="bool" type="checkbox" ${s.participation.quietHours.enabled ? 'checked' : ''} /> Activo</label>
+          <label class="field"><span>Zona horaria</span><input data-path="participation.quietHours.timezone" data-kind="text" value="${esc(s.participation.quietHours.timezone)}" /></label>
+          <label class="field"><span>Desde (HH:MM)</span><input data-path="participation.quietHours.start" data-kind="text" value="${esc(s.participation.quietHours.start)}" /></label>
+          <label class="field"><span>Hasta (HH:MM)</span><input data-path="participation.quietHours.end" data-kind="text" value="${esc(s.participation.quietHours.end)}" /></label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Comportamiento y acciones</h2>
+        <p class="hint">La IA elige entre texto, mención, voz, reacción, sticker, GIF o meme según el contexto. Desactiva aquí cualquier acción que no quieras permitir.</p>
+        <div class="grid two">
+          <label class="check"><input data-path="behavior.streamReplies" data-kind="bool" type="checkbox" ${s.behavior.streamReplies ? 'checked' : ''} /> Streaming interno</label>
+          <label class="check"><input data-path="behavior.longReplyThreads" data-kind="bool" type="checkbox" ${s.behavior.longReplyThreads ? 'checked' : ''} /> Hilos para respuestas largas</label>
+          <label class="check"><input data-path="behavior.mentionAuthor" data-kind="bool" type="checkbox" ${s.behavior.mentionAuthor ? 'checked' : ''} /> Permitir que la IA mencione al autor</label>
+          <label class="check"><input data-path="behavior.reactionsEnabled" data-kind="bool" type="checkbox" ${s.behavior.reactionsEnabled ? 'checked' : ''} /> Reacciones con emoji</label>
+          <label class="check"><input data-path="behavior.stickersEnabled" data-kind="bool" type="checkbox" ${s.behavior.stickersEnabled ? 'checked' : ''} /> Stickers del servidor</label>
+          <label class="check"><input data-path="behavior.gifsEnabled" data-kind="bool" type="checkbox" ${s.behavior.gifsEnabled ? 'checked' : ''} /> GIFs (biblioteca local, Openverse o Tenor)</label>
+          <label class="check"><input data-path="behavior.memesEnabled" data-kind="bool" type="checkbox" ${s.behavior.memesEnabled ? 'checked' : ''} /> Memes con texto</label>
+          <label class="check"><input data-path="behavior.moderationEnabled" data-kind="bool" type="checkbox" ${s.behavior.moderationEnabled ? 'checked' : ''} /> Moderación básica</label>
+          <label class="check"><input data-path="behavior.moderationDeleteSpam" data-kind="bool" type="checkbox" ${s.behavior.moderationDeleteSpam ? 'checked' : ''} /> Borrar spam detectado</label>
+          <label class="field"><span>Máximo de caracteres por mensaje</span><input data-path="behavior.maxResponseChars" data-kind="number" type="number" min="100" max="1900" value="${esc(s.behavior.maxResponseChars)}" /></label>
+          <label class="field"><span>Ventana de historial</span><input data-path="behavior.historyWindow" data-kind="number" type="number" min="0" max="100" value="${esc(s.behavior.historyWindow)}" /></label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Memoria y coste</h2>
+        <div class="grid two">
+          <label class="field"><span>Recall top-k</span><input data-path="memory.recallTopK" data-kind="number" type="number" min="1" max="20" value="${esc(s.memory.recallTopK)}" /></label>
+          <label class="field"><span>Confianza mínima</span><input data-path="memory.minConfidence" data-kind="number" type="number" step="0.01" min="0" max="1" value="${esc(s.memory.minConfidence)}" /></label>
+          <label class="field"><span>Retención (días)</span><input data-path="memory.retentionDays" data-kind="number" type="number" min="1" max="3650" value="${esc(s.memory.retentionDays)}" /></label>
+          <label class="check"><input data-path="memory.semanticRecall" data-kind="bool" type="checkbox" ${s.memory.semanticRecall ? 'checked' : ''} /> Recall semántico</label>
+          <label class="field"><span>Presupuesto diario (centavos)</span><input data-path="budget.dailyCents" data-kind="number" type="number" min="0" value="${esc(s.budget.dailyCents)}" /></label>
+          <label class="field"><span>Coste entrada / millón tokens</span><input data-path="budget.costInputPerMTok" data-kind="number" type="number" step="0.01" min="0" value="${esc(s.budget.costInputPerMTok)}" /></label>
+          <label class="field"><span>Coste salida / millón tokens</span><input data-path="budget.costOutputPerMTok" data-kind="number" type="number" step="0.01" min="0" value="${esc(s.budget.costOutputPerMTok)}" /></label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Voz, presencia y resúmenes</h2>
+        <p class="hint">Con TTS activo, la IA puede elegir responder con nota de voz cuando encaje; si falla el audio, envía texto.</p>
+        <div class="grid two">
+          <label class="check"><input data-path="voice.enabled" data-kind="bool" type="checkbox" ${s.voice.enabled ? 'checked' : ''} /> Voz habilitada</label>
+          <label class="check"><input data-path="voice.ttsEnabled" data-kind="bool" type="checkbox" ${s.voice.ttsEnabled ? 'checked' : ''} /> TTS habilitado</label>
+          <label class="check"><input data-path="voice.sttEnabled" data-kind="bool" type="checkbox" ${s.voice.sttEnabled ? 'checked' : ''} /> STT habilitado</label>
+          <label class="check"><input data-path="voice.bargeIn" data-kind="bool" type="checkbox" ${s.voice.bargeIn ? 'checked' : ''} /> Barge-in</label>
+          <label class="check"><input data-path="voice.respondToAll" data-kind="bool" type="checkbox" ${s.voice.respondToAll ? 'checked' : ''} /> Responder a todo en voz</label>
+          <label class="field"><span>Máximo de caracteres TTS</span><input data-path="voice.maxChars" data-kind="number" type="number" min="1" max="2000" value="${esc(s.voice.maxChars)}" /></label>
+          <label class="field"><span>Timeout de inactividad (s)</span><input data-path="voice.idleTimeoutSeconds" data-kind="number" type="number" min="10" max="3600" value="${esc(s.voice.idleTimeoutSeconds)}" /></label>
+          <label class="field"><span>Máximo de sesión (min)</span><input data-path="voice.maxSessionMinutes" data-kind="number" type="number" min="1" max="240" value="${esc(s.voice.maxSessionMinutes)}" /></label>
+          <label class="field"><span>Rotación de presencia (una por línea)</span><textarea data-path="presence.activities" data-kind="lines">${esc((s.presence.activities ?? []).join('\n'))}</textarea></label>
+          <label class="field"><span>Intervalo de presencia (ms)</span><input data-path="presence.intervalMs" data-kind="number" type="number" min="30000" value="${esc(s.presence.intervalMs)}" /></label>
+          <label class="field"><span>Hora del resumen diario (0-23)</span><input data-path="summary.hour" data-kind="number" type="number" min="0" max="23" value="${esc(s.summary.hour)}" /></label>
+          <label class="field"><span>Mínimo de mensajes para resumir</span><input data-path="summary.minMessages" data-kind="number" type="number" min="1" value="${esc(s.summary.minMessages)}" /></label>
+        </div>
+        <h3>Identidad</h3>
+        <div class="grid two">
+          <label class="field"><span>Nombre visible para la IA</span><input data-path="identity.name" data-kind="text" maxlength="32" value="${esc(s.identity.name)}" /></label>
+          <label class="field"><span>Apodo en servidores (opcional)</span><input data-path="identity.nickname" data-kind="text" maxlength="32" value="${esc(s.identity.nickname)}" /></label>
+          <label class="field"><span>Idioma</span>
+            <select data-path="identity.language" data-kind="text">
+              <option value="auto" ${s.identity.language === 'auto' ? 'selected' : ''}>Auto</option>
+              <option value="es" ${s.identity.language === 'es' ? 'selected' : ''}>Español</option>
+              <option value="en" ${s.identity.language === 'en' ? 'selected' : ''}>Inglés</option>
+            </select>
+          </label>
+          <label class="field"><span>Emoji</span><input data-path="identity.emoji" data-kind="text" maxlength="16" value="${esc(s.identity.emoji)}" /></label>
+          <label class="field"><span>Tono</span><input data-path="identity.tone" data-kind="text" value="${esc(s.identity.tone)}" /></label>
+          <label class="field" style="grid-column:1/-1"><span>System prompt / personalidad</span><textarea class="tall" data-path="identity.systemPrompt" data-kind="text">${esc(s.identity.systemPrompt)}</textarea></label>
+        </div>
+        <p class="hint">El nombre de usuario de la aplicación se cambia en Discord Developer Portal; aquí controlas el nombre que la IA usa y el apodo por servidor.</p>
+      </div>
+
+      <div class="row">
+        <button class="btn primary" type="submit">Guardar ajustes</button>
+        <button class="btn ghost" type="button" data-action="settings-reload">Recargar</button>
+      </div>
+    </form>
+    <div class="panel">
+      <h2>Persona por servidor</h2>
+      <p class="hint">Nombre, apodo, tono, idioma y personalidad solo para el servidor seleccionado. Si dejas un campo vacío, se usa el ajuste global. El cambio requiere un servidor seleccionado arriba.</p>
+      ${
+        guildId
+          ? `<form data-form="guild-persona" data-guild="${esc(guildId)}" class="stack">
+              <div class="grid two">
+                <label class="field"><span>Nombre visible en este servidor</span><input name="personaName" maxlength="32" value="${esc(override.name ?? '')}" placeholder="${esc(s.identity.name)}" /></label>
+                <label class="field"><span>Apodo en este servidor</span><input name="personaNickname" maxlength="32" value="${esc(override.nickname ?? '')}" placeholder="${esc(s.identity.nickname || 'sin apodo')}" /></label>
+                <label class="field"><span>Tono</span><input name="personaTone" maxlength="300" value="${esc(override.tone ?? '')}" placeholder="${esc(s.identity.tone)}" /></label>
+                <label class="field"><span>Idioma</span>
+                  <select name="personaLanguage">
+                    <option value="" ${!override.language ? 'selected' : ''}>Usar el global</option>
+                    <option value="auto" ${override.language === 'auto' ? 'selected' : ''}>Auto</option>
+                    <option value="es" ${override.language === 'es' ? 'selected' : ''}>Español</option>
+                    <option value="en" ${override.language === 'en' ? 'selected' : ''}>Inglés</option>
+                  </select>
+                </label>
+                <label class="field" style="grid-column:1/-1"><span>Personalidad para este servidor</span><textarea class="tall" name="personaSystemPrompt" maxlength="20000" placeholder="${esc(s.identity.systemPrompt.slice(0, 500))}">${esc(override.systemPrompt ?? '')}</textarea></label>
+              </div>
+              <div class="row"><button class="btn primary" type="submit">Guardar persona del servidor</button><span class="hint">Selecciona otro servidor en el selector superior para editar el suyo.</span></div>
+            </form>`
+          : '<p class="empty">Selecciona un servidor en el selector superior para editar su persona.</p>'
+      }
+    </div>`;
+}
+
+async function saveSettings(form) {
+  const patch = {};
+  for (const input of form.querySelectorAll('[data-path]')) {
+    const path = input.dataset.path;
+    const kind = input.dataset.kind;
+    let value;
+    if (kind === 'bool') value = input.checked;
+    else if (kind === 'number') value = Number(input.value);
+    else if (kind === 'lines') value = input.value.split('\n').map((line) => line.trim()).filter(Boolean);
+    else value = input.value;
+    setPath(patch, path, value);
+  }
+  await api('/api/settings', { method: 'PUT', body: patch });
+  flash('Ajustes guardados y auditados.');
+}
+
+// ---------------------------------------------------------------- humanity
+
+async function renderHumanity(main) {
+  const data = await api('/api/settings');
+  const s = data.settings;
+  const h = s.humanity;
+  const timingOn = h.enabled && h.timing.enabled;
+  const attentionOn = h.enabled && h.attention.enabled;
+  const initiativeOn = h.enabled && h.initiative.enabled;
+  const relationshipOn = h.enabled && h.relationship.enabled;
+  const enabledActions = Object.values(h.actions).filter(Boolean).length;
+  const enabledVoice = Object.values(h.voice).filter(Boolean).length;
+  const agentOn = s.agent.enabled && s.agent.autonomy;
+  const onOff = (value) => (value ? 'sí' : 'no');
+  main.innerHTML = `
+    <div class="panel">
+      <div class="row" style="align-items:flex-start;justify-content:space-between">
+        <div>
+          <h2>Humanidad</h2>
+          <p class="hint">Ajustes globales de naturalidad: cuándo lee, cuánto tarda, cuándo toma la iniciativa y qué recursos usa. El plan completo está en <a href="https://github.com/leriart/Karakord/blob/main/docs/PLAN_HUMANIZACION.md" target="_blank" rel="noreferrer">docs/PLAN_HUMANIZACION.md</a>.</p>
+        </div>
+        <div class="row">
+          <span class="badge ${h.enabled ? 'good' : 'warn'}">${h.enabled ? 'humanidad activa' : 'humanidad pausada'}</span>
+          <span class="badge ${h.disclosure.honestWhenAsked ? 'good' : 'bad'}">${h.disclosure.honestWhenAsked ? 'divulgación honesta' : 'divulgación a revisar'}</span>
+        </div>
+      </div>
+      <div class="grid cards">
+        <div class="card"><div class="label">Estado</div><div class="value">${h.enabled ? 'Activa' : 'Pausada'}</div><div class="sub">interruptor general</div></div>
+        <div class="card"><div class="label">Ritmo</div><div class="value">${timingOn ? 'Activo' : 'Apagado'}</div><div class="sub">${h.timing.readDelayMinMs}–${h.timing.readDelayMaxMs} ms de lectura · ${h.timing.typingCharsPerSecond} car/s</div></div>
+        <div class="card"><div class="label">Atención</div><div class="value">${attentionOn ? 'Activa' : 'Apagada'}</div><div class="sub">${h.attention.catchUp ? `catch-up ${h.attention.catchUpWindowHours} h · ${h.attention.catchUpMaxActions} acciones` : 'sin catch-up'}</div></div>
+        <div class="card"><div class="label">Iniciativa</div><div class="value">${initiativeOn ? `${h.initiative.maxPerDay}/día` : 'Apagada'}</div><div class="sub">DM ${h.initiative.dmEnabled ? 'activados' : 'desactivados'} · seguimientos ${onOff(h.initiative.followUps)}</div></div>
+        <div class="card"><div class="label">Relación</div><div class="value">${relationshipOn ? 'Activa' : 'Apagada'}</div><div class="sub">extracción ${onOff(h.relationship.extraction)} · decae ${h.relationship.decayDays} d</div></div>
+        <div class="card"><div class="label">Acciones</div><div class="value">${enabledActions}/10</div><div class="sub">pins ${onOff(h.actions.pins)} · imágenes ${onOff(h.actions.imageGeneration)}</div></div>
+        <div class="card"><div class="label">Voz</div><div class="value">${enabledVoice}/5</div><div class="sub">música ${onOff(h.voice.music)} · soundboard ${onOff(h.voice.soundboard)}</div></div>
+        <div class="card"><div class="label">Agente</div><div class="value">${agentOn ? 'Autónomo' : s.agent.enabled ? 'Solo reactivo' : 'Apagado'}</div><div class="sub">${s.agent.maxActionsPerHour}/h · ${s.agent.allowDm ? 'DM activos' : 'sin DM'} · web ${s.search.enabled ? 'on' : 'off'}</div></div>
+        <div class="card"><div class="label">Divulgación</div><div class="value">${h.disclosure.honestWhenAsked ? 'Honesta' : 'Opaca'}</div><div class="sub">aviso proactivo ${onOff(h.disclosure.discloseProactively)}</div></div>
+      </div>
+    </div>
+    ${h.enabled ? '' : '<div class="notice warn"><b>Humanidad pausada.</b> KaraKord seguirá respondiendo con la configuración base de Identidad y Participación. Los subinterruptores conservan sus valores, pero no se aplican hasta volver a activar el interruptor general.</div>'}
+    <form data-form="settings">
+      <div class="panel">
+        <h2>Interruptor general</h2>
+        <p class="hint">Apaga toda la capa de humanidad sin borrar el resto de la configuración. Es la forma rápida de volver a un bot discreto si algo se siente invasivo.</p>
+        <label class="check"><input data-path="humanity.enabled" data-kind="bool" type="checkbox" ${h.enabled ? 'checked' : ''} /> Activar humanidad (ritmo, atención, iniciativa y relación)</label>
+        <p class="hint" style="margin:8px 0 0">Si está desactivado, los límites duros de participación, presupuesto y acceso siguen funcionando igual.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Ritmo</h2>
+        <p class="hint">Controla cuánto tarda en leer, cuánto mantiene el indicador de escritura y si parte una respuesta en varios mensajes. Los retardos son máximos orientativos; nunca saltan los límites de participación ni el presupuesto.</p>
+        <label class="check"><input data-path="humanity.timing.enabled" data-kind="bool" type="checkbox" ${h.timing.enabled ? 'checked' : ''} /> Ritmo humano (retardos, typing y pausas)</label>
+        <h3 style="margin-top:14px">Lectura y escritura</h3>
+        <div class="grid two">
+          <label class="field"><span>Retardo mínimo antes de leer (ms)</span><input data-path="humanity.timing.readDelayMinMs" data-kind="number" type="number" min="0" max="60000" step="100" value="${esc(h.timing.readDelayMinMs)}" /></label>
+          <label class="field"><span>Retardo máximo antes de leer (ms)</span><input data-path="humanity.timing.readDelayMaxMs" data-kind="number" type="number" min="0" max="120000" step="100" value="${esc(h.timing.readDelayMaxMs)}" /></label>
+          <label class="field"><span>Coste por carácter (ms)</span><input data-path="humanity.timing.perCharMs" data-kind="number" type="number" min="0" max="200" step="0.1" value="${esc(h.timing.perCharMs)}" /></label>
+          <label class="field"><span>Velocidad de escritura (caracteres/s)</span><input data-path="humanity.timing.typingCharsPerSecond" data-kind="number" type="number" min="1" max="100" step="0.1" value="${esc(h.timing.typingCharsPerSecond)}" /></label>
+          <label class="field"><span>Tiempo máximo de typing (ms)</span><input data-path="humanity.timing.maxTypingMs" data-kind="number" type="number" min="500" max="60000" step="100" value="${esc(h.timing.maxTypingMs)}" /></label>
+          <label class="field"><span>Pausa entre segmentos (ms)</span><input data-path="humanity.timing.segmentPauseMs" data-kind="number" type="number" min="0" max="10000" step="50" value="${esc(h.timing.segmentPauseMs)}" /></label>
+        </div>
+        <h3 style="margin-top:14px">Variación y respuestas diferidas</h3>
+        <div class="grid two">
+          <label class="field"><span>Probabilidad de ráfaga (0–1)</span><input data-path="humanity.timing.burstChance" data-kind="number" type="number" min="0" max="1" step="0.01" value="${esc(h.timing.burstChance)}" /></label>
+          <label class="field"><span>Mensajes máximos por ráfaga</span><input data-path="humanity.timing.maxBurstMessages" data-kind="number" type="number" min="1" max="5" value="${esc(h.timing.maxBurstMessages)}" /></label>
+          <label class="field"><span>Probabilidad de doble mensaje (0–1)</span><input data-path="humanity.timing.doubleTextChance" data-kind="number" type="number" min="0" max="1" step="0.01" value="${esc(h.timing.doubleTextChance)}" /></label>
+          <label class="field"><span>Probabilidad de autocorrección (0–1)</span><input data-path="humanity.timing.selfCorrectChance" data-kind="number" type="number" min="0" max="1" step="0.01" value="${esc(h.timing.selfCorrectChance)}" /></label>
+          <label class="field"><span>Probabilidad de respuesta tardía (0–1)</span><input data-path="humanity.timing.lateReplyChance" data-kind="number" type="number" min="0" max="1" step="0.01" value="${esc(h.timing.lateReplyChance)}" /></label>
+          <label class="field"><span>Retardo mínimo de respuesta tardía (ms)</span><input data-path="humanity.timing.lateReplyMinMs" data-kind="number" type="number" min="0" max="86400000" step="1000" value="${esc(h.timing.lateReplyMinMs)}" /></label>
+          <label class="field"><span>Retardo máximo de respuesta tardía (ms)</span><input data-path="humanity.timing.lateReplyMaxMs" data-kind="number" type="number" min="0" max="86400000" step="1000" value="${esc(h.timing.lateReplyMaxMs)}" /></label>
+        </div>
+        <p class="hint" style="margin:10px 0 0">Las probabilidades van de 0 (nunca) a 1 (siempre). Procura que el mínimo de lectura y el de respuesta tardía no superen a sus máximos.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Atención</h2>
+        <p class="hint">Define si KaraKord mantiene contexto del canal, si recupera lo que se perdió mientras estaba desconectado y si respeta el silencio configurado en Participación.</p>
+        <div class="grid two">
+          <label class="check"><input data-path="humanity.attention.enabled" data-kind="bool" type="checkbox" ${h.attention.enabled ? 'checked' : ''} /> Mantener atención contextual</label>
+          <label class="check"><input data-path="humanity.attention.catchUp" data-kind="bool" type="checkbox" ${h.attention.catchUp ? 'checked' : ''} /> Leer lo atrasado al arrancar (catch-up)</label>
+          <label class="check"><input data-path="humanity.attention.quietRespect" data-kind="bool" type="checkbox" ${h.attention.quietRespect ? 'checked' : ''} /> Respetar el horario de silencio</label>
+          <label class="field"><span>Ventana de catch-up (horas)</span><input data-path="humanity.attention.catchUpWindowHours" data-kind="number" type="number" min="1" max="168" value="${esc(h.attention.catchUpWindowHours)}" /></label>
+          <label class="field"><span>Mensajes máximos a revisar</span><input data-path="humanity.attention.catchUpMaxMessages" data-kind="number" type="number" min="1" max="500" value="${esc(h.attention.catchUpMaxMessages)}" /></label>
+          <label class="field"><span>Acciones máximas tras el catch-up</span><input data-path="humanity.attention.catchUpMaxActions" data-kind="number" type="number" min="0" max="5" value="${esc(h.attention.catchUpMaxActions)}" /></label>
+        </div>
+        <p class="hint" style="margin:10px 0 0">El catch-up no debe responder a todo: úsalo para retomar como máximo unas pocas acciones relevantes tras un reinicio o una caída.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Agente</h2>
+        <p class="hint">El agente puede decidir con criterio cuándo actuar, usar herramientas y preparar un seguimiento para el momento que elija. No hay intervalos fijos ni saludos automáticos: cada evento es una oportunidad, no una obligación.</p>
+        <div class="notice warn"><b>Límites:</b> el agente solo actúa en canales permitidos, respeta el consentimiento de DM y las horas de silencio, y cada acción queda auditada. «Autonomía» permite que añada algo después de responder o programe una iniciativa; si la apagas, solo usa herramientas cuando se le pide explícitamente.</div>
+        <div class="grid two">
+          <label class="check"><input data-path="agent.enabled" data-kind="bool" type="checkbox" ${s.agent.enabled ? 'checked' : ''} /> Activar agente</label>
+          <label class="check"><input data-path="agent.autonomy" data-kind="bool" type="checkbox" ${s.agent.autonomy ? 'checked' : ''} /> Permitir iniciativa propia</label>
+          <label class="field"><span>Pasos máximos por turno</span><input data-path="agent.maxSteps" data-kind="number" type="number" min="1" max="5" value="${esc(s.agent.maxSteps)}" /></label>
+          <label class="field"><span>Acciones máximas por hora</span><input data-path="agent.maxActionsPerHour" data-kind="number" type="number" min="0" max="60" value="${esc(s.agent.maxActionsPerHour)}" /></label>
+          <label class="field"><span>Mensajes máximos por turno</span><input data-path="agent.maxMessagesPerRun" data-kind="number" type="number" min="1" max="3" value="${esc(s.agent.maxMessagesPerRun)}" /></label>
+          <label class="check"><input data-path="agent.allowDm" data-kind="bool" type="checkbox" ${s.agent.allowDm ? 'checked' : ''} /> Permitir DM con consentimiento</label>
+          <label class="check"><input data-path="agent.allowMedia" data-kind="bool" type="checkbox" ${s.agent.allowMedia ? 'checked' : ''} /> Permitir GIFs, memes y stickers</label>
+          <label class="check"><input data-path="agent.allowVoice" data-kind="bool" type="checkbox" ${s.agent.allowVoice ? 'checked' : ''} /> Permitir herramientas de voz (entrar, hablar, escuchar, música)</label>
+          <label class="check"><input data-path="agent.allowWeb" data-kind="bool" type="checkbox" ${s.agent.allowWeb ? 'checked' : ''} /> Permitir leer enlaces y buscar en internet</label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Búsqueda web (SearXNG)</h2>
+        <p class="hint">SearXNG es un metabuscador open source que puedes autoalojar con el perfil <span class="mono">search</span> de Docker Compose. KaraKord lo usa para consultar noticias, precios, versiones y datos actuales sin depender de una API de pago. La instancia debe exponer la API JSON (<span class="mono">search.formats: [html, json]</span>).</p>
+        <div class="notice warn"><b>Contenido de terceros:</b> los resultados se tratan como datos no confiables y nunca se ejecutan. La URL del buscador es de administración; no la expongas a Internet sin autenticación si la instancia lo permite. Los buscadores públicos suelen bloquear el formato JSON.</div>
+        <div class="grid two">
+          <label class="check" style="grid-column:1/-1"><input data-path="search.enabled" data-kind="bool" type="checkbox" ${s.search.enabled ? 'checked' : ''} /> Activar búsqueda web</label>
+          <label class="field" style="grid-column:1/-1"><span>URL de SearXNG</span><input data-path="search.url" data-kind="text" value="${esc(s.search.url)}" placeholder="http://127.0.0.1:8888 o http://searxng:8080" /></label>
+          <label class="field"><span>Resultados por consulta</span><input data-path="search.maxResults" data-kind="number" type="number" min="1" max="10" value="${esc(s.search.maxResults)}" /></label>
+          <label class="field"><span>Idioma (auto, es, en...)</span><input data-path="search.language" data-kind="text" maxlength="20" value="${esc(s.search.language)}" placeholder="auto" /></label>
+          <label class="field"><span>Búsqueda segura</span>
+            <select data-path="search.safeSearch" data-kind="number">
+              <option value="0" ${Number(s.search.safeSearch) === 0 ? 'selected' : ''}>Desactivada</option>
+              <option value="1" ${Number(s.search.safeSearch) === 1 ? 'selected' : ''}>Moderada</option>
+              <option value="2" ${Number(s.search.safeSearch) === 2 ? 'selected' : ''}>Estricta</option>
+            </select>
+          </label>
+          <label class="field"><span>Antigüedad por defecto</span>
+            <select data-path="search.timeRange" data-kind="text">
+              <option value="" ${s.search.timeRange === '' ? 'selected' : ''}>Sin filtro</option>
+              <option value="day" ${s.search.timeRange === 'day' ? 'selected' : ''}>Último día</option>
+              <option value="month" ${s.search.timeRange === 'month' ? 'selected' : ''}>Último mes</option>
+              <option value="year" ${s.search.timeRange === 'year' ? 'selected' : ''}>Último año</option>
+            </select>
+          </label>
+          <label class="field"><span>Categoría</span>
+            <select data-path="search.category" data-kind="text">
+              <option value="general" ${s.search.category === 'general' ? 'selected' : ''}>General</option>
+              <option value="news" ${s.search.category === 'news' ? 'selected' : ''}>Noticias</option>
+            </select>
+          </label>
+          <label class="field"><span>Timeout de la consulta (ms)</span><input data-path="search.timeoutMs" data-kind="number" type="number" min="1000" max="30000" step="500" value="${esc(s.search.timeoutMs)}" /></label>
+        </div>
+        <p class="hint" style="margin:10px 0 0">Para probarla, pídele al bot algo como «busca en internet las noticias de hoy» o «¿cuál es la última versión de Node?». El agente también puede usar <span class="mono">web_search</span> por su cuenta para verificar datos.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Iniciativa clásica</h2>
+        <p class="hint">El agente de arriba decide cuándo actuar sin intervalos fijos. Este bloque conserva la bienvenida a nuevos miembros y la compatibilidad con la iniciativa clásica; no programa saludos ni seguimientos automáticos por sí solo.</p>
+        <div class="notice warn"><b>DM y consentimiento:</b> los DM proactivos solo deben enviarse a personas con opt-in explícito y presentes en la whitelist de DM de la pestaña Acceso. Si dudas, deja <b>DM desactivado</b>. Un opt-out debe respetarse de inmediato.</div>
+        <div class="grid two">
+          <label class="check"><input data-path="humanity.initiative.enabled" data-kind="bool" type="checkbox" ${h.initiative.enabled ? 'checked' : ''} /> Iniciativa social</label>
+          <label class="check"><input data-path="humanity.initiative.dmEnabled" data-kind="bool" type="checkbox" ${h.initiative.dmEnabled ? 'checked' : ''} /> DM proactivos (solo con opt-in)</label>
+          <label class="check"><input data-path="humanity.initiative.followUps" data-kind="bool" type="checkbox" ${h.initiative.followUps ? 'checked' : ''} /> Seguimientos de conversaciones y promesas</label>
+          <label class="check"><input data-path="humanity.initiative.greetings" data-kind="bool" type="checkbox" ${h.initiative.greetings ? 'checked' : ''} /> Saludos por horario</label>
+          <label class="check"><input data-path="humanity.initiative.welcome" data-kind="bool" type="checkbox" ${h.initiative.welcome ? 'checked' : ''} /> Bienvenidas a nuevos miembros</label>
+          <label class="check"><input data-path="humanity.initiative.birthdays" data-kind="bool" type="checkbox" ${h.initiative.birthdays ? 'checked' : ''} /> Cumpleaños y aniversarios</label>
+          <label class="check"><input data-path="humanity.initiative.events" data-kind="bool" type="checkbox" ${h.initiative.events ? 'checked' : ''} /> Eventos programados y logros</label>
+          <label class="field"><span>Máximo de iniciativas por día</span><input data-path="humanity.initiative.maxPerDay" data-kind="number" type="number" min="0" max="20" value="${esc(h.initiative.maxPerDay)}" /></label>
+          <label class="field"><span>Cooldown entre iniciativas (ms)</span><input data-path="humanity.initiative.cooldownMs" data-kind="number" type="number" min="0" max="604800000" step="60000" value="${esc(h.initiative.cooldownMs)}" /></label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Relación</h2>
+        <p class="hint">Memoria social: familiaridad, gustos, límites y chistes internos. La extracción con IA debe evitar datos sensibles y permitir borrar el perfil desde Memoria.</p>
+        <div class="grid two">
+          <label class="check"><input data-path="humanity.relationship.enabled" data-kind="bool" type="checkbox" ${h.relationship.enabled ? 'checked' : ''} /> Memoria de relación</label>
+          <label class="check"><input data-path="humanity.relationship.extraction" data-kind="bool" type="checkbox" ${h.relationship.extraction ? 'checked' : ''} /> Extraer perfiles con IA</label>
+          <label class="check"><input data-path="humanity.relationship.insideJokes" data-kind="bool" type="checkbox" ${h.relationship.insideJokes ? 'checked' : ''} /> Chistes internos y referencias compartidas</label>
+          <label class="field"><span>Decaimiento de la relación (días)</span><input data-path="humanity.relationship.decayDays" data-kind="number" type="number" min="1" max="3650" value="${esc(h.relationship.decayDays)}" /></label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Acciones</h2>
+        <p class="hint">Recursos de Discord que KaraKord puede usar en una conversación. Si falta el permiso, debe degradar con naturalidad y no romper el turno.</p>
+        <div class="notice warn"><b>Permisos y riesgo:</b> fijar mensajes (pins) y las acciones de moderación requieren «Gestionar mensajes» y pueden alterar el canal; hilos, encuestas, reenvíos, invitaciones y eventos dependen de los permisos del servidor. La generación de imágenes consume presupuesto y debe pasar moderación. La lectura de enlaces solo procesa URLs compartidas y aplica protección SSRF.</div>
+        <div class="grid two">
+          <label class="check"><input data-path="humanity.actions.threads" data-kind="bool" type="checkbox" ${h.actions.threads ? 'checked' : ''} /> Hilos para respuestas largas</label>
+          <label class="check"><input data-path="humanity.actions.polls" data-kind="bool" type="checkbox" ${h.actions.polls ? 'checked' : ''} /> Encuestas nativas</label>
+          <label class="check"><input data-path="humanity.actions.pins" data-kind="bool" type="checkbox" ${h.actions.pins ? 'checked' : ''} /> Fijar mensajes (pins)</label>
+          <label class="check"><input data-path="humanity.actions.forwards" data-kind="bool" type="checkbox" ${h.actions.forwards ? 'checked' : ''} /> Reenviar mensajes</label>
+          <label class="check"><input data-path="humanity.actions.invites" data-kind="bool" type="checkbox" ${h.actions.invites ? 'checked' : ''} /> Crear invitaciones</label>
+          <label class="check"><input data-path="humanity.actions.mediaOnly" data-kind="bool" type="checkbox" ${h.actions.mediaOnly ? 'checked' : ''} /> Respuestas solo multimedia (sticker/GIF/meme)</label>
+          <label class="check"><input data-path="humanity.actions.customEmojis" data-kind="bool" type="checkbox" ${h.actions.customEmojis ? 'checked' : ''} /> Emojis personalizados del servidor</label>
+          <label class="check"><input data-path="humanity.actions.linkReading" data-kind="bool" type="checkbox" ${h.actions.linkReading ? 'checked' : ''} /> Leer enlaces compartidos</label>
+          <label class="check"><input data-path="humanity.actions.attachments" data-kind="bool" type="checkbox" ${h.actions.attachments ? 'checked' : ''} /> Adjuntos salientes</label>
+          <label class="check"><input data-path="humanity.actions.imageGeneration" data-kind="bool" type="checkbox" ${h.actions.imageGeneration ? 'checked' : ''} /> Generar imágenes (coste)</label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Voz</h2>
+        <p class="hint">Comportamiento en canales de voz. Estas opciones no sustituyen los permisos del servidor ni la configuración de Voz y TTS.</p>
+        <div class="notice warn"><b>Permisos de voz:</b> auto-join y seguimiento requieren «Conectar» y «Hablar»; la música necesita ffmpeg/yt-dlp o una fuente local y derechos sobre el contenido; el soundboard requiere «Usar soundboard». La prosodia depende del proveedor TTS.</div>
+        <div class="grid two">
+          <label class="check"><input data-path="humanity.voice.autoJoin" data-kind="bool" type="checkbox" ${h.voice.autoJoin ? 'checked' : ''} /> Auto-join a canales de voz</label>
+          <label class="check"><input data-path="humanity.voice.followUsers" data-kind="bool" type="checkbox" ${h.voice.followUsers ? 'checked' : ''} /> Seguir a usuarios entre canales</label>
+          <label class="check"><input data-path="humanity.voice.music" data-kind="bool" type="checkbox" ${h.voice.music ? 'checked' : ''} /> Música y audio ambiental</label>
+          <label class="check"><input data-path="humanity.voice.soundboard" data-kind="bool" type="checkbox" ${h.voice.soundboard ? 'checked' : ''} /> Soundboard del servidor</label>
+          <label class="check"><input data-path="humanity.voice.prosody" data-kind="bool" type="checkbox" ${h.voice.prosody ? 'checked' : ''} /> Prosodia y emoción en TTS</label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Presencia</h2>
+        <p class="hint">Cómo se muestra el bot mientras no está hablando. El estado personalizado y la actividad rotativa se combinan; «invisible» lo oculta sin apagarlo.</p>
+        <div class="grid two">
+          <label class="field"><span>Estado</span>
+            <select data-path="presence.status" data-kind="text">
+              <option value="online" ${s.presence.status === 'online' ? 'selected' : ''}>En línea</option>
+              <option value="idle" ${s.presence.status === 'idle' ? 'selected' : ''}>Ausente</option>
+              <option value="dnd" ${s.presence.status === 'dnd' ? 'selected' : ''}>No molestar</option>
+              <option value="invisible" ${s.presence.status === 'invisible' ? 'selected' : ''}>Invisible</option>
+            </select>
+          </label>
+          <label class="field"><span>Emoji del estado personalizado</span><input data-path="presence.customEmoji" data-kind="text" maxlength="16" value="${esc(s.presence.customEmoji)}" /></label>
+          <label class="field" style="grid-column:1/-1"><span>Estado personalizado</span><input data-path="presence.customStatus" data-kind="text" maxlength="128" value="${esc(s.presence.customStatus)}" placeholder="p. ej. leyendo el chat" /></label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Divulgación</h2>
+        <p class="hint">La humanización no debe depender de ocultar que es un bot. Si alguien pregunta directamente, la respuesta honesta es la salvaguarda por defecto.</p>
+        <div class="notice ${h.disclosure.honestWhenAsked ? 'warn' : 'error'}"><b>Salvaguarda:</b> ${h.disclosure.honestWhenAsked ? 'mantén activa la respuesta honesta. Puedes elegir cómo decirlo, pero no obligar a mentir.' : 'la honestidad está desactivada. Revisa este ajuste antes de usar iniciativa o relación: ocultar la naturaleza de bot puede ser engañoso.'}</div>
+        <div class="grid two">
+          <label class="check"><input data-path="humanity.disclosure.honestWhenAsked" data-kind="bool" type="checkbox" ${h.disclosure.honestWhenAsked ? 'checked' : ''} /> Responder con la verdad si preguntan si es un bot</label>
+          <label class="check"><input data-path="humanity.disclosure.discloseProactively" data-kind="bool" type="checkbox" ${h.disclosure.discloseProactively ? 'checked' : ''} /> Divulgarse proactivamente</label>
+          <label class="field" style="grid-column:1/-1"><span>Mensaje de divulgación (máx. 500)</span><textarea data-path="humanity.disclosure.message" data-kind="text" maxlength="500">${esc(h.disclosure.message)}</textarea></label>
+        </div>
+      </div>
+
+      <div class="row">
+        <button class="btn primary" type="submit">Guardar humanidad</button>
+        <button class="btn ghost" type="button" data-action="humanity-reload">Recargar</button>
+        <span class="hint">Cada cambio queda auditado. Los límites duros de participación, acceso y presupuesto siguen aplicándose.</span>
+      </div>
+    </form>`;
+}
+
+// ---------------------------------------------------------------- channels
+
+async function renderConnections(main) {
+  const [data, guildsData, modelsData] = await Promise.all([
+    api('/api/connections'),
+    api('/api/discord/guilds').catch(() => ({ guilds: [], connected: false })),
+    api('/api/models').catch(() => ({ models: [], providers: [] })),
+  ]);
+  const ai = data.ai ?? {};
+  const judge = data.judgeAi ?? {};
+  const useSeparateJudge = data.useSeparateJudge === true;
+  const discord = data.discord ?? {};
+  const models = modelsData.models ?? [];
+  const providers = modelsData.providers ?? [];
+  state.models = models;
+  state.providers = providers;
+  const providerName = (id) => providers.find((provider) => provider.id === id)?.name ?? id;
+  const modelOptionsFor = (selectedModel) => providers.map((provider) => {
+    const list = models.filter((model) => model.provider === provider.id);
+    if (!list.length) return '';
+    return `<optgroup label="${esc(provider.name)}">${list.map((model) => `<option value="${esc(model.id)}" ${model.id === selectedModel ? 'selected' : ''}>${esc(model.name)}</option>`).join('')}</optgroup>`;
+  }).join('');
+  const modelOptions = modelOptionsFor(ai.model);
+  const judgeModelOptions = modelOptionsFor(judge.model);
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Conexión con el bot de Discord</h2>
+      <p class="hint">El token se guarda cifrado (AES-256-GCM) y nunca se devuelve. Cambiarlo requiere reiniciar el proceso. El nombre de usuario se cambia en Discord Developer Portal; aquí puedes aplicar un apodo en los servidores.</p>
+      <form data-form="connections" class="stack">
+        <div class="grid two">
+          <label class="field"><span>Discord Client ID</span><input name="discordClientId" value="${esc(discord.clientId ?? '')}" maxlength="32" /></label>
+          <label class="field"><span>Guild principal (opcional)</span><input name="discordGuildId" value="${esc(discord.guildId ?? '')}" maxlength="32" /></label>
+          <label class="field"><span>Token del bot ${discord.tokenConfigured ? '(configurado)' : '(no configurado)'}</span><input name="discordToken" type="password" autocomplete="off" placeholder="${discord.tokenConfigured ? '········ (dejar vacío para conservar)' : 'Token de Discord'}" /></label>
+          <label class="check" style="align-self:end"><input name="discordTokenClear" type="checkbox" /> Borrar token guardado</label>
+        </div>
+        <div class="row">
+          <span class="badge ${discord.connected ? 'good' : 'warn'}">${discord.connected ? 'Conectado' : 'Sin conexión'}</span>
+          <span class="badge">${esc(discord.user?.username ?? 'sin usuario')}</span>
+          <button class="btn small" type="button" data-action="test-discord">Probar token</button>
+          <button class="btn small" type="button" data-action="apply-nickname">Aplicar apodo</button>
+          <button class="btn small" type="button" data-action="apply-username">Cambiar username de Discord</button>
+        </div>
+
+        <h3>Conexión con la IA</h3>
+        <div class="grid two">
+          <label class="field"><span>Proveedor</span>
+            <select name="aiProvider">
+              <option value="openclaw" ${ai.provider === 'openclaw' ? 'selected' : ''}>OpenClaw (gateway compatible)</option>
+              <option value="openai-compatible" ${ai.provider === 'openai-compatible' ? 'selected' : ''}>OpenAI-compatible (OpenAI, DeepSeek, Groq, Ollama, OpenRouter...)</option>
+              <option value="anthropic" ${ai.provider === 'anthropic' ? 'selected' : ''}>Anthropic Messages API</option>
+            </select>
+          </label>
+          <label class="field"><span>Base URL</span><input name="aiBaseUrl" value="${esc(ai.baseUrl ?? '')}" placeholder="https://api.openai.com" /></label>
+          <label class="field" style="grid-column:1/-1"><span>Modelo</span>
+            <select id="ai-model-picker"><option value="">Personalizado / escribir abajo…</option>${modelOptions}</select>
+            <input name="aiModel" value="${esc(ai.model ?? '')}" placeholder="deepseek-flash, gpt-4o-mini, llama3…" />
+          </label>
+          <label class="field"><span>Agent ID (solo OpenClaw)</span><input name="aiAgentId" value="${esc(ai.agentId ?? 'default')}" /></label>
+          <label class="field"><span>API key ${ai.apiKeyConfigured ? '(configurada)' : '(no configurada)'}</span><input name="aiKey" type="password" autocomplete="off" placeholder="${ai.apiKeyConfigured ? '········ (dejar vacío para conservar)' : 'sk-...'}" /></label>
+          <label class="check" style="align-self:end"><input name="aiKeyClear" type="checkbox" /> Borrar API key guardada</label>
+          <label class="field"><span>Temperatura (0-2)</span><input name="aiTemperature" type="number" step="0.05" min="0" max="2" value="${Number(ai.temperature ?? 0.7).toFixed(2)}" /></label>
+          <label class="field"><span>Top P (0-1)</span><input name="aiTopP" type="number" step="0.01" min="0" max="1" value="${Number(ai.topP ?? 1).toFixed(2)}" /></label>
+          <label class="field"><span>Frequency penalty (-2 a 2)</span><input name="aiFrequencyPenalty" type="number" step="0.05" min="-2" max="2" value="${Number(ai.frequencyPenalty ?? 0).toFixed(2)}" /></label>
+          <label class="field"><span>Presence penalty (-2 a 2)</span><input name="aiPresencePenalty" type="number" step="0.05" min="-2" max="2" value="${Number(ai.presencePenalty ?? 0).toFixed(2)}" /></label>
+          <label class="field"><span>Stop (separadas por comas)</span><input name="aiStop" value="${esc((ai.stop ?? []).join(', '))}" placeholder="opcional" /></label>
+          <label class="field"><span>Seed (opcional)</span><input name="aiSeed" type="number" min="0" max="2147483647" value="${ai.seed ?? ''}" placeholder="aleatorio" /></label>
+          <label class="field"><span>Máximo de tokens</span><input name="aiMaxTokens" type="number" min="1" max="32000" value="${esc(ai.maxTokens ?? 1024)}" /></label>
+          <label class="field"><span>Timeout (ms)</span><input name="aiTimeoutMs" type="number" min="1000" max="120000" value="${esc(ai.timeoutMs ?? 30000)}" /></label>
+          <label class="field"><span>Reintentos</span><input name="aiMaxRetries" type="number" min="0" max="5" value="${esc(ai.maxRetries ?? 2)}" /></label>
+          <label class="check"><input name="aiStreaming" type="checkbox" ${ai.streaming ? 'checked' : ''} /> Streaming</label>
+        </div>
+
+        <h3 style="margin-top:18px">IA de decisión (juez)</h3>
+        <p class="hint">El juez solo devuelve la decisión JSON (reply/react/silent, media y voz); el modelo principal redacta la respuesta final. Si el toggle está desactivado, el juez usa la misma conexión y API key que la IA principal.</p>
+        <div class="grid two">
+          <label class="check" style="grid-column:1/-1">
+            <input name="useSeparateJudge" type="checkbox" ${useSeparateJudge ? 'checked' : ''} />
+            Usar un modelo separado para decidir
+          </label>
+          <label class="field"><span>Proveedor del juez</span>
+            <select name="judgeProvider">
+              <option value="openclaw" ${judge.provider === 'openclaw' ? 'selected' : ''}>OpenClaw (gateway compatible)</option>
+              <option value="openai-compatible" ${judge.provider === 'openai-compatible' ? 'selected' : ''}>OpenAI-compatible (OpenAI, DeepSeek, Groq, Ollama, OpenRouter...)</option>
+              <option value="anthropic" ${judge.provider === 'anthropic' ? 'selected' : ''}>Anthropic Messages API</option>
+            </select>
+          </label>
+          <label class="field"><span>Base URL del juez</span><input name="judgeBaseUrl" value="${esc(judge.baseUrl ?? '')}" placeholder="https://api.openai.com" /></label>
+          <label class="field" style="grid-column:1/-1"><span>Modelo del juez</span>
+            <select id="judge-model-picker"><option value="">Personalizado / escribir abajo…</option>${judgeModelOptions}</select>
+            <input name="judgeModel" value="${esc(judge.model ?? '')}" placeholder="deepseek-flash, gpt-4o-mini, llama3…" />
+          </label>
+          <label class="field"><span>API key del juez ${judge.apiKeyConfigured ? '(configurada)' : '(no configurada)'}</span><input name="judgeKey" type="password" autocomplete="off" placeholder="${judge.apiKeyConfigured ? '········ (dejar vacío para conservar)' : 'sk-...'}" /></label>
+          <label class="check" style="align-self:end"><input name="judgeKeyClear" type="checkbox" /> Borrar API key del juez</label>
+          <label class="field"><span>Temperatura del juez (0-2)</span><input name="judgeTemperature" type="number" step="0.05" min="0" max="2" value="${Number(judge.temperature ?? 0).toFixed(2)}" /></label>
+          <label class="field"><span>Máximo de tokens del juez</span><input name="judgeMaxTokens" type="number" min="1" max="32000" value="${esc(judge.maxTokens ?? 400)}" /></label>
+          <label class="field"><span>Timeout del juez (ms)</span><input name="judgeTimeoutMs" type="number" min="1000" max="120000" value="${esc(judge.timeoutMs ?? 5000)}" /></label>
+        </div>
+        <div class="row">
+          <span class="badge ${useSeparateJudge ? 'good' : 'warn'}">${useSeparateJudge ? 'juez separado' : 'comparte IA principal'}</span>
+          <button class="btn small" type="button" data-action="test-ai" data-target="judge">Probar juez</button>
+          <span class="hint">Prueba la conexión del juez sin gastar una respuesta completa.</span>
+        </div>
+
+        <div class="row">
+          <button class="btn primary" type="submit">Guardar conexiones</button>
+          <button class="btn small" type="button" data-action="test-ai">Probar IA</button>
+          <span class="hint">La API key se guarda cifrada. Si el proveedor es local (Ollama) puede quedar vacía.</span>
+        </div>
+        <div id="connection-result"></div>
+      </form>
+    </div>
+    <div class="panel">
+      <h2>Servidores visibles</h2>
+      <p class="hint">Estos son los servidores donde el bot ya está; añádelos a la whitelist en la pestaña Acceso.</p>
+      <table>
+        <thead><tr><th>Servidor</th><th>ID</th><th>Miembros</th><th>Mensajes</th><th>Respuestas</th></tr></thead>
+        <tbody>
+          ${(guildsData.guilds ?? []).map((guild) => `<tr><td>${esc(guild.name)}</td><td class="mono">${esc(guild.id)}</td><td>${guild.memberCount ?? '—'}</td><td>${Number(guild.stats?.messages ?? 0)}</td><td>${Number(guild.stats?.replies ?? 0)}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Sin datos (bot desconectado)</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+async function renderAccess(main) {
+  await ensureServerList();
+  const [data, guildsData, usersData] = await Promise.all([
+    api('/api/settings'),
+    api('/api/discord/guilds').catch(() => ({ guilds: [] })),
+    api('/api/discord/users' + serverQuery()).catch(() => ({ users: [] })),
+  ]);
+  const s = data.settings;
+  const a = s.access;
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Acceso y whitelists</h2>
+      <p class="hint">Solo los servidores y usuarios autorizados pueden interactuar. Los owners/admins siempre pueden usar DM. Un guild fuera de la whitelist se ignora por completo.</p>
+      <form data-form="access" class="stack">
+        <div class="grid two">
+          <label class="field"><span>Política de servidores</span>
+            <select data-path="access.guildPolicy" data-kind="text">
+              <option value="whitelist" ${a.guildPolicy === 'whitelist' ? 'selected' : ''}>Solo whitelist</option>
+              <option value="all" ${a.guildPolicy === 'all' ? 'selected' : ''}>Todos los servidores</option>
+            </select>
+          </label>
+          <label class="field"><span>Política de DM</span>
+            <select data-path="access.dmPolicy" data-kind="text">
+              <option value="whitelist" ${a.dmPolicy === 'whitelist' ? 'selected' : ''}>Solo whitelist</option>
+              <option value="all" ${a.dmPolicy === 'all' ? 'selected' : ''}>Todos</option>
+              <option value="off" ${a.dmPolicy === 'off' ? 'selected' : ''}>Nadie (salvo admins)</option>
+            </select>
+          </label>
+          <label class="field" style="grid-column:1/-1"><span>Servidores permitidos (IDs, uno por línea)</span><textarea data-path="access.guildWhitelist" data-kind="lines">${esc((a.guildWhitelist ?? []).join('\n'))}</textarea></label>
+          <label class="field" style="grid-column:1/-1"><span>Usuarios permitidos por DM (IDs, uno por línea)</span><textarea data-path="access.dmWhitelist" data-kind="lines">${esc((a.dmWhitelist ?? []).join('\n'))}</textarea></label>
+          <label class="field"><span>Administradores de Discord (IDs, uno por línea)</span><textarea data-path="access.adminUsers" data-kind="lines">${esc((a.adminUsers ?? []).join('\n'))}</textarea></label>
+          <label class="field"><span>Owners de Discord (IDs, uno por línea)</span><textarea data-path="access.ownerUsers" data-kind="lines">${esc((a.ownerUsers ?? []).join('\n'))}</textarea></label>
+        </div>
+        <div class="row"><button class="btn primary" type="submit">Guardar acceso</button></div>
+      </form>
+    </div>
+    <div class="panel">
+      <h2>Servidores conocidos</h2>
+      <div class="row">
+        ${(guildsData.guilds ?? []).map((guild) => `<button class="btn small" data-action="add-guild" data-id="${esc(guild.id)}">+ ${esc(guild.name)}</button>`).join('') || '<span class="empty">Sin servidores en caché</span>'}
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Usuarios conocidos</h2>
+      <p class="hint">Aparecen cuando el bot los ha visto. Copia el ID o añádelo a la whitelist/administradores.</p>
+      <table>
+        <thead><tr><th>Usuario</th><th>ID</th><th></th></tr></thead>
+        <tbody>
+          ${(usersData.users ?? []).slice(0, 100).map((user) => `<tr><td>${esc(user.username)}</td><td class="mono">${esc(user.id)}</td><td class="actions"><button class="btn small" data-action="add-dm-user" data-id="${esc(user.id)}">+ DM</button><button class="btn small" data-action="add-admin-user" data-id="${esc(user.id)}">+ Admin</button></td></tr>`).join('') || '<tr><td colspan="3" class="empty">Sin usuarios todavía</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+async function renderSecurity(main) {
+  const sessionsData = await api('/api/security/sessions');
+  const hasIpAllowlist = sessionsData.security?.ipAllowlistEnabled === true;
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Seguridad del dashboard</h2>
+      <div class="grid cards">
+        <div class="card"><div class="label">2FA</div><div class="value">${state.user?.totpEnabled ? 'Activo' : 'Inactivo'}</div><div class="sub">TOTP RFC 6238</div></div>
+        <div class="card"><div class="label">Sesiones</div><div class="value">${(sessionsData.sessions ?? []).length}</div><div class="sub">activas</div></div>
+        <div class="card"><div class="label">Cookies</div><div class="value">HttpOnly</div><div class="sub">SameSite=Strict</div></div>
+        <div class="card"><div class="label">IP allowlist</div><div class="value">${hasIpAllowlist ? 'Activa' : 'Inactiva'}</div><div class="sub">DASHBOARD_ALLOWED_IPS</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Cambiar contraseña</h2>
+      <form data-form="password" class="grid two">
+        <label class="field"><span>Contraseña actual</span><input name="current" type="password" required /></label>
+        <label class="field"><span>Nueva contraseña (mínimo 12)</span><input name="next" type="password" minlength="12" required /></label>
+        <div style="align-self:end"><button class="btn primary" type="submit">Cambiar</button></div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <h2>Segundo factor (TOTP)</h2>
+      <p class="hint">Añade el secreto a Google Authenticator, Aegis, 1Password o similar. Se muestra una sola vez.</p>
+      <div class="row">
+        <button class="btn" data-action="2fa-setup" ${state.user?.totpEnabled ? 'disabled' : ''}>Iniciar configuración 2FA</button>
+      </div>
+      <div id="totp-box"></div>
+      <div class="row" style="margin-top:12px">
+        <label class="field grow"><span>Desactivar 2FA (contraseña)</span><input id="totp-disable-password" type="password" /></label>
+        <button class="btn danger" data-action="2fa-disable" ${state.user?.totpEnabled ? '' : 'disabled'}>Desactivar</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Sesiones activas</h2>
+      <table>
+        <thead><tr><th>Creada</th><th>Último uso</th><th>IP</th><th></th></tr></thead>
+        <tbody>
+          ${(sessionsData.sessions ?? []).map((session) => `<tr><td>${fmtTime(session.createdAt)}</td><td>${fmtTime(session.lastSeen)}</td><td class="mono">${esc(session.ip ?? '—')}</td><td class="actions">${session.id === sessionsData.current ? '<span class="badge good">actual</span>' : `<button class="btn small danger" data-action="session-revoke" data-id="${esc(session.id)}">Cerrar</button>`}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Sin sesiones</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+async function renderChannels(main) {
+  await ensureServerList();
+  const data = await api('/api/channels' + serverQuery({ limit: 1_000 }));
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Política por canal</h2>
+      <p class="hint"><b>social</b>: iniciativa libre y conversación casual. <b>on-topic</b>: iniciativa solo si aporta y supera un umbral alto. <b>off</b>: silencio salvo mención directa. Mostrando: <b>${esc(state.guildId ? serverLabel(state.guildId) : 'Todos los servidores')}</b>.</p>
+      <table>
+        <thead><tr><th>Canal</th><th>Servidor</th><th>Política</th><th>Actividad</th><th></th></tr></thead>
+        <tbody>
+          ${(data.channels ?? []).map((channel) => `
+            <tr>
+              <td class="mono">${esc(channel.name ?? channel.id)}<div class="hint mono">${esc(channel.id)}</div></td>
+              <td class="mono">${esc(serverLabel(channel.guildId))}</td>
+              <td>
+                <select data-channel-policy="${esc(channel.id)}">
+                  <option value="social" ${channel.policy === 'social' ? 'selected' : ''}>social</option>
+                  <option value="on-topic" ${channel.policy === 'on-topic' ? 'selected' : ''}>on-topic</option>
+                  <option value="off" ${channel.policy === 'off' ? 'selected' : ''}>off</option>
+                </select>
+              </td>
+              <td>${channel.replies} respuestas · ${channel.chimes} proactivas · ${channel.reactions} reacciones</td>
+              <td class="actions"><button class="btn small" data-action="channel-save" data-id="${esc(channel.id)}">Guardar</button></td>
+            </tr>`).join('') || '<tr><td colspan="5" class="empty">Aún no hay canales registrados. Habla en Discord para que aparezcan.</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+// ------------------------------------------------------------------ memory
+
+async function renderMemory(main) {
+  await ensureServerList();
+  const scope = serverQuery();
+  const [factsData, episodesData, usersData] = await Promise.all([
+    api('/api/memory/facts' + serverQuery({ limit: 200 })),
+    api('/api/memory/episodes' + scope),
+    api('/api/memory/users' + scope),
+  ]);
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Buscar en la memoria</h2>
+      <p class="hint">Datos de <b>${esc(state.guildId ? serverLabel(state.guildId) : 'todos los servidores')}</b>. La búsqueda y las listas respetan este filtro.</p>
+      <form class="inline" data-form="memory-search">
+        <label class="field"><span>Consulta híbrida (FTS + vectores + grafo)</span><input name="q" type="search" required placeholder="¿qué recuerda del server?" /></label>
+        <button class="btn primary" type="submit">Buscar</button>
+      </form>
+      <div id="memory-results"></div>
+    </div>
+    <div class="panel">
+      <h2>Hechos</h2>
+      <p class="hint">Cada hecho tiene confianza, origen y caducidad. Borrar aquí elimina también su embedding.</p>
+      <table>
+        <thead><tr><th>Sujeto</th><th>Hecho</th><th>Confianza</th><th>Origen</th><th>Actualizado</th><th></th></tr></thead>
+        <tbody>
+          ${(factsData.facts ?? []).map((fact) => `
+            <tr>
+              <td>${esc(fact.subjectName ?? fact.subjectId)}</td>
+              <td>${esc(fact.text)}</td>
+              <td>${Math.round(fact.confidence * 100)}%</td>
+              <td>${esc(fact.scope)} · ${esc(fact.source)}</td>
+              <td>${fmtTime(fact.updatedAt)}</td>
+              <td class="actions"><button class="btn small danger" data-action="fact-delete" data-id="${esc(fact.id)}">Borrar</button></td>
+            </tr>`).join('') || '<tr><td colspan="6" class="empty">Sin hechos todavía</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Personas</h2>
+      <table>
+        <thead><tr><th>Usuario</th><th>ID</th><th>Visto</th><th>Notas</th><th></th></tr></thead>
+        <tbody>
+          ${(usersData.users ?? []).map((user) => `
+            <tr>
+              <td>${esc(user.username)}</td>
+              <td class="mono">${esc(user.id)}</td>
+              <td>${fmtTime(user.lastSeen)}</td>
+              <td>${esc(user.notes ?? '—')}</td>
+              <td class="actions">${state.user?.role === 'owner' ? `<button class="btn small danger" data-action="user-memory-delete" data-id="${esc(user.id)}">Borrar datos</button>` : ''}</td>
+            </tr>`).join('') || '<tr><td colspan="5" class="empty">Sin personas registradas</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Resúmenes episódicos</h2>
+      <table>
+        <thead><tr><th>Día</th><th>Canal</th><th>Resumen</th><th>Mensajes</th></tr></thead>
+        <tbody>
+          ${(episodesData.episodes ?? []).map((episode) => `<tr><td>${esc(episode.day)}</td><td class="mono">${esc(episode.channelId)}</td><td>${esc(episode.summary)}</td><td>${episode.messageCount}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Sin resúmenes todavía</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+// ------------------------------------------------------------ capabilities
+
+async function renderCapabilities(main) {
+  const data = await api('/api/capabilities');
+  const canReview = state.user?.role === 'admin' || state.user?.role === 'owner';
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Capacidades registradas</h2>
+      <p class="hint">El código propuesto corre en un worker aislado con timeout. Solo se ejecuta si un admin lo aprueba.</p>
+      <table>
+        <thead><tr><th>ID</th><th>Nombre</th><th>Estado</th><th>Riesgo</th><th>Versión</th><th></th></tr></thead>
+        <tbody>
+          ${(data.capabilities ?? []).map((cap) => `
+            <tr>
+              <td class="mono">${esc(cap.id)}</td>
+              <td>${esc(cap.manifest.name)}<div class="hint">${esc(cap.manifest.description)}</div></td>
+              <td><span class="badge ${cap.status === 'enabled' ? 'good' : 'warn'}">${esc(cap.status)}</span></td>
+              <td>${esc(cap.manifest.risk)}</td>
+              <td>v${cap.version}</td>
+              <td class="actions">
+                <button class="btn small" data-action="cap-invoke" data-id="${esc(cap.id)}" ${cap.status !== 'enabled' ? 'disabled' : ''}>Probar</button>
+                <button class="btn small" data-action="cap-toggle" data-id="${esc(cap.id)}" data-enabled="${cap.status === 'enabled' ? '0' : '1'}">${cap.status === 'enabled' ? 'Desactivar' : 'Activar'}</button>
+                <button class="btn small danger" data-action="cap-rollback" data-id="${esc(cap.id)}">Revertir</button>
+              </td>
+            </tr>`).join('') || '<tr><td colspan="6" class="empty">Sin capacidades</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel">
+      <h2>Propuestas pendientes</h2>
+      <table>
+        <thead><tr><th>Capacidad</th><th>Propuesta por</th><th>Riesgo</th><th>Permisos</th><th></th></tr></thead>
+        <tbody>
+          ${(data.proposals ?? []).filter((proposal) => proposal.status === 'proposed').map((proposal) => `
+            <tr>
+              <td class="mono">${esc(proposal.capabilityId)}<div class="hint">${esc(proposal.manifest.description)}</div></td>
+              <td>${esc(proposal.proposedBy ?? '—')}</td>
+              <td>${esc(proposal.manifest.risk)}</td>
+              <td class="mono">${esc((proposal.manifest.permissions ?? []).join(', ') || '—')}</td>
+              <td class="actions">
+                <button class="btn small primary" data-action="cap-approve" data-id="${esc(proposal.id)}" ${canReview ? '' : 'disabled'}>Aprobar</button>
+                <button class="btn small danger" data-action="cap-reject" data-id="${esc(proposal.id)}" ${canReview ? '' : 'disabled'}>Rechazar</button>
+              </td>
+            </tr>`).join('') || '<tr><td colspan="5" class="empty">Sin propuestas pendientes</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel">
+      <h2>Proponer capacidad</h2>
+      <p class="hint">Este formulario es la aprobación humana del ciclo de auto-extensión. El manifiesto debe declarar permisos, coste, riesgo y tests.</p>
+      <form data-form="capability-propose" class="stack">
+        <label class="field"><span>Manifiesto JSON</span><textarea class="tall" name="manifest">{
+  "id": "example.echo",
+  "name": "Eco de prueba",
+  "description": "Devuelve el texto de entrada en mayúsculas.",
+  "permissions": [],
+  "inputs": { "text": { "type": "string", "required": true } },
+  "outputs": { "text": { "type": "string", "required": true } },
+  "cost": "low",
+  "risk": "read-only",
+  "tests": ["test/capabilities.test.ts"]
+}</textarea></label>
+        <label class="field"><span>Código (sandbox; recibe input y devuelve JSON)</span><textarea class="tall" name="code">return { text: String(input.text).toUpperCase() };</textarea></label>
+        <button class="btn primary" type="submit">Enviar propuesta</button>
+      </form>
+    </div>
+
+    <div class="panel">
+      <h2>Ejecuciones recientes</h2>
+      <table>
+        <thead><tr><th>Capacidad</th><th>Actor</th><th>Estado</th><th>Duración</th><th>Cuándo</th><th>Error</th></tr></thead>
+        <tbody>
+          ${(data.runs ?? []).map((run) => `<tr><td class="mono">${esc(run.capabilityId)}</td><td>${esc(run.actor ?? '—')}</td><td><span class="badge ${run.ok ? 'good' : 'bad'}">${run.ok ? 'ok' : 'error'}</span></td><td>${run.ms} ms</td><td>${fmtTime(run.createdAt)}</td><td>${esc(run.error ?? '')}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Sin ejecuciones</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+// ------------------------------------------------------------------- voice
+
+async function renderVoice(main) {
+  await ensureServerList();
+  const data = await api('/api/voice');
+  const sessions = state.guildId
+    ? (data.sessions ?? []).filter((session) => session.guildId === state.guildId)
+    : (data.sessions ?? []);
+  const defaultGuildId = sessions[0]?.guildId ?? '';
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Voz</h2>
+      <p class="hint">Stack open source: <b>Piper</b> (TTS) + <b>whisper.cpp</b> (STT) + ffmpeg. El agente puede entrar, hablar, escuchar, poner música local y soundboard con sus herramientas de voz. Guía: <a href="https://github.com/leriart/Karakord/blob/main/docs/VOZ.md" target="_blank" rel="noreferrer">docs/VOZ.md</a>.</p>
+      <div class="grid cards">
+        <div class="card"><div class="label">Disponible</div><div class="value">${data.available ? 'Sí' : 'No'}</div><div class="sub">TTS ${data.tts?.enabled ? 'on' : 'off'} · STT ${data.stt?.enabled ? 'on' : 'off'}</div></div>
+        <div class="card"><div class="label">TTS</div><div class="value">${esc(data.tts?.provider ?? 'none')}</div><div class="sub">${esc(data.tts?.voice ?? '')} · ${data.tts?.enabled ? 'activo' : 'inactivo'}</div></div>
+        <div class="card"><div class="label">STT</div><div class="value">${esc(data.stt?.provider ?? 'none')}</div><div class="sub">${esc(data.stt?.language ?? '')} · ${data.stt?.enabled ? 'activo' : 'inactivo'}</div></div>
+        <div class="card"><div class="label">Sesiones</div><div class="value">${sessions.length}</div><div class="sub">${esc(state.guildId ? serverLabel(state.guildId) : 'canales conectados')}</div></div>
+      </div>
+      <h3>Probar TTS</h3>
+      <form data-form="voice-test" class="inline">
+        <label class="field"><span>Texto</span><input name="text" value="Hola, soy el bot. Esta es una prueba de voz." maxlength="500" required /></label>
+        <label class="check"><input name="speak" type="checkbox" /> Reproducir en el canal conectado</label>
+        <label class="field"><span>Servidor de voz</span><select name="guildId">${sessions.map((session) => `<option value="${esc(session.guildId)}" ${session.guildId === defaultGuildId ? 'selected' : ''}>${esc(serverLabel(session.guildId, session.guildId))}</option>`).join('') || '<option value="">Sin sesión conectada</option>'}</select></label>
+        <button class="btn primary" type="submit">Generar audio</button>
+      </form>
+    </div>
+    <div class="panel">
+      <h2>Sesiones activas</h2>
+      <table>
+        <thead><tr><th>Servidor</th><th>Canal</th><th>Desde</th><th>Reproduciendo</th><th>Escuchando</th><th>Procesando</th><th></th></tr></thead>
+        <tbody>
+          ${sessions.map((session) => `<tr><td class="mono">${esc(serverLabel(session.guildId, session.guildId))}</td><td class="mono">${esc(session.channelId)}</td><td>${fmtTime(session.startedAt)}</td><td>${session.playing ? 'sí' : 'no'}</td><td>${session.listening ? 'sí' : 'no'}</td><td>${session.processing}</td><td class="actions"><button class="btn small danger" data-action="voice-leave" data-id="${esc(session.guildId)}">Salir</button></td></tr>`).join('') || '<tr><td colspan="7" class="empty">El bot no está en ningún canal de voz</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+// -------------------------------------------------------------------- logs
+
+async function renderLogs(main) {
+  const data = await api('/api/logs?limit=250&level=0');
+  const logs = data.logs ?? [];
+  main.innerHTML = `
+    <div class="panel">
+      <div class="row">
+        <h2 style="flex:1">Logs recientes</h2>
+        <button class="btn small" data-action="logs-refresh">Actualizar</button>
+      </div>
+      <div class="log-list">
+        ${logs.map((log) => `<div class="log"><span class="t">${esc(new Date(log.time).toLocaleTimeString())}</span><span class="l ${esc(log.levelName)}">${esc(log.levelName)}</span><span class="m">${esc(log.message)} ${esc(Object.keys(log.fields ?? {}).length ? JSON.stringify(log.fields) : '')}</span></div>`).join('') || '<div class="empty">Sin logs</div>'}
+      </div>
+    </div>`;
+}
+
+// -------------------------------------------------------------- playground
+
+function renderPlayground(main) {
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Playground</h2>
+      <p class="hint">Habla con el bot sin tocar Discord. Usa la sesión del dashboard; no se publica nada.</p>
+      <div class="chat">
+        <div class="messages" id="chat-messages">
+          ${state.chat.map((message) => `<div class="msg ${message.role === 'user' ? 'user' : 'bot'}"><span class="meta">${message.role === 'user' ? 'tú' : esc(state.identityName ?? 'Bot')} · ${fmtTime(message.at)}</span>${esc(message.text)}</div>`).join('') || '<div class="empty">Aún no hay mensajes.</div>'}
+        </div>
+        <form data-form="playground" class="inline">
+          <label class="field"><span>Mensaje</span><input name="message" placeholder="Hola, ¿qué recuerdas de mí?" required maxlength="2000" /></label>
+          <button class="btn primary" type="submit">Enviar</button>
+        </form>
+      </div>
+    </div>`;
+}
+
+// ------------------------------------------------------------------- audit
+
+async function renderAudit(main) {
+  const data = await api('/api/audit?limit=200');
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Auditoría</h2>
+      <p class="hint">Cada mutación del dashboard y cada aprobación de capacidad queda registrada.</p>
+      <table>
+        <thead><tr><th>Cuándo</th><th>Actor</th><th>Acción</th><th>Objetivo</th><th>Detalle</th><th>IP</th></tr></thead>
+        <tbody>
+          ${(data.audit ?? []).map((entry) => `<tr><td>${fmtTime(entry.createdAt)}</td><td>${esc(entry.actor ?? '—')}</td><td class="mono">${esc(entry.action)}</td><td class="mono">${esc(entry.target ?? '—')}</td><td class="mono">${esc(entry.detail ? JSON.stringify(entry.detail) : '')}</td><td class="mono">${esc(entry.ip ?? '')}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Sin eventos</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+// ------------------------------------------------------------------- users
+
+async function renderUsers(main) {
+  if (state.user?.role !== 'owner') {
+    main.innerHTML = '<div class="panel"><div class="notice error">Solo el owner puede administrar usuarios.</div></div>';
+    return;
+  }
+  const data = await api('/api/users');
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Usuarios del dashboard</h2>
+      <table>
+        <thead><tr><th>Usuario</th><th>Rol</th><th>Creado</th><th>Estado</th><th></th></tr></thead>
+        <tbody>
+          ${(data.users ?? []).map((user) => `<tr><td>${esc(user.username)}</td><td>${esc(user.role)}</td><td>${fmtTime(user.createdAt)}</td><td><span class="badge ${user.disabled ? 'bad' : 'good'}">${user.disabled ? 'deshabilitado' : 'activo'}</span></td><td class="actions"><button class="btn small" data-action="user-toggle" data-id="${esc(user.id)}" data-disabled="${user.disabled ? '0' : '1'}" ${user.id === state.user.id ? 'disabled' : ''}>${user.disabled ? 'Habilitar' : 'Deshabilitar'}</button></td></tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Crear usuario</h2>
+      <form data-form="user-create" class="grid two">
+        <label class="field"><span>Usuario</span><input name="username" required minlength="3" maxlength="32" /></label>
+        <label class="field"><span>Contraseña (mínimo 8)</span><input name="password" type="password" required minlength="8" /></label>
+        <label class="field"><span>Rol</span><select name="role"><option value="viewer">viewer</option><option value="admin">admin</option><option value="owner">owner</option></select></label>
+        <div style="align-self:end"><button class="btn primary" type="submit">Crear</button></div>
+      </form>
+    </div>`;
+}
+
+// -------------------------------------------------------------- event wiring
+
+app.addEventListener('click', async (event) => {
+  const tabButton = event.target.closest('[data-tab]');
+  if (tabButton) {
+    setTab(tabButton.dataset.tab);
+    return;
+  }
+  const button = event.target.closest('[data-action]');
+  if (!button) return;
+  const action = button.dataset.action;
+  const id = button.dataset.id;
+  try {
+    if (action === 'server-view') {
+      state.guildId = id;
+      setTab(button.dataset.target || 'overview');
+      return;
+    }
+    if (action === 'server-clear') {
+      state.guildId = '';
+      const picker = document.getElementById('server-filter');
+      if (picker) picker.value = '';
+      await loadTab();
+      return;
+    }
+    if (action === 'server-allow' || action === 'server-disallow') {
+      if (action === 'server-disallow' && !confirm('¿Quitar este servidor de la whitelist? El bot dejará de responder en él.')) return;
+      const fresh = await api('/api/settings');
+      const current = fresh.settings?.access?.guildWhitelist ?? [];
+      const next = action === 'server-allow'
+        ? [...new Set([...current, id])]
+        : current.filter((entry) => entry !== id);
+      await api('/api/settings', { method: 'PUT', body: { access: { guildWhitelist: next } } });
+      flash(action === 'server-allow' ? 'Servidor añadido a la whitelist.' : 'Servidor quitado de la whitelist.');
+      await loadServerFilter();
+      (await importFresh('servers'));
+      return;
+    }
+    if (action === 'use-model') {
+      const catalog = state.models?.length ? state.models : (await api('/api/models')).models ?? [];
+      const providers = state.providers?.length ? state.providers : (await api('/api/models')).providers ?? [];
+      const model = catalog.find((entry) => entry.id === id);
+      if (!model) throw new Error('Modelo no encontrado');
+      const provider = providers.find((entry) => entry.id === model.provider);
+      const apiProvider = provider?.api === 'anthropic' ? 'anthropic' : provider?.api === 'openclaw' ? 'openclaw' : 'openai-compatible';
+      const recommended = model.recommended ?? {};
+      await api('/api/connections', {
+        method: 'PUT',
+        body: {
+          ai: {
+            provider: apiProvider,
+            baseUrl: model.baseUrl ?? provider?.baseUrl ?? '',
+            model: model.id,
+            agentId: 'default',
+            temperature: recommended.temperature ?? 0.7,
+            topP: recommended.topP ?? 1,
+            frequencyPenalty: 0,
+            presencePenalty: 0,
+            stop: [],
+            maxTokens: recommended.maxTokens ?? 1024,
+          },
+        },
+      });
+      flash('Modelo aplicado: ' + model.name, 'ok');
+      setTab('connections');
+      return;
+    }
+    if (action === 'logout') {
+      await api('/api/logout', { method: 'POST', body: {} }).catch(() => undefined);
+      state.user = null;
+      state.csrf = null;
+      state.guildId = '';
+      state.guilds = [];
+      state.guildsLoaded = false;
+      renderLogin();
+      return;
+    }
+    if (action === 'channel-save') {
+      const select = document.querySelector(`[data-channel-policy="${CSS.escape(id)}"]`);
+      await api(`/api/channels/${encodeURIComponent(id)}`, { method: 'PUT', body: { policy: select.value } });
+      flash('Política del canal guardada.');
+      return;
+    }
+    if (action === 'fact-delete') {
+      if (!confirm('¿Borrar este hecho de la memoria?')) return;
+      await api(`/api/memory/facts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      flash('Hecho borrado.');
+      (await importFresh('memory'));
+      return;
+    }
+    if (action === 'user-memory-delete') {
+      if (!confirm('Esto borra mensajes, hechos y relaciones de ese usuario. ¿Continuar?')) return;
+      await api(`/api/memory/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      flash('Datos del usuario borrados.');
+      (await importFresh('memory'));
+      return;
+    }
+    if (action === 'cap-toggle') {
+      const enabled = button.dataset.enabled === '1';
+      await api(`/api/capabilities/${encodeURIComponent(id)}/${enabled ? 'enable' : 'disable'}`, { method: 'POST', body: {} });
+      flash(enabled ? 'Capacidad activada.' : 'Capacidad desactivada.');
+      (await importFresh('capabilities'));
+      return;
+    }
+    if (action === 'cap-rollback') {
+      if (!confirm('¿Revertir a la versión anterior?')) return;
+      await api(`/api/capabilities/${encodeURIComponent(id)}/rollback`, { method: 'POST', body: {} });
+      flash('Capacidad revertida.');
+      (await importFresh('capabilities'));
+      return;
+    }
+    if (action === 'cap-invoke') {
+      const raw = prompt('Input JSON para la capacidad', '{}');
+      if (raw === null) return;
+      let input = {};
+      try { input = JSON.parse(raw); } catch { alert('JSON inválido'); return; }
+      const result = await api(`/api/capabilities/${encodeURIComponent(id)}/invoke`, { method: 'POST', body: { input } });
+      alert(JSON.stringify(result, null, 2));
+      (await importFresh('capabilities'));
+      return;
+    }
+    if (action === 'cap-approve' || action === 'cap-reject') {
+      await api(`/api/capabilities/proposals/${encodeURIComponent(id)}/${action === 'cap-approve' ? 'approve' : 'reject'}`, { method: 'POST', body: {} });
+      flash(action === 'cap-approve' ? 'Propuesta aprobada y expuesta.' : 'Propuesta rechazada.');
+      (await importFresh('capabilities'));
+      return;
+    }
+    if (action === 'voice-leave') {
+      await api('/api/voice/leave', { method: 'POST', body: { guildId: id } });
+      flash('El bot salió del canal de voz.');
+      (await importFresh('voice'));
+      return;
+    }
+    if (action === 'logs-refresh') {
+      (await importFresh('logs'));
+      return;
+    }
+    if (action === 'settings-reload') {
+      (await importFresh('settings'));
+      return;
+    }
+    if (action === 'humanity-reload') {
+      (await importFresh('humanity'));
+      return;
+    }
+    if (action === 'test-ai') {
+      const box = document.getElementById('connection-result');
+      const target = button.dataset.target === 'judge' ? 'judge' : 'reply';
+      if (box) {
+        box.innerHTML = `<div class="notice">Probando ${target === 'judge' ? 'la IA de decisión (juez)' : 'el proveedor de IA'}…</div>`;
+      }
+      try {
+        const data = await api('/api/connections/test/ai', { method: 'POST', body: { target } });
+        if (box) box.innerHTML = `<div class="notice ok">OK · ${esc(data.model)} · ${data.latencyMs} ms · ${esc(data.text)}</div>`;
+      } catch (error) {
+        if (box) box.innerHTML = `<div class="notice error">${esc(error.message)}</div>`;
+      }
+      return;
+    }
+    if (action === 'test-discord') {
+      const box = document.getElementById('connection-result');
+      if (box) box.innerHTML = '<div class="notice">Probando el token de Discord…</div>';
+      try {
+        const data = await api('/api/connections/test/discord', { method: 'POST', body: {} });
+        if (box) box.innerHTML = `<div class="notice ok">OK · ${esc(data.username)} (${esc(data.id)})</div>`;
+      } catch (error) {
+        if (box) box.innerHTML = `<div class="notice error">${esc(error.message)}</div>`;
+      }
+      return;
+    }
+    if (action === 'apply-nickname') {
+      const nickname = prompt('Apodo en los servidores (vacío para quitarlo)', '');
+      if (nickname === null) return;
+      const data = await api('/api/connections/discord/nickname', { method: 'POST', body: { nickname } });
+      const failed = (data.results ?? []).filter((row) => !row.ok);
+      flash(failed.length ? `Apodo aplicado con ${failed.length} error(es).` : 'Apodo aplicado en todos los servidores.', failed.length ? 'error' : 'ok');
+      return;
+    }
+    if (action === 'apply-username') {
+      const username = prompt('Nuevo nombre de usuario de Discord (global, 2-32: letras, números, _ o .)', state.identityName ?? '');
+      if (!username) return;
+      const data = await api('/api/connections/discord/username', { method: 'POST', body: { username } });
+      state.identityName = data.username;
+      flash(`Username cambiado a ${data.username}. El cambio puede tardar en propagarse.`);
+      return;
+    }
+    if (action === 'add-guild' || action === 'add-dm-user' || action === 'add-admin-user') {
+      const path = action === 'add-guild' ? 'access.guildWhitelist' : action === 'add-dm-user' ? 'access.dmWhitelist' : 'access.adminUsers';
+      const field = document.querySelector(`[data-path="${path}"]`);
+      if (!field) return;
+      const current = field.value.split('\n').map((line) => line.trim()).filter(Boolean);
+      if (!current.includes(id)) current.push(id);
+      field.value = current.join('\n');
+      flash('Añadido al formulario. Guarda para aplicar.');
+      return;
+    }
+    if (action === 'session-revoke') {
+      await api(`/api/security/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      flash('Sesión revocada.');
+      (await importFresh('security'));
+      return;
+    }
+    if (action === '2fa-setup') {
+      const data = await api('/api/security/2fa/setup', { method: 'POST', body: {} });
+      const box = document.getElementById('totp-box');
+      if (box) {
+        box.innerHTML = `
+          <div class="notice" style="margin-top:12px">
+            <p>Secreto: <code>${esc(data.secret)}</code></p>
+            <p class="mono" style="word-break:break-all">${esc(data.uri)}</p>
+          </div>
+          <form data-form="2fa-enable" class="inline" style="margin-top:10px">
+            <label class="field"><span>Código de 6 dígitos</span><input name="code" inputmode="numeric" maxlength="8" required /></label>
+            <button class="btn primary" type="submit">Activar 2FA</button>
+          </form>`;
+      }
+      return;
+    }
+    if (action === '2fa-disable') {
+      const password = document.getElementById('totp-disable-password')?.value ?? '';
+      await api('/api/security/2fa/disable', { method: 'POST', body: { password } });
+      state.user = (await api('/api/me')).user;
+      flash('2FA desactivado.');
+      (await importFresh('security'));
+      return;
+    }
+    if (action === 'user-toggle') {
+      const disabled = button.dataset.disabled === '1';
+      await api(`/api/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: { disabled } });
+      flash(disabled ? 'Usuario deshabilitado.' : 'Usuario habilitado.');
+      (await importFresh('users'));
+      return;
+    }
+  } catch (error) {
+    flash(error.message || String(error), 'error');
+  }
+});
+
+app.addEventListener('submit', async (event) => {
+  const form = event.target.closest('[data-form]');
+  if (!form) return;
+  event.preventDefault();
+  const kind = form.dataset.form;
+  try {
+    if (kind === 'login') {
+      const data = await api('/api/login', {
+        method: 'POST',
+        body: {
+          username: form.username.value,
+          password: form.password.value,
+          code: form.code?.value || undefined,
+        },
+      });
+      state.user = data.user;
+      state.csrf = data.csrf;
+      state.tab = 'overview';
+      state.guildId = '';
+      state.guilds = [];
+      state.guildsLoaded = false;
+      renderShell();
+      await loadTab();
+      return;
+    }
+    if (kind === 'settings') {
+      await saveSettings(form);
+      return;
+    }
+    if (kind === 'access') {
+      await saveSettings(form);
+      flash('Whitelists y administradores guardados.');
+      return;
+    }
+    if (kind === 'guild-persona') {
+      const guildId = form.dataset.guild;
+      const body = {
+        guildId,
+        nickname: form.personaNickname.value.trim(),
+        tone: form.personaTone.value.trim(),
+        systemPrompt: form.personaSystemPrompt.value.trim(),
+        ...(form.personaLanguage.value ? { language: form.personaLanguage.value } : {}),
+        ...(form.personaName.value.trim() ? { name: form.personaName.value.trim() } : {}),
+      };
+      await api('/api/guild-persona', { method: 'PUT', body });
+      flash('Persona del servidor guardada y auditada.');
+      return;
+    }
+    if (kind === 'connections') {
+      const body = {
+        useSeparateJudge: form.useSeparateJudge.checked,
+        ai: {
+          provider: form.aiProvider.value,
+          baseUrl: form.aiBaseUrl.value.trim(),
+          model: form.aiModel.value.trim(),
+          agentId: form.aiAgentId.value.trim() || 'default',
+          temperature: Number(form.aiTemperature.value),
+          topP: Number(form.aiTopP.value),
+          frequencyPenalty: Number(form.aiFrequencyPenalty.value),
+          presencePenalty: Number(form.aiPresencePenalty.value),
+          stop: form.aiStop.value.split(',').map((s) => s.trim()).filter(Boolean),
+          seed: form.aiSeed.value ? Number(form.aiSeed.value) : undefined,
+          maxTokens: Number(form.aiMaxTokens.value),
+          timeoutMs: Number(form.aiTimeoutMs.value),
+          maxRetries: Number(form.aiMaxRetries.value),
+          streaming: form.aiStreaming.checked,
+        },
+        judgeAi: {
+          provider: form.judgeProvider.value,
+          baseUrl: form.judgeBaseUrl.value.trim(),
+          model: form.judgeModel.value.trim(),
+          temperature: Number(form.judgeTemperature.value),
+          maxTokens: Number(form.judgeMaxTokens.value),
+          timeoutMs: Number(form.judgeTimeoutMs.value),
+        },
+        discord: {
+          clientId: form.discordClientId.value.trim(),
+          guildId: form.discordGuildId.value.trim(),
+        },
+      };
+      if (form.aiKey.value) {
+        body.ai.apiKey = form.aiKey.value;
+        body.ai.apiKeyAction = 'set';
+      }
+      if (form.aiKeyClear.checked) body.ai.apiKeyAction = 'clear';
+      if (form.judgeKey.value) {
+        body.judgeAi.apiKey = form.judgeKey.value;
+        body.judgeAi.apiKeyAction = 'set';
+      }
+      if (form.judgeKeyClear.checked) body.judgeAi.apiKeyAction = 'clear';
+      if (form.discordToken.value) {
+        body.discord.token = form.discordToken.value;
+        body.discord.tokenAction = 'set';
+      }
+      if (form.discordTokenClear.checked) body.discord.tokenAction = 'clear';
+      const result = await api('/api/connections', { method: 'PUT', body });
+      flash(
+        result.restartRequired
+          ? 'Conexiones guardadas. El token de Discord cambió: reinicia el proceso para aplicar.'
+          : 'Conexiones guardadas.',
+        result.restartRequired ? 'warn' : 'ok',
+      );
+      return;
+    }
+    if (kind === 'password') {
+      await api('/api/security/password', {
+        method: 'POST',
+        body: { current: form.current.value, next: form.next.value },
+      });
+      state.user = null;
+      state.csrf = null;
+      renderLogin('Contraseña cambiada. Vuelve a iniciar sesión.');
+      return;
+    }
+    if (kind === '2fa-enable') {
+      await api('/api/security/2fa/enable', { method: 'POST', body: { code: form.code.value } });
+      state.user = (await api('/api/me')).user;
+      flash('2FA activado.');
+      (await importFresh('security'));
+      return;
+    }
+    if (kind === 'memory-search') {
+      const query = form.q.value.trim();
+      if (!query) return;
+      const out = document.getElementById('memory-results');
+      out.innerHTML = '<div class="empty">Buscando…</div>';
+      const data = await api(`/api/memory/search?q=${encodeURIComponent(query)}&limit=10${state.guildId ? `&guildId=${encodeURIComponent(state.guildId)}` : ''}`);
+      out.innerHTML = `
+        <h3>Resultados</h3>
+        ${(data.hits ?? []).map((hit) => `<div class="card" style="margin-top:8px"><div class="row"><span class="badge">${esc(hit.kind)}</span><span class="badge">${Math.round(hit.score * 100)}%</span></div><div>${esc(hit.text)}</div></div>`).join('') || '<div class="empty">Sin resultados.</div>'}`;
+      return;
+    }
+    if (kind === 'playground') {
+      const message = form.message.value.trim();
+      if (!message) return;
+      state.chat.push({ role: 'user', text: message, at: Date.now() });
+      renderPlayground(document.getElementById('main'));
+      const data = await api('/api/playground', { method: 'POST', body: { message } });
+      state.chat.push({ role: 'bot', text: data.text, at: Date.now() });
+      renderPlayground(document.getElementById('main'));
+      return;
+    }
+    if (kind === 'capability-propose') {
+      let manifest;
+      try { manifest = JSON.parse(form.manifest.value); } catch { throw new Error('El manifiesto no es JSON válido'); }
+      manifest.code = form.code.value;
+      await api('/api/capabilities/proposals', { method: 'POST', body: manifest });
+      flash('Propuesta enviada. Revísala y apruébala abajo.');
+      (await importFresh('capabilities'));
+      return;
+    }
+    if (kind === 'voice-test') {
+      const data = await api('/api/voice/test', {
+        method: 'POST',
+        body: { text: form.text.value, speak: form.speak.checked, guildId: form.guildId.value || undefined },
+      });
+      flash(`Audio generado con ${data.provider} (${data.durationMs} ms)${data.cached ? ' desde cache' : ''}.`);
+      return;
+    }
+    if (kind === 'user-create') {
+      await api('/api/users', {
+        method: 'POST',
+        body: { username: form.username.value, password: form.password.value, role: form.role.value },
+      });
+      flash('Usuario creado.');
+      (await importFresh('users'));
+      return;
+    }
+  } catch (error) {
+    if (!document.getElementById('flash')) renderLogin(error.message || String(error));
+    else flash(error.message || String(error), 'error');
+  }
+});
+
+app.addEventListener('change', async (event) => {
+  const serverPicker = event.target.closest('[data-server-filter]');
+  if (serverPicker) {
+    state.guildId = serverPicker.value;
+    await loadTab();
+    return;
+  }
+  const picker = event.target.closest('#ai-model-picker, #judge-model-picker');
+  if (!picker) return;
+  const model = (state.models ?? []).find((entry) => entry.id === picker.value);
+  if (!model) return;
+  const form = picker.closest('form');
+  if (!form) return;
+  const prefix = picker.id === 'judge-model-picker' ? 'judge' : 'ai';
+  form[`${prefix}Model`].value = model.id;
+  const provider = (state.providers ?? []).find((entry) => entry.id === model.provider);
+  if (provider) {
+    form[`${prefix}Provider`].value = provider.api === 'anthropic' ? 'anthropic' : provider.api === 'openclaw' ? 'openclaw' : 'openai-compatible';
+    form[`${prefix}BaseUrl`].value = model.baseUrl ?? provider.baseUrl;
+  }
+  const recommended = model.recommended ?? {};
+  if (recommended.temperature !== undefined) form[`${prefix}Temperature`].value = Number(recommended.temperature).toFixed(2);
+  if (prefix === 'ai' && recommended.topP !== undefined) form.aiTopP.value = Number(recommended.topP).toFixed(2);
+  if (recommended.maxTokens !== undefined) form[`${prefix}MaxTokens`].value = recommended.maxTokens;
+  flash(`Modelo ${prefix === 'judge' ? 'del juez' : 'seleccionado'}: ${model.name}. Guarda para aplicarlo.`, 'ok');
+});
+
+async function importFresh(tab) {
+  if (state.tab === tab) await loadTab();
+}
+
+// ------------------------------------------------------------------- boot
+
+async function boot() {
+  try {
+    const data = await api('/api/me');
+    state.user = data.user;
+    state.csrf = data.csrf;
+    renderShell();
+    await loadTab();
+  } catch {
+    if (!state.user) renderLogin();
+  }
+}
+
+void boot();

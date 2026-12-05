@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { formatDuration, jaccard, normalize, splitMessage, splitParagraphs, stripMarkdown, tokenize, truncate } from '../src/util/text.js';
+import { dayKey, isQuietNow, minutesInTimeZone, parseQuietHours } from '../src/util/ids.js';
+
+describe('texto', () => {
+  it('normaliza acentos y mayusculas', () => {
+    expect(normalize('  Canción   ÑANDÚ ')).toBe('cancion nandu');
+  });
+
+  it('tokeniza sin stopwords', () => {
+    const tokens = tokenize('Me gusta el anime y los videojuegos');
+    expect(tokens).toContain('anime');
+    expect(tokens).toContain('videojuegos');
+    expect(tokens).not.toContain('el');
+  });
+
+  it('parte mensajes largos sin superar el limite', () => {
+    const text = Array.from({ length: 200 }, (_, i) => `linea ${i} con texto`).join('\n');
+    const chunks = splitMessage(text, 200);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(200);
+    expect(chunks.join('\n').replace(/\s+/g, ' ').trim()).toBe(text.replace(/\s+/g, ' ').trim());
+  });
+
+  it('no rompe un mensaje corto', () => {
+    expect(splitMessage('hola', 100)).toEqual(['hola']);
+    expect(splitMessage('   ', 100)).toEqual([]);
+  });
+
+  it('calcula similitud jaccard', () => {
+    expect(jaccard('hola mundo', 'hola mundo')).toBe(1);
+    expect(jaccard('hola mundo', 'adios mundo')).toBeGreaterThan(0);
+    expect(jaccard('hola', 'adios')).toBe(0);
+  });
+
+  it('limpia markdown y menciones', () => {
+    expect(stripMarkdown('**hola** <@123> https://x.com `code`')).not.toContain('**');
+    expect(stripMarkdown('**hola** <@123>')).toContain('hola');
+  });
+
+  it('trunca con sufijo', () => {
+    expect(truncate('abcdefgh', 6)).toBe('abcde…');
+    expect(truncate('abc', 10)).toBe('abc');
+  });
+
+  it('formatea duraciones', () => {
+    expect(formatDuration(500)).toContain('ms');
+    expect(formatDuration(2_000)).toContain('s');
+    expect(formatDuration(120_000)).toContain('min');
+  });
+});
+
+describe('horario', () => {
+  it('parsea rangos validos', () => {
+    expect(parseQuietHours('23:00-08:00')).toEqual({ start: 1_380, end: 480 });
+    expect(parseQuietHours('mal')).toBeNull();
+  });
+
+  it('detecta el silencio nocturno', () => {
+    expect(isQuietNow('23:00-08:00', new Date('2026-12-03T23:30:00Z'), 'UTC')).toBe(true);
+    expect(isQuietNow('23:00-08:00', new Date('2026-12-03T12:00:00Z'), 'UTC')).toBe(false);
+    expect(isQuietNow('23:00-08:00', new Date('2026-12-03T07:30:00Z'), 'UTC')).toBe(true);
+  });
+
+  it('calcula el dia y minutos en una zona', () => {
+    expect(dayKey(new Date('2026-12-04T02:00:00Z'), 'UTC')).toBe('2026-12-04');
+    expect(minutesInTimeZone(new Date('2026-12-04T02:00:00Z'), 'UTC')).toBe(120);
+  });
+});
+
+describe('splitParagraphs', () => {
+  it('separa parrafos en mensajes distintos', () => {
+    expect(splitParagraphs('Uno.\n\nDos.')).toEqual(['Uno.', 'Dos.']);
+  });
+
+  it('no parte un mensaje sin parrafos', () => {
+    expect(splitParagraphs('Una sola linea')).toEqual(['Una sola linea']);
+  });
+
+  it('limita a tres mensajes', () => {
+    const result = splitParagraphs('a\n\nb\n\nc\n\nd');
+    expect(result.length).toBe(3);
+    expect(result[2]).toContain('c');
+  });
+});

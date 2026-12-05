@@ -1,0 +1,174 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Client } from 'discord.js';
+import { logger } from '../src/logger.js';
+import { Metrics } from '../src/observability/metrics.js';
+import { JobsRepo } from '../src/scheduler/jobs.js';
+import { Scheduler } from '../src/scheduler/scheduler.js';
+import { ReminderService } from '../src/scheduler/reminders.js';
+import { parseWhen, TimeParseError, zonedParts } from '../src/scheduler/time.js';
+import { nextDailyAt } from '../src/scheduler/recurring.js';
+import { parseActivity } from '../src/scheduler/presence.js';
+import { createTestEnv, type TestEnv } from './helpers/env.js';
+import { createFakeMessage } from './helpers/fakeDiscord.js';
+
+let env: TestEnv;
+afterEach(() => env?.cleanup());
+
+describe('parseWhen', () => {
+  const now = new Date('2026-12-03T18:00:00Z');
+
+  it('parsea duraciones relativas', () => {
+    expect(parseWhen('en 10 minutos', now, 'UTC').at).toBe(now.getTime() + 600_000);
+    expect(parseWhen('en 2 horas', now, 'UTC').at).toBe(now.getTime() + 7_200_000);
+    expect(parseWhen('en media hora', now, 'UTC').at).toBe(now.getTime() + 1_800_000);
+    expect(parseWhen('en 1 dia', now, 'UTC').at).toBe(now.getTime() + 86_400_000);
+  });
+
+  it('parsea mañana y hoy', () => {
+    expect(parseWhen('mañana a las 9', now, 'UTC').at).toBe(Date.parse('2026-12-04T09:00:00Z'));
+    expect(parseWhen('hoy a las 19:30', now, 'UTC').at).toBe(Date.parse('2026-12-03T19:30:00Z'));
+    expect(() => parseWhen('hoy a las 17:00', now, 'UTC')).toThrow(TimeParseError);
+  });
+
+  it('parsea horas y dias de la semana', () => {
+    expect(parseWhen('a las 20:00', now, 'UTC').at).toBe(Date.parse('2026-12-03T20:00:00Z'));
+    expect(parseWhen('a las 9', now, 'UTC').at).toBe(Date.parse('2026-12-04T09:00:00Z'));
+    expect(parseWhen('el lunes a las 8', now, 'UTC').at).toBe(Date.parse('2026-12-07T08:00:00Z'));
+  });
+
+  it('parsea fechas absolutas', () => {
+    expect(parseWhen('2026-12-04 09:00', now, 'UTC').at).toBe(Date.parse('2026-12-04T09:00:00Z'));
+    expect(parseWhen('2026-12-04T09:00:00Z', now, 'UTC').at).toBe(Date.parse('2026-12-04T09:00:00Z'));
+    expect(parseWhen('12/12 09:00', now, 'UTC').at).toBe(Date.parse('2026-12-12T09:00:00Z'));
+  });
+
+  it('rechaza fechas invalidas o pasadas', () => {
+    expect(() => parseWhen('el martes pasado', now, 'UTC')).toThrow(TimeParseError);
+    expect(() => parseWhen('', now, 'UTC')).toThrow(TimeParseError);
+  });
+
+  it('respeta zonas horarias', () => {
+    const parts = zonedParts(new Date('2026-12-04T02:00:00Z'), 'America/Mexico_City');
+    expect(parts.day).toBe(3);
+    const at = parseWhen('mañana a las 9', new Date('2026-12-03T18:00:00Z'), 'America/Mexico_City');
+    const target = zonedParts(new Date(at.at), 'America/Mexico_City');
+    expect(target.hour).toBe(9);
+  });
+
+  it('calcula la siguiente ejecucion diaria', () => {
+    const at = nextDailyAt(4, 'UTC', new Date('2026-12-03T18:00:00Z'));
+    expect(new Date(at).toISOString()).toBe('2026-12-04T04:00:00.000Z');
+  });
+});
+
+describe('JobsRepo y Scheduler', () => {
+  it('programa, reclama, completa y reintenta jobs', () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const job = jobs.add({ type: 'test', runAt: Date.now() + 50, payload: { x: 1 }, key: 'k1' });
+    expect(jobs.due(Date.now())).toHaveLength(0);
+    expect(jobs.due(Date.now() + 100)).toHaveLength(1);
+    const claimed = jobs.claim(job.id);
+    expect(claimed?.status).toBe('running');
+    expect(jobs.claim(job.id)).toBeNull();
+    jobs.complete(job.id);
+    expect(jobs.get(job.id)?.status).toBe('done');
+    expect(jobs.add({ type: 'test2', runAt: Date.now(), payload: { key: 'x' } }).payload.key).toBe('x');
+  });
+
+  it('reintenta y termina en failed tras maxAttempts', () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const job = jobs.add({ type: 'test', runAt: Date.now(), payload: {} });
+    jobs.claim(job.id);
+    jobs.fail(job.id, 'boom', { maxAttempts: 2, retryAt: Date.now() - 1 });
+    expect(jobs.get(job.id)?.status).toBe('pending');
+    const again = jobs.claim(job.id);
+    expect(again?.status).toBe('running');
+    jobs.fail(job.id, 'boom', { maxAttempts: 2 });
+    expect(jobs.get(job.id)?.status).toBe('failed');
+  });
+
+  it('reemplaza un job pendiente con la misma key', () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const first = jobs.add({ type: 'test', runAt: 1_000, payload: { a: 1 }, key: 'same' });
+    const second = jobs.add({ type: 'test', runAt: 2_000, payload: { a: 2 }, key: 'same' });
+    expect(second.id).toBe(first.id);
+    expect(second.runAt).toBe(2_000);
+    expect(jobs.list({ status: 'pending' })).toHaveLength(1);
+  });
+
+  it('ejecuta handlers y marca fallos', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const metrics = new Metrics();
+    const scheduler = new Scheduler(jobs, logger, metrics, { pollMs: 10_000 });
+    let ran = false;
+    scheduler.register('ok', async () => {
+      ran = true;
+    });
+    jobs.add({ type: 'ok', runAt: Date.now() - 1, payload: {} });
+    const bad = jobs.add({ type: 'missing', runAt: Date.now() - 1, payload: {} });
+    await scheduler.tick();
+    expect(ran).toBe(true);
+    expect(jobs.get(bad.id)?.status).toBe('failed');
+    await scheduler.stop();
+  });
+});
+
+describe('ReminderService', () => {
+  it('programa y entrega un recordatorio mencionando solo al autor', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const sent: Array<Record<string, unknown>> = [];
+    const channel = {
+      send: async (payload: Record<string, unknown>) => {
+        sent.push(payload);
+        return { id: 'msg' };
+      },
+    };
+    const client = {
+      channels: {
+        fetch: async () => channel,
+      },
+    } as unknown as Client;
+    const reminders = new ReminderService(jobs, client, env.memory, logger, new Metrics());
+    const result = reminders.schedule({
+      channelId: 'channel-1',
+      userId: 'user-1',
+      text: 'tomar agua',
+      when: 'en 10 minutos',
+      timezone: 'UTC',
+    });
+    expect(result.at).toBeGreaterThan(Date.now());
+    const job = jobs.get(result.id);
+    expect(job).not.toBeNull();
+    await reminders.deliver(job!);
+    expect(sent[0]?.content).toContain('<@user-1>');
+    expect(sent[0]?.allowedMentions).toMatchObject({ users: ['user-1'], parse: [] });
+    expect(env.memory.listAudit(5).some((entry) => entry.action === 'reminder.create')).toBe(true);
+  });
+
+  it('falla si el canal ya no existe', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const client = { channels: { fetch: async () => null } } as unknown as Client;
+    const reminders = new ReminderService(jobs, client, env.memory, logger);
+    const result = reminders.schedule({
+      channelId: 'gone',
+      userId: 'user-1',
+      text: 'x',
+      when: 'en 1 minuto',
+    });
+    await expect(reminders.deliver(jobs.get(result.id)!)).rejects.toThrow('ya no existe');
+  });
+});
+
+describe('presencia', () => {
+  it('parsea actividades con verbo', () => {
+    expect(parseActivity('escuchando spotify')).toMatchObject({ name: 'spotify' });
+    expect(parseActivity('jugando ajedrez')).toMatchObject({ name: 'ajedrez' });
+    expect(parseActivity('en modo chill')).toMatchObject({ name: 'en modo chill' });
+  });
+});

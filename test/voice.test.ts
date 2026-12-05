@@ -1,0 +1,293 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import type { SttConfig, TtsConfig } from '../src/config.js';
+import { logger } from '../src/logger.js';
+import { TtsService, sanitizeTtsText, sniffFormat } from '../src/voice/tts.js';
+import {
+  SttService,
+  cleanWhisperOutput,
+  isLikelyNoiseTranscript,
+  shouldRespondToTranscript,
+} from '../src/voice/stt.js';
+import {
+  PcmAccumulator,
+  computeRms,
+  detectSpeech,
+  pcmToWav,
+  shouldBargeIn,
+  writeWav,
+} from '../src/voice/audio.js';
+
+const dirs: string[] = [];
+afterEach(() => {
+  // Los directorios temporales quedan para inspeccion; no se borran en tests.
+  dirs.length = 0;
+});
+
+function ttsConfig(overrides: Partial<TtsConfig> = {}): TtsConfig {
+  return {
+    provider: 'http',
+    voice: 'karakord',
+    maxChars: 500,
+    cacheDir: mkdtempSync(join(tmpdir(), 'karakord-tts-')),
+    piperBin: 'piper',
+    elevenLabsModel: 'eleven_multilingual_v2',
+    edgePitch: '+8Hz',
+    edgeRate: '+5%',
+    httpUrl: 'http://tts.local/speak',
+    httpModel: 'tts-1',
+    ffmpeg: 'ffmpeg',
+    ffprobe: 'ffprobe',
+    ...overrides,
+  };
+}
+
+describe('TtsService', () => {
+  it('sintetiza, cachea y evita llamadas repetidas', async () => {
+    const config = ttsConfig();
+    let fetchCount = 0;
+    const ogg = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(32, 1)]);
+    const service = new TtsService({
+      getConfig: () => config,
+      logger,
+      fetchImpl: (async () => {
+        fetchCount += 1;
+        return new Response(ogg, { status: 200, headers: { 'content-type': 'audio/ogg' } });
+      }) as typeof fetch,
+      runner: async (bin, args) => {
+        if (args.includes('-show_entries')) return { stdout: '1.25\n', stderr: '', code: 0 };
+        return { stdout: '', stderr: '', code: 0 };
+      },
+    });
+    const first = await service.synthesize('Hola **KaraKord**');
+    expect(first.cached).toBe(false);
+    expect(first.durationMs).toBe(1_250);
+    expect(readFileSync(first.path).subarray(0, 4).toString()).toBe('OggS');
+    const second = await service.synthesize('Hola **KaraKord**');
+    expect(second.cached).toBe(true);
+    expect(fetchCount).toBe(1);
+  });
+
+  it('sintetiza con un endpoint compatible con OpenAI', async () => {
+    const config = ttsConfig({
+      provider: 'openai',
+      httpUrl: 'http://tts.local/v1/audio/speech',
+      httpModel: 'speaches-ai/Kokoro-82M-v1.0-ONNX',
+      voice: 'ef_dora',
+    });
+    let body: Record<string, unknown> = {};
+    const ogg = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(32, 1)]);
+    const service = new TtsService({
+      getConfig: () => config,
+      logger,
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return new Response(ogg, { status: 200, headers: { 'content-type': 'audio/wav' } });
+      }) as typeof fetch,
+      runner: async (_bin, args) => {
+        if (args.includes('-show_entries')) return { stdout: '1.25\n', stderr: '', code: 0 };
+        return { stdout: '', stderr: '', code: 0 };
+      },
+    });
+    const result = await service.synthesize('Hola desde Kokoro');
+    expect(body).toMatchObject({
+      model: 'speaches-ai/Kokoro-82M-v1.0-ONNX',
+      voice: 'ef_dora',
+      response_format: 'wav',
+    });
+    expect(String(body.input)).toContain('Hola desde Kokoro');
+    expect(result.provider).toBe('openai');
+  });
+
+  it('sintetiza con Abacus RouteLLM (audio en chat completions)', async () => {
+    const config = ttsConfig({
+      provider: 'abacus',
+      httpUrl: 'https://routellm.abacus.ai/v1/chat/completions',
+      httpToken: 'test-key',
+      httpModel: 'gpt-audio-mini',
+      voice: 'nova',
+      abacusStyle: 'con una voz joven y tierna',
+    });
+    let body: Record<string, unknown> = {};
+    const ogg = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(32, 1)]);
+    const service = new TtsService({
+      getConfig: () => config,
+      logger,
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { audios: [{ data: ogg.toString('base64') }] } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+      runner: async (_bin, args) => {
+        if (args.includes('-show_entries')) return { stdout: '1.25\n', stderr: '', code: 0 };
+        return { stdout: '', stderr: '', code: 0 };
+      },
+    });
+    const result = await service.synthesize('Hola desde Abacus');
+    expect(body).toMatchObject({
+      model: 'gpt-audio-mini',
+      modalities: ['text', 'audio'],
+      audio: { voice: 'nova', format: 'wav' },
+    });
+    const prompt = String((body.messages as Array<{ content?: unknown }>)[0]?.content);
+    expect(prompt).toContain('Hola desde Abacus');
+    expect(prompt).toContain('con una voz joven y tierna');
+    expect(result.provider).toBe('abacus');
+  });
+
+  it('limpia markdown, emojis y limita caracteres', () => {
+    const clean = sanitizeTtsText('**Hola** <@123> https://x.com 😀', 20);
+    expect(clean).not.toContain('**');
+    expect(clean).not.toContain('http');
+    expect(clean.length).toBeLessThanOrEqual(20);
+  });
+
+  it('detecta formatos por magic bytes', () => {
+    expect(sniffFormat(Buffer.from('OggS....'))).toBe('ogg');
+    expect(sniffFormat(Buffer.from('RIFF....'))).toBe('wav');
+    expect(sniffFormat(Buffer.from('ID3....'))).toBe('mp3');
+  });
+
+  it('falla si el proveedor no esta configurado', async () => {
+    const service = new TtsService({ getConfig: () => ttsConfig({ provider: 'none' }), logger });
+    await expect(service.synthesize('hola')).rejects.toThrow('no configurado');
+  });
+});
+
+describe('SttService', () => {
+  it('transcribe via HTTP compatible', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'karakord-stt-'));
+    const wav = join(dir, 'a.wav');
+    await writeWav(wav, Buffer.alloc(4_800 * 2 * 2));
+    const config: SttConfig = {
+      provider: 'http',
+      whisperBin: 'whisper-cli',
+      httpUrl: 'http://stt.local/transcribe',
+      httpModel: 'whisper-1',
+      language: 'es',
+    };
+    let formSeen = false;
+    const service = new SttService({
+      getConfig: () => config,
+      logger,
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        formSeen = init.body instanceof FormData;
+        return new Response(JSON.stringify({ text: ' hola karakord ' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    const result = await service.transcribe(wav);
+    expect(formSeen).toBe(true);
+    expect(result.text).toBe('hola karakord');
+    expect(result.provider).toBe('http');
+  });
+
+  it('transcribe con Abacus RouteLLM (audio input en chat completions)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'karakord-stt-abacus-'));
+    const wav = join(dir, 'a.wav');
+    await writeWav(wav, Buffer.alloc(4_800 * 2 * 2));
+    const config: SttConfig = {
+      provider: 'abacus',
+      whisperBin: 'whisper-cli',
+      httpUrl: 'https://routellm.abacus.ai/v1/chat/completions',
+      httpToken: 'test-key',
+      httpModel: 'gpt-audio-mini',
+      language: 'es',
+    };
+    let body: {
+      model?: string;
+      messages?: Array<{ content?: Array<{ input_audio?: { data?: string; format?: string } }> }>;
+    } = {};
+    const service = new SttService({
+      getConfig: () => config,
+      logger,
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        body = JSON.parse(String(init.body)) as typeof body;
+        return new Response(JSON.stringify({ choices: [{ message: { content: ' hola abacus ' } }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    const result = await service.transcribe(wav);
+    expect(body.model).toBe('gpt-audio-mini');
+    expect(body.messages?.[0]?.content?.[0]?.input_audio).toMatchObject({
+      data: readFileSync(wav).toString('base64'),
+      format: 'wav',
+    });
+    expect(result.text).toBe('hola abacus');
+    expect(result.provider).toBe('abacus');
+  });
+
+  it('parsea la salida de whisper.cpp', () => {
+    expect(cleanWhisperOutput('[00:00:00.000 --> 00:00:02.000] hola\n[00:00:02.000 --> 00:00:03.000] karakord\n')).toBe(
+      'hola karakord',
+    );
+  });
+
+  it('descarta alucinaciones de ruido sin bloquear pedidos reales', () => {
+    expect(isLikelyNoiseTranscript('Gracias por ver el video')).toBe(true);
+    expect(isLikelyNoiseTranscript('Suscríbete al canal')).toBe(true);
+    expect(isLikelyNoiseTranscript('[Música]')).toBe(true);
+    expect(isLikelyNoiseTranscript('pon música')).toBe(false);
+    expect(isLikelyNoiseTranscript('Asistente, pon música')).toBe(false);
+  });
+
+  it('solo responde si la transcripcion nombra a KaraKord', () => {
+    expect(shouldRespondToTranscript('hola bot, que opinas', { botName: 'Bot' })).toBe(true);
+    expect(shouldRespondToTranscript('hola a todos', { botName: 'Bot' })).toBe(false);
+    expect(shouldRespondToTranscript('hola a todos', { respondToAll: true, botName: 'Bot' })).toBe(true);
+  });
+});
+
+describe('audio', () => {
+  it('acumula PCM y calcula duracion y RMS', () => {
+    const pcm = Buffer.alloc(48_000 * 2 * 2);
+    for (let i = 0; i < pcm.length; i += 2) pcm.writeInt16LE(i % 4 === 0 ? 3000 : -3000, i);
+    const accumulator = new PcmAccumulator();
+    expect(accumulator.add(pcm)).toBe(true);
+    expect(accumulator.durationMs).toBe(1_000);
+    expect(accumulator.rms).toBeGreaterThan(0.05);
+    expect(computeRms(pcm)).toBeGreaterThan(0.05);
+  });
+
+  it('detecta voz y descarta silencio', () => {
+    const loud = new PcmAccumulator();
+    const speech = Buffer.alloc(48_000 * 2 * 2);
+    for (let i = 0; i < speech.length; i += 2) speech.writeInt16LE(5000, i);
+    loud.add(speech);
+    expect(detectSpeech(loud).speech).toBe(true);
+    const quiet = new PcmAccumulator();
+    quiet.add(Buffer.alloc(48_000 * 2 * 2));
+    expect(detectSpeech(quiet).speech).toBe(false);
+  });
+
+  it('genera un WAV valido', () => {
+    const wav = pcmToWav(Buffer.alloc(1_000));
+    expect(wav.subarray(0, 4).toString()).toBe('RIFF');
+    expect(wav.subarray(8, 12).toString()).toBe('WAVE');
+    expect(wav.length).toBe(1_044);
+  });
+
+  it('decide barge-in solo si KaraKord esta hablando y habla otro', () => {
+    expect(shouldBargeIn({ enabled: true, speakingUserId: 'u1', botUserId: 'bot', playerPlaying: true })).toBe(true);
+    expect(shouldBargeIn({ enabled: true, speakingUserId: 'bot', botUserId: 'bot', playerPlaying: true })).toBe(false);
+    expect(shouldBargeIn({ enabled: false, speakingUserId: 'u1', botUserId: 'bot', playerPlaying: true })).toBe(false);
+  });
+});
+
+describe('TTS menciones', () => {
+  it('no lee IDs numéricos', () => {
+    const clean = sanitizeTtsText('Hola <@123456789012345678> y 123456789012345678');
+    expect(clean).not.toMatch(/\d{10,}/);
+  });
+});

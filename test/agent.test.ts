@@ -1,0 +1,674 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Client } from 'discord.js';
+import { AgentService, parseAgentPlan } from '../src/agent/service.js';
+import type { GifService } from '../src/actions/gifs.js';
+import type { MemeService } from '../src/actions/memes.js';
+import type { WebSearchPort } from '../src/actions/webSearch.js';
+import type { VoiceManager } from '../src/voice/manager.js';
+import { CostService } from '../src/observability/cost.js';
+import { Metrics } from '../src/observability/metrics.js';
+import { logger } from '../src/logger.js';
+import { FakeBrain } from './helpers/fakeBrain.js';
+import { createTestEnv, type TestEnv } from './helpers/env.js';
+
+let env: TestEnv;
+afterEach(() => env?.cleanup());
+
+function fakeVoice() {
+  const calls: string[] = [];
+  const spoken: string[] = [];
+  const played: string[] = [];
+  const soundboard: string[] = [];
+  let connected = false;
+  let listening = true;
+  const sessionStatus = (guildId: string) => ({
+    guildId,
+    channelId: 'voice-1',
+    startedAt: 1,
+    playing: false,
+    processing: 0,
+    activeUsers: 1,
+    listening,
+  });
+  const status = (guildId?: string) => {
+    if (!guildId) return connected ? [sessionStatus('guild-1')] : [];
+    return connected ? sessionStatus(guildId) : null;
+  };
+  return {
+    get available() {
+      return true;
+    },
+    get canSpeak() {
+      return true;
+    },
+    get canListen() {
+      return true;
+    },
+    calls,
+    spoken,
+    played,
+    soundboard,
+    setConnected(value: boolean) {
+      connected = value;
+    },
+    isConnected() {
+      return connected;
+    },
+    status,
+    async join(_guild: unknown, channelId: string, options?: { listen?: boolean }) {
+      connected = true;
+      listening = options?.listen !== false;
+      calls.push(`join:${channelId}:${listening}`);
+      return sessionStatus('guild-1');
+    },
+    async leave() {
+      connected = false;
+      calls.push('leave');
+      return true;
+    },
+    setListening(_guildId: string, enabled: boolean) {
+      listening = enabled;
+      calls.push(`listen:${enabled}`);
+      return true;
+    },
+    async speakText(_guildId: string, text: string) {
+      spoken.push(text);
+      return true;
+    },
+    async playMusic(_guildId: string, query?: string) {
+      played.push(query ?? '');
+      return { ok: true, title: 'pista' };
+    },
+    async playSoundboard(_guildId: string, name: string) {
+      soundboard.push(name);
+      return true;
+    },
+  };
+}
+
+function build(
+  sent: Array<Record<string, unknown>>,
+  plan: string,
+  scheduleIntent?: (input: { at: number; goal: string }) => { id: string; at: number },
+  options: {
+    brain?: FakeBrain;
+    webSearch?: WebSearchPort;
+    gifs?: GifService;
+    memes?: MemeService;
+    tenorApiKey?: string;
+    voice?: VoiceManager;
+  } = {},
+) {
+  env = createTestEnv();
+  const reactions: Array<{ messageId: string; emoji: string }> = [];
+  const channel = {
+    id: 'channel-1',
+    name: 'general',
+    type: 0,
+    guildId: 'guild-1',
+    isVoiceBased: () => false,
+    send: async (payload: Record<string, unknown>) => {
+      sent.push(payload);
+      return { id: `sent-${sent.length}`, channelId: 'channel-1' };
+    },
+    messages: {
+      fetch: async (messageId: string) => ({
+        id: messageId,
+        react: async (emoji: string) => {
+          reactions.push({ messageId, emoji });
+          return { emoji };
+        },
+      }),
+    },
+  };
+  const voiceChannel = {
+    id: 'voice-1',
+    name: 'General',
+    type: 2,
+    isVoiceBased: () => true,
+    members: { size: 2 },
+  };
+  const guild = {
+    id: 'guild-1',
+    name: 'Test Guild',
+    channels: {
+      cache: new Map<string, unknown>([
+        ['channel-1', channel],
+        ['voice-1', voiceChannel],
+      ]),
+    },
+    members: {
+      cache: new Map([['user-1', { voice: { channelId: 'voice-1' } }]]),
+    },
+    stickers: {
+      cache: new Map([
+        ['123456789012345678', { id: '123456789012345678', name: 'feliz', available: true }],
+      ]),
+    },
+    emojis: {
+      cache: new Map([
+        [
+          '111111111111111111',
+          { id: '111111111111111111', name: 'pog', animated: false, available: true },
+        ],
+      ]),
+    },
+  };
+  const client = {
+    user: { id: 'bot', username: 'KaraKord' },
+    guilds: { cache: new Map([['guild-1', guild]]) },
+    channels: { fetch: async () => channel },
+    users: {
+      fetch: async () => ({ id: 'user-1', username: 'Alex', displayName: 'Alex' }),
+    },
+  } as unknown as Client;
+  env.settings.update({
+    agent: { enabled: true, autonomy: true, maxSteps: 2, maxActionsPerHour: 6, maxMessagesPerRun: 1 },
+  });
+  const brain = options.brain ?? new FakeBrain(plan);
+  const agent = new AgentService({
+    client,
+    brain,
+    memory: env.memory,
+    social: env.social,
+    settings: env.settings,
+    cost: new CostService(env.memory, env.settings, new Metrics()),
+    metrics: new Metrics(),
+    logger,
+    webSearch: options.webSearch,
+    gifs: options.gifs,
+    memes: options.memes,
+    tenorApiKey: options.tenorApiKey,
+    voice: options.voice,
+    scheduleIntent: scheduleIntent
+      ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
+      : undefined,
+  });
+  return { agent, brain, reactions };
+}
+
+describe('agente autónomo', () => {
+  it('parsea un plan con acciones y rechaza texto sin JSON', () => {
+    expect(parseAgentPlan('{"thought":"x","actions":[{"tool":"no_action","args":{}}]}')).toMatchObject({
+      thought: 'x',
+      actions: [{ tool: 'no_action' }],
+    });
+    expect(parseAgentPlan('hola')).toBeNull();
+    expect(parseAgentPlan('{"actions":"nada"}')).toBeNull();
+  });
+
+  it('envía un mensaje cuando el agente decide actuar', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"aporto algo","actions":[{"tool":"send_message","args":{"text":"Se me ocurrió una pregunta."}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent[0]?.content).toContain('Se me ocurrió');
+  });
+
+  it('respeta no_action y no envía nada', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '{"thought":"no aporta","actions":[{"tool":"no_action"}]}');
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('no permite que un no-admin cambie la persona del servidor', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"cambio","actions":[{"tool":"set_persona","args":{"name":"Hack"}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(env.memory.getGuildPersona('guild-1')).toBeNull();
+  });
+
+  it('permite a un admin cambiar la persona solo en su servidor', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"cambio","actions":[{"tool":"set_persona","args":{"name":"Kara","tone":"amable"}}]}',
+    );
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(env.memory.getGuildPersona('guild-1')).toMatchObject({ name: 'Kara', tone: 'amable' });
+  });
+
+  it('puede programar un intento futuro con el momento que elige', async () => {
+    const scheduled: Array<{ at: number; goal: string }> = [];
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"luego","actions":[{"tool":"schedule_intent","args":{"when":"en 2 horas","goal":"preguntar cómo salió"}}]}',
+      (input) => {
+        scheduled.push(input);
+        return { id: 'job-1', at: input.at };
+      },
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]?.goal).toContain('preguntar');
+  });
+
+  it('busca en internet y usa el resultado para responder', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain('');
+    let step = 0;
+    vi.spyOn(brain, 'chat').mockImplementation(async () => {
+      step += 1;
+      return {
+        text:
+          step === 1
+            ? '{"thought":"necesito datos actuales","actions":[{"tool":"web_search","args":{"query":"última versión de node","freshness":"month"}}]}'
+            : '{"thought":"ya tengo el dato","actions":[{"tool":"send_message","args":{"text":"La última LTS es Node 24."}}]}',
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      };
+    });
+    const searches: Array<{ query: string; limit?: number; timeRange?: string }> = [];
+    const webSearch: WebSearchPort = {
+      async search(input) {
+        searches.push(input);
+        return {
+          ok: true,
+          query: input.query,
+          answers: [],
+          results: [
+            {
+              title: 'Node.js',
+              url: 'https://nodejs.org/en',
+              snippet: 'Node 24 es la versión LTS actual.',
+            },
+          ],
+        };
+      },
+    };
+    const { agent } = build(sent, '', undefined, { brain, webSearch });
+    env.settings.update({
+      search: { enabled: true, url: 'http://search.local:8080', maxResults: 4 },
+    });
+
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+
+    expect(result.executed).toBe(2);
+    expect(result.sent).toBe(true);
+    expect(sent[0]?.content).toContain('Node 24');
+    expect(searches[0]).toMatchObject({
+      query: 'última versión de node',
+      limit: 4,
+      timeRange: 'month',
+    });
+  });
+
+  it('envía un sticker del servidor con la herramienta send_media', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"cumplo lo prometido","actions":[{"tool":"send_media","args":{"kind":"sticker","query":"feliz"}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.stickers).toEqual(['123456789012345678']);
+  });
+
+  it('envía un GIF con la herramienta send_media', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const gifs = {
+      find: async () => ({ path: '/tmp/fake.gif', title: 'Gato', source: 'local' }),
+    } as unknown as GifService;
+    const { agent } = build(
+      sent,
+      '{"thought":"busco GIF","actions":[{"tool":"send_media","args":{"kind":"gif","query":"gato"}}]}',
+      undefined,
+      { gifs },
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent[0]?.files).toHaveLength(1);
+  });
+
+  it('envía un meme con la herramienta send_media', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const memes = {
+      create: async (spec: { template: string }) => ({
+        kind: 'url',
+        url: 'https://api.memegen.link/images/drake/pide/recibe.jpg',
+        template: spec.template,
+        source: 'memegen',
+      }),
+    } as unknown as MemeService;
+    const { agent } = build(
+      sent,
+      '{"thought":"hago el meme","actions":[{"tool":"send_media","args":{"kind":"meme","template":"drake","topText":"pide","bottomText":"recibe"}}]}',
+      undefined,
+      { memes },
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(true);
+    const embeds = sent[0]?.embeds as Array<{ image?: { url?: string } }> | undefined;
+    expect(embeds?.[0]?.image?.url).toContain('memegen.link');
+  });
+
+  it('reacciona al mensaje actual con un emoji personalizado por nombre', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, reactions } = build(
+      sent,
+      '{"thought":"reacciono","actions":[{"tool":"react","args":{"emoji":"pog"}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.executed).toBe(1);
+    expect(reactions).toEqual([
+      { messageId: 'message-1', emoji: '<:pog:111111111111111111>' },
+    ]);
+  });
+
+  it('habla por voz y entra al canal del usuario si no está conectado', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    const { agent } = build(
+      sent,
+      '{"thought":"hablo","actions":[{"tool":"voice_speak","args":{"text":"Hola por voz","style":"warm"}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.executed).toBe(1);
+    expect(voice.calls).toContain('join:voice-1:true');
+    expect(voice.spoken).toEqual(['Hola por voz']);
+  });
+
+  it('entra a un canal de voz concreto y permite desactivar la escucha', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    const { agent } = build(
+      sent,
+      '{"thought":"entro","actions":[{"tool":"voice_join","args":{"channelId":"voice-1","listen":false}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(voice.calls).toContain('join:voice-1:false');
+  });
+
+  it('activa y desactiva la escucha por voz con una herramienta', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    voice.setConnected(true);
+    const { agent } = build(
+      sent,
+      '{"thought":"dejo de escuchar","actions":[{"tool":"voice_listen","args":{"enabled":false}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true } });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(voice.calls).toContain('listen:false');
+  });
+
+  it('reproduce música local en el canal de voz', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    voice.setConnected(true);
+    const { agent } = build(
+      sent,
+      '{"thought":"reproduzco","actions":[{"tool":"voice_play","args":{"query":"fondo"}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({
+      agent: { allowVoice: true },
+      humanity: { voice: { music: true } },
+    });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(voice.played).toEqual(['fondo']);
+  });
+
+  it('reproduce un sonido del soundboard', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    voice.setConnected(true);
+    const { agent } = build(
+      sent,
+      '{"thought":"suena","actions":[{"tool":"voice_soundboard","args":{"name":"aplauso"}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({
+      agent: { allowVoice: true },
+      humanity: { voice: { soundboard: true } },
+    });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(voice.soundboard).toEqual(['aplauso']);
+  });
+
+  it('sale del canal de voz con voice_leave', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    voice.setConnected(true);
+    const { agent } = build(
+      sent,
+      '{"thought":"salgo","actions":[{"tool":"voice_leave","args":{}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true } });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(voice.calls).toContain('leave');
+  });
+
+  it('expone los canales de voz y el estado de voz al agente', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    const { agent, brain } = build(
+      sent,
+      '{"thought":"no aporta","actions":[{"tool":"no_action","args":{}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    const context = JSON.parse(brain.calls[0]?.messages[1]?.content ?? '{}') as {
+      availableVoiceChannels?: Array<{ id: string; name: string }>;
+      voiceStatus?: { available?: boolean; connected?: boolean };
+    };
+    expect(context.availableVoiceChannels?.[0]).toMatchObject({
+      id: 'voice-1',
+      name: 'General',
+    });
+    expect(context.voiceStatus).toMatchObject({ available: true, connected: false });
+  });
+
+  it('expone los catálogos de medios al agente', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, brain } = build(
+      sent,
+      '{"thought":"no aporta","actions":[{"tool":"no_action","args":{}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    const context = JSON.parse(brain.calls[0]?.messages[1]?.content ?? '{}') as {
+      availableStickers?: Array<{ id: string; name: string }>;
+      availableEmojis?: Array<{ name: string; mention: string }>;
+      availableMemeTemplates?: string[];
+      limits?: Record<string, unknown>;
+    };
+    expect(context.availableStickers?.[0]).toMatchObject({
+      id: '123456789012345678',
+      name: 'feliz',
+    });
+    expect(context.availableEmojis?.[0]).toMatchObject({
+      name: 'pog',
+      mention: '<:pog:111111111111111111>',
+    });
+    expect(context.availableMemeTemplates).toContain('drake');
+    expect(context.limits).toMatchObject({
+      gifsEnabled: true,
+      memesEnabled: true,
+      stickersEnabled: true,
+      customEmojis: true,
+    });
+  });
+
+  it('usa herramientas reactivas aunque la autonomía esté desactivada', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"cumplo la petición","actions":[{"tool":"send_media","args":{"kind":"sticker","query":"feliz"}}]}',
+    );
+    env.settings.update({ agent: { autonomy: false } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent[0]?.stickers).toEqual(['123456789012345678']);
+  });
+
+  it('no programa intenciones sin autonomía', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const scheduled: Array<{ at: number; goal: string }> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"luego","actions":[{"tool":"schedule_intent","args":{"when":"en 2 horas","goal":"retomar"}}]}',
+      (input) => {
+        scheduled.push(input);
+        return { id: 'job-1', at: input.at };
+      },
+    );
+    env.settings.update({ agent: { autonomy: false } });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(scheduled).toHaveLength(0);
+  });
+
+  it('no busca si la búsqueda web está desactivada', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const webSearch: WebSearchPort = {
+      async search() {
+        throw new Error('no debería llamarse');
+      },
+    };
+    const { agent } = build(
+      sent,
+      '{"thought":"busco","actions":[{"tool":"web_search","args":{"query":"node"}}]}',
+      undefined,
+      { webSearch },
+    );
+    env.settings.update({ search: { enabled: false } });
+
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(sent).toHaveLength(0);
+  });
+});

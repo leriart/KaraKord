@@ -1,0 +1,246 @@
+/**
+ * Parseo de fechas humanas en espanol. Devuelve epoch ms.
+ *
+ * Soporta: "en 10 minutos", "en 2 horas", "mañana a las 9", "hoy a las 18:30",
+ * "a las 9", "el lunes a las 8", "12/12 09:00", ISO y "YYYY-MM-DD HH:MM".
+ */
+
+export interface ParsedWhen {
+  at: number;
+  description: string;
+}
+
+export class TimeParseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TimeParseError';
+  }
+}
+
+const WEEKDAYS: Record<string, number> = {
+  domingo: 0,
+  lunes: 1,
+  martes: 2,
+  miercoles: 3,
+  miércoles: 3,
+  jueves: 4,
+  viernes: 5,
+  sabado: 6,
+  sábado: 6,
+};
+
+const UNIT_MS: Record<string, number> = {
+  segundo: 1_000,
+  segundos: 1_000,
+  minuto: 60_000,
+  minutos: 60_000,
+  hora: 3_600_000,
+  horas: 3_600_000,
+  dia: 86_400_000,
+  día: 86_400_000,
+  dias: 86_400_000,
+  días: 86_400_000,
+  semana: 604_800_000,
+  semanas: 604_800_000,
+};
+
+export function parseWhen(
+  input: string,
+  now: Date = new Date(),
+  timezone = 'UTC',
+): ParsedWhen {
+  const text = input.trim().toLowerCase();
+  if (!text) throw new TimeParseError('Falta la fecha');
+
+  const iso = /^\d{4}-\d{2}-\d{2}t\d{2}:\d{2}(?::\d{2})?(?:z|[+-]\d{2}:\d{2})?$/.exec(text);
+  if (iso) {
+    const at = Date.parse(input.trim());
+    if (Number.isNaN(at)) throw new TimeParseError('ISO invalida');
+    return { at, description: new Date(at).toISOString() };
+  }
+
+  const relative = /^en\s+(?:(\d+)\s+)?(segundos?|minutos?|horas?|dias?|días?|semanas?)$/.exec(text);
+  if (relative) {
+    const amount = relative[1] ? Number(relative[1]) : 1;
+    const unit = relative[2] ?? 'minutos';
+    const at = now.getTime() + amount * (UNIT_MS[unit] ?? 60_000);
+    return { at, description: `en ${amount} ${unit}` };
+  }
+
+  if (/^en\s+media\s+hora$/.test(text)) {
+    return { at: now.getTime() + 30 * 60_000, description: 'en media hora' };
+  }
+
+  const dateTime = /^(\d{4})-(\d{2})-(\d{2})(?:\s+|t)(\d{1,2}):(\d{2})$/.exec(text);
+  if (dateTime) {
+    const at = zonedTimeToUtc(
+      Number(dateTime[1]),
+      Number(dateTime[2]),
+      Number(dateTime[3]),
+      Number(dateTime[4]),
+      Number(dateTime[5]),
+      timezone,
+    );
+    assertFuture(at, now);
+    return { at, description: new Date(at).toISOString() };
+  }
+
+  const shortDate = /^(\d{1,2})\/(\d{1,2})(?:\s+(?:a\s+las\s+)?(\d{1,2})(?::(\d{2}))?)?$/.exec(text);
+  if (shortDate) {
+    const current = zonedParts(now, timezone);
+    let year = current.year;
+    let at = zonedTimeToUtc(
+      year,
+      Number(shortDate[2]),
+      Number(shortDate[1]),
+      Number(shortDate[3] ?? 9),
+      Number(shortDate[4] ?? 0),
+      timezone,
+    );
+    if (at <= now.getTime()) {
+      year += 1;
+      at = zonedTimeToUtc(
+        year,
+        Number(shortDate[2]),
+        Number(shortDate[1]),
+        Number(shortDate[3] ?? 9),
+        Number(shortDate[4] ?? 0),
+        timezone,
+      );
+    }
+    return { at, description: new Date(at).toISOString() };
+  }
+
+  const today = /^hoy(?:\s+a\s+las\s+)?(?:\s*(\d{1,2})(?::(\d{2}))?)?$/.exec(text);
+  if (today) {
+    const time = parseTime(today[1], today[2]);
+    if (!time) throw new TimeParseError('Indica una hora, por ejemplo "hoy a las 18:30"');
+    const parts = zonedParts(now, timezone);
+    const at = zonedTimeToUtc(parts.year, parts.month, parts.day, time.hour, time.minute, timezone);
+    assertFuture(at, now, 'Esa hora ya paso hoy; usa "mañana a las ..."');
+    return { at, description: `hoy a las ${formatTime(time.hour, time.minute)}` };
+  }
+
+  const tomorrow = /^(?:mañana|manana)(?:\s+a\s+las\s+)?(?:\s*(\d{1,2})(?::(\d{2}))?)?$/.exec(text);
+  if (tomorrow) {
+    const time = parseTime(tomorrow[1], tomorrow[2]) ?? { hour: 9, minute: 0 };
+    const parts = zonedParts(new Date(now.getTime() + 24 * 3_600_000), timezone);
+    const at = zonedTimeToUtc(parts.year, parts.month, parts.day, time.hour, time.minute, timezone);
+    return { at, description: `mañana a las ${formatTime(time.hour, time.minute)}` };
+  }
+
+  const weekday = /^el\s+(domingo|lunes|martes|miercoles|miércoles|jueves|viernes|sabado|sábado)(?:\s+a\s+las\s+)?(?:\s*(\d{1,2})(?::(\d{2}))?)?$/.exec(text);
+  if (weekday) {
+    const target = WEEKDAYS[weekday[1] ?? ''];
+    const time = parseTime(weekday[2], weekday[3]) ?? { hour: 9, minute: 0 };
+    if (target === undefined) throw new TimeParseError('Dia de la semana invalido');
+    const parts = zonedParts(now, timezone);
+    const current = weekdayInZone(now, timezone);
+    let delta = (target - current + 7) % 7;
+    if (delta === 0) delta = 7;
+    const base = new Date(now.getTime() + delta * 86_400_000);
+    const baseParts = zonedParts(base, timezone);
+    let at = zonedTimeToUtc(baseParts.year, baseParts.month, baseParts.day, time.hour, time.minute, timezone);
+    if (at <= now.getTime()) {
+      const next = new Date(at + 7 * 86_400_000);
+      const nextParts = zonedParts(next, timezone);
+      at = zonedTimeToUtc(nextParts.year, nextParts.month, nextParts.day, time.hour, time.minute, timezone);
+    }
+    void parts;
+    return { at, description: `${weekday[1]} a las ${formatTime(time.hour, time.minute)}` };
+  }
+
+  const atTime = /^(?:a\s+las\s+)?(\d{1,2})(?::(\d{2}))?$/.exec(text);
+  if (atTime) {
+    const time = parseTime(atTime[1], atTime[2]);
+    if (!time) throw new TimeParseError('Hora invalida');
+    const parts = zonedParts(now, timezone);
+    let at = zonedTimeToUtc(parts.year, parts.month, parts.day, time.hour, time.minute, timezone);
+    if (at <= now.getTime()) {
+      const nextDay = new Date(now.getTime() + 86_400_000);
+      const nextParts = zonedParts(nextDay, timezone);
+      at = zonedTimeToUtc(nextParts.year, nextParts.month, nextParts.day, time.hour, time.minute, timezone);
+    }
+    return { at, description: `a las ${formatTime(time.hour, time.minute)}` };
+  }
+
+  throw new TimeParseError(
+    'No entendi la fecha. Usa "en 10 minutos", "hoy a las 18:30", "mañana a las 9", "el lunes a las 8" o "2026-12-04 09:00".',
+  );
+}
+
+function parseTime(hourText?: string, minuteText?: string): { hour: number; minute: number } | null {
+  if (!hourText) return null;
+  const hour = Number(hourText);
+  const minute = Number(minuteText ?? 0);
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return null;
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+  return { hour, minute };
+}
+
+function formatTime(hour: number, minute: number): string {
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function assertFuture(at: number, now: Date, message = 'La fecha ya paso'): void {
+  if (at <= now.getTime()) throw new TimeParseError(message);
+  if (at > now.getTime() + 366 * 86_400_000) {
+    throw new TimeParseError('La fecha esta demasiado lejos (maximo 1 año)');
+  }
+}
+
+export interface ZonedParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+}
+
+export function zonedParts(date: Date, timeZone: string): ZonedParts {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string): number => Number(parts.find((part) => part.type === type)?.value ?? 0);
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour') === 24 ? 0 : get('hour'),
+    minute: get('minute'),
+  };
+}
+
+function weekdayInZone(date: Date, timeZone: string): number {
+  const name = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(date);
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(name);
+}
+
+/** Convierte una hora de pared en una zona a epoch UTC. */
+export function zonedTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): number {
+  const target = Date.UTC(year, month - 1, day, hour, minute);
+  let guess = target;
+  for (let i = 0; i < 3; i += 1) {
+    const parts = zonedParts(new Date(guess), timeZone);
+    const actual = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+    const difference = target - actual;
+    if (difference === 0) break;
+    guess += difference;
+  }
+  return guess;
+}
+
+void WEEKDAYS;

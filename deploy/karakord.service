@@ -1,0 +1,35 @@
+[Unit]
+Description=KaraKord - persona digital de Discord
+Documentation=https://github.com/leriart/Karakord
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=karakord
+Group=karakord
+WorkingDirectory=/opt/karakord
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/karakord/karakord.env
+ExecStart=/usr/bin/node /opt/karakord/dist/src/index.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/opt/karakord/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,81 @@
+import { ActivityType, type Client } from 'discord.js';
+import type { Logger } from '../logger.js';
+import type { Metrics } from '../observability/metrics.js';
+import type { SettingsService } from '../settings/service.js';
+
+/** Presencia rotativa. Lee la configuracion en cada rotacion para que el dashboard mande. */
+export class PresenceService {
+  private timer?: NodeJS.Timeout;
+  private index = 0;
+
+  constructor(
+    private readonly client: Client,
+    private readonly settings: SettingsService,
+    private readonly logger: Logger,
+    private readonly metrics?: Metrics,
+  ) {}
+
+  start(): void {
+    if (this.timer) return;
+    this.rotate();
+    this.timer = setInterval(() => this.rotate(), this.settings.get().presence.intervalMs);
+    this.timer.unref?.();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  rotate(): void {
+    if (!this.client.user) return;
+    const settings = this.settings.get();
+    const activities = settings.presence.activities;
+    const raw = activities.length > 0 ? (activities[this.index % activities.length] ?? activities[0] ?? '') : '';
+    this.index += 1;
+    const activity = raw ? [parseActivity(raw)] : [];
+    const custom = settings.presence.customStatus.trim();
+    const customActivity = custom
+      ? [
+          {
+            name: 'Custom Status',
+            type: ActivityType.Custom,
+            state: custom,
+            ...(settings.presence.customEmoji.trim()
+              ? { emoji: settings.presence.customEmoji.trim() }
+              : {}),
+          },
+        ]
+      : [];
+    try {
+      this.client.user.setPresence({
+        status: settings.presence.status,
+        activities: [...customActivity, ...activity] as never,
+      });
+      this.metrics?.counter('karakord_presence_rotations_total');
+      this.logger.debug({ activity: raw, status: settings.presence.status }, 'Presencia actualizada');
+    } catch (error) {
+      this.logger.warn({ err: error }, 'No se pudo actualizar la presencia');
+    }
+  }
+}
+
+export function parseActivity(raw: string): { name: string; type: ActivityType } {
+  const text = raw.trim();
+  const match = /^(escuchando|jugando|viendo|compitiendo en|streaming)\s+(.+)$/i.exec(text);
+  if (!match) return { name: text || 'en el server', type: ActivityType.Playing };
+  const verb = (match[1] ?? '').toLowerCase();
+  const name = match[2] ?? '';
+  switch (verb) {
+    case 'escuchando':
+      return { name, type: ActivityType.Listening };
+    case 'viendo':
+      return { name, type: ActivityType.Watching };
+    case 'compitiendo en':
+      return { name, type: ActivityType.Competing };
+    case 'streaming':
+      return { name, type: ActivityType.Streaming };
+    default:
+      return { name, type: ActivityType.Playing };
+  }
+}

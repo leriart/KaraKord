@@ -1,0 +1,211 @@
+import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
+import type { SttConfig } from '../config.js';
+import type { Logger } from '../logger.js';
+import { runCommand, type CommandRunner } from './process.js';
+
+export interface SttResult {
+  text: string;
+  language: string;
+  latencyMs: number;
+  provider: string;
+}
+
+export interface SttServiceOptions {
+  getConfig: () => SttConfig;
+  logger: Logger;
+  fetchImpl?: typeof fetch;
+  runner?: CommandRunner;
+}
+
+export class SttService {
+  private readonly fetchImpl: typeof fetch;
+  private readonly runner: CommandRunner;
+
+  constructor(private readonly options: SttServiceOptions) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.runner = options.runner ?? runCommand;
+  }
+
+  get enabled(): boolean {
+    return this.options.getConfig().provider !== 'none';
+  }
+
+  async transcribe(wavPath: string): Promise<SttResult> {
+    const config = this.options.getConfig();
+    const started = Date.now();
+    if (config.provider === 'none') throw new Error('STT no configurado');
+    const text =
+      config.provider === 'whisper'
+        ? await this.whisper(wavPath, config)
+        : config.provider === 'http'
+          ? await this.http(wavPath, config)
+          : await this.abacus(wavPath, config);
+    const clean = text.replace(/\s+/g, ' ').trim();
+    this.options.logger.debug({ ms: Date.now() - started, provider: config.provider }, 'Transcripcion lista');
+    return {
+      text: clean,
+      language: config.language,
+      latencyMs: Date.now() - started,
+      provider: config.provider,
+    };
+  }
+
+  private async whisper(wavPath: string, config: SttConfig): Promise<string> {
+    if (!config.whisperModel) throw new Error('Falta KARAKORD_STT_WHISPER_MODEL');
+    const result = await this.runner(
+      config.whisperBin,
+      [
+        '-m',
+        config.whisperModel,
+        '-f',
+        wavPath,
+        '-l',
+        config.language,
+        '-nt',
+        '-np',
+      ],
+      { timeoutMs: 120_000 },
+    );
+    if (result.code !== 0) throw new Error(`whisper fallo: ${result.stderr.slice(0, 300)}`);
+    return cleanWhisperOutput(result.stdout);
+  }
+
+  private async http(wavPath: string, config: SttConfig): Promise<string> {
+    if (!config.httpUrl) throw new Error('Falta KARAKORD_STT_HTTP_URL');
+    const data = await readFile(wavPath);
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(data)], { type: 'audio/wav' }), basename(wavPath));
+    form.append('model', config.httpModel);
+    form.append('language', config.language);
+    const response = await this.fetchImpl(config.httpUrl, {
+      method: 'POST',
+      headers: config.httpToken ? { authorization: `Bearer ${config.httpToken}` } : undefined,
+      body: form,
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!response.ok) throw new Error(`STT HTTP ${response.status}`);
+    const payload = (await response.json()) as { text?: unknown };
+    if (typeof payload.text !== 'string') throw new Error('STT HTTP sin texto');
+    return payload.text;
+  }
+
+  /**
+   * Abacus.AI RouteLLM: el audio se manda como `input_audio` dentro de
+   * `/v1/chat/completions`; el modelo devuelve la transcripción como texto.
+   */
+  private async abacus(wavPath: string, config: SttConfig): Promise<string> {
+    if (!config.httpUrl) throw new Error('Falta KARAKORD_STT_HTTP_URL');
+    if (!config.httpToken) throw new Error('Falta KARAKORD_STT_HTTP_TOKEN (API key de Abacus)');
+    const data = await readFile(wavPath);
+    const model =
+      config.httpModel && config.httpModel !== 'whisper-1'
+        ? config.httpModel
+        : 'gemini-3.5-flash-lite';
+    const response = await this.fetchImpl(config.httpUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${config.httpToken}`,
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 300,
+        temperature: 0,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'input_audio',
+                input_audio: { data: data.toString('base64'), format: 'wav' },
+              },
+              {
+                type: 'text',
+                text: `Transcribe literalmente el habla de este audio. Idioma: ${config.language}. Ignorá ruido de fondo, música, toses o sonidos que no sean habla. Si no hay habla clara, devolvé solo una cadena vacía. Devuelve solo la transcripción, sin comentarios ni formato.`,
+              },
+            ],
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!response.ok) throw new Error(`STT Abacus HTTP ${response.status}`);
+    const payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: unknown } }>;
+    };
+    const content = payload.choices?.[0]?.message?.content;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part) => {
+          if (typeof part === 'string') return part;
+          if (part && typeof part === 'object' && 'text' in part) {
+            return String((part as { text?: unknown }).text ?? '');
+          }
+          return '';
+        })
+        .join(' ')
+        .trim();
+    }
+    throw new Error('STT Abacus sin texto');
+  }
+}
+
+export function cleanWhisperOutput(stdout: string): string {
+  return stdout
+    .split('\n')
+    .map((line) => line.replace(/^\s*\[[^\]]*\]\s*/, '').trim())
+    .filter((line) => line.length > 0 && !/^whisper/i.test(line))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeSpeechText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .trim();
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Descarta alucinaciones típicas del STT cuando el audio solo tiene ruido o
+ * música. No filtra frases normales que casualmente mencionen música.
+ */
+export function isLikelyNoiseTranscript(text: string): boolean {
+  const normalized = text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (normalized.length <= 1) return true;
+  if (/^(musica|aplausos|risas|silencio|ruido|sonido|sonidos)$/.test(normalized)) return true;
+  return /(gracias por ver( el video)?|suscribete( al canal)?|subtitulos (realizados|por)|subtitulado por|amara org|www amara org|comparte este video|dale like)/.test(
+    normalized,
+  );
+}
+
+/**
+ * Decide si una transcripción va dirigida al bot. Acepta el nombre principal,
+ * el apodo y alias adicionales para tolerar cómo los transcribe whisper.
+ */
+export function shouldRespondToTranscript(
+  transcript: string,
+  options: { respondToAll?: boolean; botName?: string; aliases?: string[] } = {},
+): boolean {
+  const text = normalizeSpeechText(transcript);
+  if (!text) return false;
+  if (options.respondToAll) return true;
+  const names = [options.botName, ...(options.aliases ?? [])]
+    .filter((name): name is string => typeof name === 'string' && name.trim().length >= 2)
+    .map(normalizeSpeechText);
+  return names.some((name) => new RegExp(`\\b${escapeRegExp(name)}\\b`, 'u').test(text));
+}

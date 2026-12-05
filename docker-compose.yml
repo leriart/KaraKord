@@ -1,0 +1,65 @@
+services:
+  karakord:
+    build: .
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    env_file: .env
+    environment:
+      # El dashboard debe escuchar en todas las interfaces DENTRO del
+      # contenedor para que el mapeo de puertos funcione; el host lo publica
+      # solo en 127.0.0.1.
+      DASHBOARD_HOST: 0.0.0.0
+    ports:
+      # Dashboard solo en loopback del host. Para acceso remoto usa SSH:
+      # ssh -L 8787:127.0.0.1:8787 usuario@vps
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    # Si el gateway de KaraKord corre en el host y el bot en Docker:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Metabuscador open source para KARAKORD_SEARCH_URL.
+  # Arranca solo con: docker compose --profile search up -d
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    profiles: ["search"]
+    restart: unless-stopped
+    init: true
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+      # Cambia esta clave si publicas la instancia fuera de la red de Compose.
+      SEARXNG_SECRET: ${KARAKORD_SEARCH_SECRET:-karakord-local-search-change-me}
+      # La configuración se monta de solo lectura desde el repo.
+      FORCE_OWNERSHIP: "false"
+    ports:
+      # Solo loopback del host: útil si KaraKord corre con npm en el host.
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - ./deploy/searxng:/etc/searxng:ro
+      - searxng-cache:/var/cache/searxng
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  searxng-cache:

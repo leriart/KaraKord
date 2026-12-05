@@ -1,0 +1,446 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ResponseService, extractChannelSends, parseSelfAction, parseVoiceMarker, stripReplyDirectives } from '../src/actions/responder.js';
+import type { ChatRequest } from '../src/brain/types.js';
+import type { WebSearchPort } from '../src/actions/webSearch.js';
+import { logger } from '../src/logger.js';
+import { CostService } from '../src/observability/cost.js';
+import { Metrics } from '../src/observability/metrics.js';
+import { createFakeMessage } from './helpers/fakeDiscord.js';
+import { createTestEnv, type TestEnv } from './helpers/env.js';
+import { FakeBrain } from './helpers/fakeBrain.js';
+
+let env: TestEnv;
+afterEach(() => env?.cleanup());
+
+function build(
+  text: string,
+  options: { brain?: FakeBrain; webSearch?: WebSearchPort } = {},
+) {
+  env = createTestEnv();
+  const brain = options.brain ?? new FakeBrain(text);
+  const metrics = new Metrics();
+  const cost = new CostService(env.memory, env.settings, metrics);
+  const responder = new ResponseService({
+    brain,
+    memory: env.memory,
+    settings: env.settings,
+    cost,
+    metrics,
+    logger,
+    webSearch: options.webSearch,
+    sessionPrefix: 'karakord',
+  });
+  return { brain, responder, metrics, cost };
+}
+
+describe('ResponseService', () => {
+  it('pide una búsqueda web y responde con los resultados', async () => {
+    const brain = new FakeBrain('');
+    const calls: ChatRequest[] = [];
+    let call = 0;
+    vi.spyOn(brain, 'chat').mockImplementation(async (request) => {
+      calls.push(request);
+      call += 1;
+      return {
+        text:
+          call === 1
+            ? '{"text":"[[search:última versión de node]]","voice":false,"mention":false,"mentions":[],"reason":"necesito datos actuales"}'
+            : '{"text":"La última LTS es Node 24.","voice":false,"mention":false,"mentions":[],"reason":"respondo"}',
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      };
+    });
+    const searches: string[] = [];
+    const webSearch: WebSearchPort = {
+      async search(input) {
+        searches.push(input.query);
+        return {
+          ok: true,
+          query: input.query,
+          answers: [],
+          results: [
+            {
+              title: 'Node.js',
+              url: 'https://nodejs.org',
+              snippet: 'Node 24 es la versión LTS.',
+            },
+          ],
+        };
+      },
+    };
+    const { responder } = build('', { brain, webSearch });
+    env.settings.update({
+      behavior: { streamReplies: false },
+      search: { enabled: true, url: 'http://search.local:8080' },
+    });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(true);
+    expect(fake.sent[0]?.content).toBe('La última LTS es Node 24.');
+    expect(searches).toEqual(['última versión de node']);
+    expect(call).toBe(2);
+    const system = calls[1]?.messages.find((entry) => entry.role === 'system');
+    expect(system?.content).toContain('Node.js');
+    expect(system?.content).toContain('No vuelvas a pedir otra búsqueda');
+  });
+
+  it('incluye los emojis personalizados del servidor en el prompt', async () => {
+    const brain = new FakeBrain('Hola.');
+    const { responder } = build('', { brain });
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      availableEmojis: [
+        { id: '111111111111111111', name: 'pog', mention: '<:pog:111111111111111111>' },
+      ],
+    });
+    const system = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
+    expect(system?.content).toContain('<:pog:111111111111111111>');
+  });
+
+  it('nunca publica la directiva interna de búsqueda', async () => {
+    const { responder } = build(
+      '{"text":"[[search:node]]","voice":false,"mention":false,"mentions":[]}',
+    );
+    env.settings.update({ behavior: { streamReplies: false } });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(false);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('responde una vez y actualiza el estado del canal', async () => {
+    const { responder, brain } = build('Hola, Alex.');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(true);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]?.content).toBe('Hola, Alex.');
+    expect(fake.sent[0]?.options.allowedMentions).toMatchObject({ parse: [] });
+    expect(env.memory.getChannel('channel-1')?.replies).toBe(1);
+    expect(brain.calls[0]?.sessionKey).toBe('karakord:guild:guild-1:channel:channel-1');
+    expect(env.memory.recentMessages('channel-1').some((message) => message.role === 'assistant')).toBe(true);
+  });
+
+  it('no menciona al autor por defecto', async () => {
+    const { responder } = build('Hola.');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'mention', { isMentioned: true });
+    expect(fake.sent[0]?.options.allowedMentions).toEqual({ parse: [], users: [], repliedUser: false });
+  });
+
+  it('escribe el nombre sin ping aunque la IA insista', async () => {
+    const { responder } = build('Hola, @alex.');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { mentionAuthor: true });
+    expect(fake.sent[0]?.content).toBe('Hola, Alex.');
+    expect(fake.sent[0]?.options.allowedMentions).toEqual({ parse: [], users: [], repliedUser: false });
+  });
+
+  it('envía stickers, GIFs y memes elegidos por la IA', async () => {
+    const { responder } = build('Mira esto.');
+    const sticker = createFakeMessage({ mentioned: true });
+    await responder.respond(sticker.message, 'reply', { stickerId: '123456789012345678' });
+    expect(sticker.sent[0]?.options.stickers).toEqual(['123456789012345678']);
+
+    const gif = createFakeMessage({ mentioned: true });
+    await responder.respond(gif.message, 'reply', { gifUrl: 'https://media.tenor.com/feliz.gif' });
+    expect(gif.sent[0]?.options.embeds).toMatchObject([
+      { image: { url: 'https://media.tenor.com/feliz.gif' } },
+    ]);
+
+    const meme = createFakeMessage({ mentioned: true });
+    await responder.respond(meme.message, 'reply', {
+      memeUrl: 'https://api.memegen.link/images/drake/a/b.jpg',
+    });
+    expect(meme.sent[0]?.options.embeds).toMatchObject([
+      { image: { url: 'https://api.memegen.link/images/drake/a/b.jpg' } },
+    ]);
+  });
+
+  it('ignora URLs de medios no permitidas', async () => {
+    const { responder } = build('Solo texto.');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { gifUrl: 'https://evil.example/x.gif' });
+    expect(fake.sent[0]?.options.embeds).toBeUndefined();
+  });
+
+  it('usa nota de voz cuando la IA lo decide', async () => {
+    env = createTestEnv();
+    env.settings.update({ voice: { ttsEnabled: true, enabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const responder = new ResponseService({
+      brain: new FakeBrain('Hola.'),
+      memory: env.memory,
+      settings: env.settings,
+      cost: new CostService(env.memory, env.settings),
+      metrics: new Metrics(),
+      logger,
+      tts: {
+        async synthesize() {
+          return { path: '/tmp/fake.ogg', durationMs: 1_000, voiceMessage: true, provider: 'fake' };
+        },
+      },
+    });
+    const outcome = await responder.respond(fake.message, 'reply', { useVoice: true });
+    expect(outcome.voiceNote).toBe(true);
+    expect(fake.sent[0]?.options.files).toBeTruthy();
+  });
+
+  it('divide respuestas largas en varios mensajes', async () => {
+    const long = Array.from({ length: 80 }, (_, i) => `linea ${i} con bastante texto`).join('\n');
+    const { responder } = build(long);
+    env.settings.update({ behavior: { longReplyThreads: false } });
+    const fake = createFakeMessage({ mentioned: true, withThreads: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.sent.length).toBeGreaterThan(1);
+    expect(fake.threadCreated).toBe(0);
+    for (const sent of fake.sent) expect(sent.content.length).toBeLessThanOrEqual(1_900);
+  });
+
+  it('abre un hilo para una respuesta larga cuando está configurado', async () => {
+    const long = Array.from({ length: 80 }, (_, i) => `linea ${i} con bastante texto`).join('\n');
+    const { responder } = build(long);
+    env.settings.update({ behavior: { longReplyThreads: true } });
+    const fake = createFakeMessage({ mentioned: true, withThreads: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.threadCreated).toBe(1);
+    expect(fake.threadSent.length).toBeGreaterThan(0);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('envia nota de voz cuando la respuesta lleva marcador', async () => {
+    const { responder } = build('[voz] Hola, esto es una prueba.');
+    env.settings.update({ voice: { ttsEnabled: true, enabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const responderWithTts = new ResponseService({
+      brain: new FakeBrain('[voz] Hola, esto es una prueba.'),
+      memory: env.memory,
+      settings: env.settings,
+      cost: new CostService(env.memory, env.settings),
+      metrics: new Metrics(),
+      logger,
+      tts: {
+        async synthesize() {
+          return { path: '/tmp/fake.ogg', durationMs: 1_000, voiceMessage: true, provider: 'fake' };
+        },
+      },
+    });
+    const outcome = await responderWithTts.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.voiceNote).toBe(true);
+    expect(fake.sent[0]?.options.files).toBeTruthy();
+    void responder;
+  });
+
+  it('no cita el mensaje por defecto', async () => {
+    const { responder } = build('Hola, ¿qué tal?');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.sent[0]?.via).toBe('send');
+  });
+
+  it('cita el mensaje solo cuando se le pide', async () => {
+    const { responder } = build('Eso es lo que decía.');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true, quote: true });
+    expect(fake.sent[0]?.via).toBe('reply');
+  });
+
+  it('no envia nada si el cerebro devuelve vacio', async () => {
+    const { responder } = build('   ');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(false);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('envía solo multimedia cuando se pide mediaOnly', async () => {
+    const { responder } = build('no deberia generarse');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      stickerId: '123456789012345678',
+      mediaOnly: true,
+    });
+    expect(outcome.sent).toBe(true);
+    expect(fake.sent[0]?.content).toBe('');
+    expect(fake.sent[0]?.options.stickers).toEqual(['123456789012345678']);
+  });
+
+  it('crea una encuesta nativa con la directiva poll', async () => {
+    const { responder } = build('[[poll: ¿Cuál prefieres? | café | té]]');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(true);
+    const poll = fake.sent[0]?.options.poll as
+      | { question?: { text?: string }; answers?: Array<{ text?: string }> }
+      | undefined;
+    expect(poll?.question?.text).toBe('¿Cuál prefieres?');
+    expect(poll?.answers?.map((answer) => answer.text)).toEqual(['café', 'té']);
+  });
+
+  it('abre un hilo cuando la IA usa la directiva thread', async () => {
+    const { responder } = build('[[thread]] Esto va en un hilo.');
+    env.settings.update({ behavior: { longReplyThreads: false } });
+    const fake = createFakeMessage({ mentioned: true, withThreads: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.threadCreated).toBe(1);
+    expect(fake.threadSent[0]?.content).toContain('Esto va en un hilo');
+  });
+
+  it('reenvía el mensaje actual con la directiva forward', async () => {
+    const { responder } = build('[[forward:#general]]');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.forwarded).toEqual([{ channelId: 'channel-1', messageId: 'message-1' }]);
+    expect(fake.sent[0]?.content).toContain('Reenviado a #general');
+  });
+
+  it('crea una invitación con la directiva invite', async () => {
+    const { responder } = build('[[invite]]');
+    env.settings.update({ humanity: { actions: { invites: true } } });
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.invites).toHaveLength(1);
+    expect(fake.sent[0]?.content).toContain('discord.gg/fake-invite');
+  });
+
+  it('fija su respuesta con la directiva pin', async () => {
+    const { responder } = build('[[pin]] Respuesta fijada.');
+    env.settings.update({ humanity: { actions: { pins: true } } });
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.pins).toEqual([fake.sent[0]?.id]);
+  });
+
+  it('respeta el silencio si el cerebro falla', async () => {
+    const { responder, brain } = build('Hola');
+    brain.error = new Error('gateway caido');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(false);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('extrae propuestas de capacidad y no las publica como texto', async () => {
+    const proposal = {
+      id: 'demo.echo',
+      name: 'Demo eco',
+      description: 'Devuelve el texto recibido.',
+      permissions: [],
+      inputs: { text: { type: 'string', required: true } },
+      outputs: { text: { type: 'string', required: true } },
+      cost: 'low',
+      risk: 'read-only',
+      tests: [],
+    };
+    const text = `Mira esta idea.\n[[CAPABILITY_PROPOSAL]]${JSON.stringify(proposal)}[[/CAPABILITY_PROPOSAL]]`;
+    env = createTestEnv();
+    const captured: unknown[] = [];
+    const responder = new ResponseService({
+      brain: new FakeBrain(text),
+      memory: env.memory,
+      settings: env.settings,
+      cost: new CostService(env.memory, env.settings),
+      metrics: new Metrics(),
+      logger,
+      onProposal: (manifest) => captured.push(manifest),
+    });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(captured).toHaveLength(1);
+    expect(outcome.proposals).toBe(1);
+    expect(fake.sent[0]?.content).not.toContain('CAPABILITY_PROPOSAL');
+  });
+
+  it('no publica NO_REPLY como mensaje', async () => {
+    const { responder } = build('NO_REPLY');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(false);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('se retracta si el autor sigue escribiendo', async () => {
+    const { responder } = build('Hola.');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { shouldHold: () => true });
+    expect(outcome.sent).toBe(false);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('usa el texto fusionado del grupo de mensajes', async () => {
+    const { responder, brain } = build('Hola.');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { contentOverride: 'hola uno\nhola dos' });
+    const last = brain.calls[0]?.messages.at(-1)?.content;
+    expect(last).toContain('hola dos');
+  });
+
+  it('pasa las imagenes adjuntas al cerebro como partes multimodales', async () => {
+    const { responder, brain } = build('Que ves?');
+    const png = Buffer.from('89504e470d0a1a0a', 'hex');
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(png, { status: 200, headers: { 'content-type': 'image/png' } })) as typeof fetch;
+    try {
+      const fake = createFakeMessage({ mentioned: true, content: 'Que ves?' });
+      const attachments = new Map([
+        ['att-1', { name: 'foto.png', contentType: 'image/png', size: png.length, url: 'https://cdn.example/foto.png' }],
+      ]);
+      (fake.message as unknown as { attachments: Map<string, unknown> }).attachments = attachments;
+      await responder.respond(fake.message, 'reply', { isMentioned: true });
+    } finally {
+      globalThis.fetch = original;
+    }
+    const last = brain.calls[0]?.messages.at(-1);
+    expect(last?.parts?.[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+    expect(last?.content).toContain('imagen');
+  });
+
+  it('incluye el recall de memoria en el contexto del cerebro', async () => {
+    const { responder, brain } = build('Hola.');
+    env.memory.ensureUser('user-1', 'Alex');
+    env.memory.ensureChannel('channel-1', 'guild-1');
+    await env.memory.saveFacts(
+      'user-1',
+      [{ predicate: 'name', object: 'Alex', confidence: 0.9, raw: '' }],
+      { scope: 'guild', channelId: 'channel-1', subjectName: 'Alex' },
+    );
+    const fake = createFakeMessage({ mentioned: true, content: 'como me llamo?' });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(brain.calls[0]?.messages[0]?.content).toContain('Alex se llama Alex');
+  });
+});
+
+describe('marcadores de voz', () => {
+  it('detecta y limpia el marcador', () => {
+    expect(parseVoiceMarker('[voz] hola')).toEqual({ voice: true, text: 'hola' });
+    expect(parseVoiceMarker('[[voice]] hola')).toEqual({ voice: true, text: 'hola' });
+    expect(parseVoiceMarker('hola')).toEqual({ voice: false, text: 'hola' });
+  });
+});
+
+describe('directivas de respuesta', () => {
+  it('quita los tags de reply del texto', () => {
+    expect(stripReplyDirectives('[[reply_to_current]] Hola')).toBe('Hola');
+    expect(stripReplyDirectives('[[reply_to:123456789]] Hola')).toBe('Hola');
+    expect(stripReplyDirectives('Hola [[reply_to_current]]')).toBe('Hola');
+  });
+
+  it('detecta edit_last y delete_last', () => {
+    expect(parseSelfAction('[[edit_last]] Texto corregido')).toEqual({ type: 'edit', text: 'Texto corregido' });
+    expect(parseSelfAction('[[delete_last]]')).toEqual({ type: 'delete', text: '' });
+    expect(parseSelfAction('texto normal')).toBeNull();
+  });
+});
+
+describe('directiva send', () => {
+  it('extrae canal y contenido', () => {
+    const result = extractChannelSends('Listo.\n[[send:#chisme-para-todos|Hola a todos]]');
+    expect(result.text).toBe('Listo.');
+    expect(result.sends).toEqual([{ channel: 'chisme-para-todos', content: 'Hola a todos' }]);
+  });
+});
+

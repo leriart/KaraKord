@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import { estimateDueAt, extractCommitments, extractConsentHints, extractProfileHints } from '../src/human/signals.js';
+
+const NOW = Date.UTC(2026, 11, 4, 12, 0, 0); // viernes 4 de diciembre de 2026
+
+describe('señales sociales', () => {
+  it('extrae cumpleaños, gustos, disgustos y límites', () => {
+    const hints = extractProfileHints(
+      'Mi cumpleaños es el 12 de marzo. Me gustan el café y los gatos. No me gusta el spam. No me hables de política.',
+    );
+    expect(hints.birthday).toBe('03-12');
+    expect(hints.interests).toEqual(expect.arrayContaining(['el café y los gatos']));
+    expect(hints.dislikes).toEqual(expect.arrayContaining(['el spam']));
+    expect(hints.boundaries).toBe('política');
+  });
+
+  it('extrae zona horaria y pronombres', () => {
+    const hints = extractProfileHints(
+      'Mi zona horaria es America/Mexico_City y mis pronombres son ella/elle. Prefiero que me hables informal.',
+    );
+    expect(hints.timezone).toBe('America/Mexico_City');
+    expect(hints.pronouns).toBe('ella/elle');
+    expect(hints.communicationStyle).toContain('informal');
+  });
+
+  it('no convierte "me gusta que me digan" en un interés', () => {
+    const hints = extractProfileHints('Me gusta que me digan Ale.');
+    expect(hints.interests ?? []).not.toContain('que me digan Ale');
+    expect(hints.pronouns).toBe('Ale');
+  });
+
+  it('detecta promesas y calcula seguimiento', () => {
+    const commitments = extractCommitments('Te aviso mañana cómo me fue con el examen.', NOW);
+    expect(commitments).toHaveLength(1);
+    expect(commitments[0]?.kind).toBe('promise');
+    expect(commitments[0]?.followUpAt).toBe(NOW + 86_400_000);
+  });
+
+  it('detecta tiempos relativos', () => {
+    expect(estimateDueAt('te cuento en 2 horas', NOW)).toBe(NOW + 2 * 3_600_000);
+    expect(estimateDueAt('te aviso el lunes', NOW)).toBe(NOW + 3 * 86_400_000);
+  });
+
+  it('ignora mensajes sin señales', () => {
+    expect(extractProfileHints('hola, todo bien?')).toEqual({});
+    expect(extractCommitments('jajaja', NOW)).toEqual([]);
+  });
+
+  it('detecta consentimiento explícito y su revocación', () => {
+    expect(extractConsentHints('Puedes escribirme por privado cuando quieras.')).toEqual({
+      dmConsent: true,
+    });
+    expect(extractConsentHints('No me escribas por DM, por favor.')).toEqual({ dmConsent: false });
+    expect(extractConsentHints('Puedes tomar la iniciativa y hablarme tú.')).toEqual({
+      proactiveConsent: true,
+    });
+    expect(extractConsentHints('No guardes esto que te digo.')).toEqual({ memoryConsent: false });
+    expect(extractConsentHints('Recuerda que me gusta el café.')).toMatchObject({
+      memoryConsent: true,
+    });
+  });
+});

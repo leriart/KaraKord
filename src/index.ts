@@ -1,0 +1,553 @@
+import { Client, GatewayIntentBits, Partials } from 'discord.js';
+import { assertRuntimeConfig, config } from './config.js';
+import { logger } from './logger.js';
+import { Db } from './memory/db.js';
+import { EmbeddingService } from './memory/embeddings.js';
+import { MemoryStore } from './memory/store.js';
+import { SocialMemory } from './memory/social.js';
+import { SettingsService } from './settings/service.js';
+import { SecretStore } from './security/secrets.js';
+import { metrics } from './observability/metrics.js';
+import { CostService } from './observability/cost.js';
+import { HealthService } from './observability/health.js';
+import { backupDatabase } from './observability/backup.js';
+import { BrainRouter } from './brain/router.js';
+import { ResponseService, type ResponseOptions } from './actions/responder.js';
+import { GifService } from './actions/gifs.js';
+import { MemeService } from './actions/memes.js';
+import { WebSearchService } from './actions/webSearch.js';
+import { AgentService } from './agent/service.js';
+import { handleMessageCreate, type HandlerDeps } from './handlers/messageCreate.js';
+import { BurstCoordinator } from './handlers/burst.js';
+import { createSocialRuntime } from './handlers/socialRuntime.js';
+import { CatchUpService } from './human/catchUp.js';
+import { createInitiativeRuntime } from './human/initiativeRuntime.js';
+import { JobsRepo } from './scheduler/jobs.js';
+import { Scheduler } from './scheduler/scheduler.js';
+import { ReminderService } from './scheduler/reminders.js';
+import { PresenceService } from './scheduler/presence.js';
+import { scheduleDaily, scheduleInterval, type Stoppable } from './scheduler/recurring.js';
+import { SummaryService } from './memory/summaries.js';
+import { CapabilityRegistry } from './capabilities/registry.js';
+import { createBuiltinCapabilities } from './capabilities/builtin.js';
+import { TtsService } from './voice/tts.js';
+import { SttService } from './voice/stt.js';
+import { VoiceManager } from './voice/manager.js';
+import { createDashboard } from './dashboard/server.js';
+import { applyNickname } from './actions/nickname.js';
+
+const VERSION = '0.3.0';
+
+async function main(): Promise<void> {
+  const startedAt = Date.now();
+  const db = new Db(config.memoryPath, { backupDir: config.backupDir });
+  const secrets = new SecretStore({ db, key: config.secrets.key, file: config.secrets.file });
+  const embeddings = new EmbeddingService({
+    url: config.embeddings.url,
+    model: config.embeddings.model,
+    token: config.embeddings.token,
+    dim: config.embeddings.dim,
+    onFallback: (error) => logger.warn({ err: error }, 'Embeddings HTTP fallaron; uso local'),
+  });
+  const memory = new MemoryStore(db, embeddings, {
+    socialChannels: config.karakord.socialChannels,
+    ignoredChannels: config.karakord.ignoredChannels,
+    timezone: config.karakord.timezone,
+  });
+  const social = new SocialMemory(db, { timezone: config.karakord.timezone });
+  const gifs = new GifService({
+    localDir: './data/gifs',
+    cacheDir: './data/gifs-cache',
+  });
+  const memes = new MemeService({
+    localDir: './data/memes/templates',
+    cacheDir: './data/memes/cache',
+    ffmpeg: config.voice.ffmpeg,
+  });
+  const settings = new SettingsService(db, config, memory);
+  const webSearch = new WebSearchService({ getConfig: () => settings.get().search });
+  const cost = new CostService(memory, settings, metrics);
+  const brain = new BrainRouter(settings, secrets, config);
+  const judgeBrain = new BrainRouter(settings, secrets, config, 'judge');
+  let storedDiscordToken: string | undefined;
+  try {
+    storedDiscordToken = secrets.get('discord.token');
+  } catch (error) {
+    logger.error(
+      { err: error },
+      'No se pudo descifrar el token de Discord; se usará DISCORD_TOKEN del entorno',
+    );
+  }
+  const discordToken = storedDiscordToken ?? config.discord.token;
+  const dashboardUsers = (
+    db.prepare('SELECT COUNT(*) AS count FROM dashboard_users').get() as { count: number }
+  ).count;
+  assertRuntimeConfig(config, {
+    discordToken,
+    hasDashboardUsers: dashboardUsers > 0,
+    allowMissingDiscord: config.dashboard.enabled,
+  });
+  if (!discordToken) {
+    logger.warn(
+      'Sin token de Discord: el dashboard arranca en modo configuracion. Guarda el token y reinicia el servicio.',
+    );
+  }
+
+  const intents = [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.DirectMessages,
+    GatewayIntentBits.DirectMessageReactions,
+    GatewayIntentBits.DirectMessageTyping,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMessageReactions,
+    GatewayIntentBits.GuildMessageTyping,
+    GatewayIntentBits.GuildScheduledEvents,
+  ];
+  if (config.discord.memberEvents) intents.push(GatewayIntentBits.GuildMembers);
+  if (config.discord.presenceEvents) intents.push(GatewayIntentBits.GuildPresences);
+  const client = new Client({
+    intents,
+    partials: [
+      Partials.Channel,
+      Partials.Message,
+      Partials.User,
+      Partials.GuildMember,
+      Partials.Reaction,
+      Partials.ThreadMember,
+      Partials.GuildScheduledEvent,
+    ],
+  });
+
+  const tts = new TtsService({
+    getConfig: () => ({
+      ...config.tts,
+      maxChars: settings.get().voice.maxChars,
+    }),
+    logger,
+  });
+  const stt = new SttService({ getConfig: () => config.stt, logger });
+  const voice = new VoiceManager({
+    client,
+    brain,
+    memory,
+    settings,
+    cost,
+    metrics,
+    logger,
+    social,
+    stt,
+    tts,
+    config,
+    mediaDir: './data/voice',
+  });
+  if (config.voice.enabled || settings.get().voice.enabled) {
+    const sodiumModule = await import('libsodium-wrappers');
+    const sodium =
+      (sodiumModule as unknown as { default?: { ready: Promise<void> } }).default ??
+      (sodiumModule as unknown as { ready: Promise<void> });
+    await sodium.ready;
+  }
+
+  const jobs = new JobsRepo(db);
+  const scheduler = new Scheduler(jobs, logger, metrics);
+  const reminders = new ReminderService(jobs, client, memory, logger, metrics);
+  scheduler.register('reminder', (job) => reminders.deliver(job));
+
+  const summaries = new SummaryService(brain, memory, settings, cost, metrics);
+  const capabilities = new CapabilityRegistry(db, memory, logger, metrics);
+  for (const builtin of createBuiltinCapabilities({ memory, client, reminders, startedAt })) {
+    capabilities.registerBuiltin(builtin);
+  }
+
+  let responder: ResponseService;
+  responder = new ResponseService({
+    brain,
+    memory,
+    social,
+    settings,
+    cost,
+    metrics,
+    logger,
+    tts,
+    stt,
+    ffmpeg: config.voice.ffmpeg,
+    voice,
+    webSearch,
+    sessionPrefix: config.karakord.sessionPrefix,
+    onProposal: (manifest, source) => {
+      const proposal = capabilities.proposeFromBot(manifest, {
+        userId: source.userId,
+        channelId: source.channelId,
+      });
+      if (proposal) {
+        logger.info(
+          { proposalId: proposal.id, channel: source.channelId },
+          'El bot propuso una capacidad',
+        );
+      }
+    },
+  });
+
+  const health = new HealthService(brain, memory, cost, metrics, logger, {
+    webhook: config.alerts.webhook,
+    version: VERSION,
+  });
+
+  const agent = new AgentService({
+    client,
+    brain: judgeBrain,
+    memory,
+    social,
+    settings,
+    cost,
+    metrics,
+    logger,
+    gifs,
+    memes,
+    voice,
+    webSearch,
+    tenorApiKey: config.karakord.tenorApiKey,
+    scheduleIntent: (input) => {
+      const job = jobs.add({
+        type: 'agent.intent',
+        runAt: input.at,
+        payload: {
+          guildId: input.guildId,
+          channelId: input.channelId,
+          userId: input.userId,
+          goal: input.goal,
+          reason: input.reason,
+        },
+        key: `agent-intent:${input.guildId ?? ''}:${input.channelId ?? ''}:${input.at}:${input.goal.slice(0, 60)}`,
+      });
+      return { id: job.id, at: job.runAt };
+    },
+  });
+
+  scheduler.register('agent.intent', async (job) => {
+    await agent.run({
+      type: 'scheduled',
+      guildId: typeof job.payload.guildId === 'string' ? job.payload.guildId : undefined,
+      channelId: typeof job.payload.channelId === 'string' ? job.payload.channelId : undefined,
+      userId: typeof job.payload.userId === 'string' ? job.payload.userId : undefined,
+      goal: typeof job.payload.goal === 'string' ? job.payload.goal : 'retomar la conversación',
+      reason: typeof job.payload.reason === 'string' ? job.payload.reason : undefined,
+    });
+  });
+
+  const deps: HandlerDeps = {
+    client,
+    brain,
+    judgeBrain,
+    memory,
+    social,
+    settings,
+    cost,
+    metrics,
+    responder,
+    agent,
+    gifs,
+    memes,
+    reminders,
+    logger,
+    config,
+    voice,
+    stt,
+    ffmpeg: config.voice.ffmpeg,
+    scheduleReply: (input) => {
+      jobs.add({
+        type: 'human.reply',
+        runAt: Date.now() + Math.max(0, input.delayMs),
+        payload: {
+          messageId: input.messageId,
+          channelId: input.channelId,
+          guildId: input.guildId,
+          authorId: input.authorId,
+          createdAt: input.createdAt,
+          options: input.options,
+          proactive: input.proactive === true,
+        },
+        key: `human-reply:${input.messageId}`,
+      });
+    },
+  };
+
+  scheduler.register('human.reply', async (job) => {
+    const messageId = String(job.payload.messageId ?? '');
+    const channelId = String(job.payload.channelId ?? '');
+    const createdAt = Number(job.payload.createdAt ?? 0);
+    const options =
+      job.payload.options && typeof job.payload.options === 'object'
+        ? (job.payload.options as ResponseOptions)
+        : {};
+    if (!messageId || !channelId) return;
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    if (!channel || !('messages' in channel)) return;
+    const sinceCreated = memory.recentMessages(channelId, 8);
+    if (sinceCreated.some((entry) => entry.role === 'user' && entry.createdAt > createdAt)) {
+      logger.debug({ messageId }, 'Respuesta tardía cancelada: el usuario volvió a escribir');
+      return;
+    }
+    const message = await channel.messages.fetch(messageId).catch(() => null);
+    if (!message) return;
+    const outcome = await responder.respond(message, 'reply', options);
+    if (outcome.sent && job.payload.proactive === true) {
+      memory.markChime(channelId);
+    }
+    if (outcome.sent && settings.get().agent.enabled) {
+      void agent
+        .run({
+          type: 'after_reply',
+          guildId: typeof job.payload.guildId === 'string' ? job.payload.guildId : undefined,
+          channelId,
+          userId: typeof job.payload.authorId === 'string' ? job.payload.authorId : undefined,
+          messageId,
+        })
+        .catch((error: unknown) => {
+          logger.debug({ err: error, messageId }, 'Agente: turno tras respuesta tardía falló');
+        });
+    }
+  });
+
+  const initiative = createInitiativeRuntime({
+    client,
+    social,
+    memory,
+    settings,
+    brain,
+    cost,
+    logger,
+    metrics,
+  });
+
+  const socialRuntime = createSocialRuntime({
+    client,
+    memory,
+    social,
+    settings,
+    logger,
+    metrics,
+    botId: config.discord.clientId,
+    onEditedMessage: async (message) => {
+      await handleMessageCreate(message, deps, { force: true });
+    },
+    onMemberJoin: async (event) => {
+      await initiative.welcome(event).catch((error: unknown) => {
+        logger.warn({ err: error, userId: event.userId }, 'No se pudo dar la bienvenida');
+      });
+    },
+  });
+
+  const catchUp = new CatchUpService({
+    client,
+    social,
+    settings,
+    logger,
+    metrics,
+    botId: config.discord.clientId,
+    botNames: [settings.get().identity.name, settings.get().identity.nickname].filter(
+      (name): name is string => Boolean(name),
+    ),
+    processMessage: async (message) => {
+      await handleMessageCreate(message, deps, { force: true });
+    },
+  });
+  deps.typingTracker = socialRuntime.typing;
+  deps.bursts = new BurstCoordinator((key) => {
+    const separator = key.lastIndexOf(':');
+    const channelId = key.slice(0, separator);
+    const userId = key.slice(separator + 1);
+    return socialRuntime.typing.isTyping(userId, channelId);
+  });
+
+  const dashboard = config.dashboard.enabled
+    ? await createDashboard({
+        config,
+        db,
+        memory,
+        settings,
+        brain,
+        judgeBrain,
+        cost,
+        metrics,
+        logger,
+        health,
+        capabilities,
+        tts,
+        voice,
+        secrets,
+        client,
+        invalidateBrain: () => {
+          brain.invalidate();
+          judgeBrain.invalidate();
+        },
+        startedAt,
+        version: VERSION,
+      })
+    : null;
+  if (dashboard) {
+    await dashboard.start();
+  }
+
+  const presence = new PresenceService(client, settings, logger, metrics);
+  const timers: Stoppable[] = [];
+
+  client.once('ready', (readyClient) => {
+    logger.info(
+      { user: readyClient.user.tag, guilds: readyClient.guilds.cache.size, version: VERSION },
+      'KaraKord conectado',
+    );
+    presence.start();
+    scheduler.start();
+    const catchUpTimer = setTimeout(() => {
+      void catchUp
+        .run()
+        .catch((error: unknown) => logger.warn({ err: error }, 'Fallo el catch-up inicial'));
+    }, 10_000);
+    catchUpTimer.unref?.();
+    for (const guild of readyClient.guilds.cache.values()) {
+      memory.upsertGuild(guild.id, guild.name, guild.iconURL({ size: 128 }), guild.memberCount);
+    }
+    const nickname = settings.get().identity.nickname;
+    if (nickname) {
+      const access = settings.get().access;
+      const ids =
+        access.guildPolicy === 'whitelist'
+          ? access.guildWhitelist
+          : [...readyClient.guilds.cache.keys()];
+      void applyNickname(client, ids, nickname).then((results) => {
+        const failed = results.filter((result) => !result.ok);
+        if (failed.length > 0) logger.warn({ failed }, 'No se pudo aplicar el apodo en algunos guilds');
+      });
+    }
+    timers.push(
+      scheduleDaily(settings.get().summary.hour, memory.timezone, async () => {
+        const episodes = await summaries.runDaily();
+        logger.info({ episodes: episodes.length }, 'Resumen diario completado');
+      }),
+      scheduleDaily(4, memory.timezone, async () => {
+        const pruned = memory.prune(settings.get().memory.retentionDays);
+        const cached = await tts.cleanup();
+        const relationships = social.decayRelationships(1);
+        logger.info({ pruned, cached, relationships }, 'Mantenimiento diario');
+      }),
+      scheduleDaily(3, memory.timezone, async () => {
+        const path = await backupDatabase(db, config.backupDir, config.backupKeep);
+        logger.info({ path }, 'Backup diario completado');
+      }),
+      scheduleInterval(5 * 60_000, async () => {
+        const snapshot = await health.check();
+        if (!snapshot.ok) logger.warn({ checks: snapshot.checks }, 'Healthcheck degradado');
+      }),
+    );
+  });
+
+  client.on('messageCreate', (message) => {
+    void handleMessageCreate(message, deps).catch((error) => {
+      logger.error({ err: error, messageId: message.id }, 'Error no controlado en messageCreate');
+    });
+  });
+  client.on('messageUpdate', (oldMessage, newMessage) => {
+    void socialRuntime.handlers.messageUpdate(oldMessage, newMessage).catch((error) => {
+      logger.warn({ err: error }, 'Error en messageUpdate');
+    });
+  });
+  client.on('messageDelete', (message) => {
+    void socialRuntime.handlers.messageDelete(message).catch((error) => {
+      logger.warn({ err: error }, 'Error en messageDelete');
+    });
+  });
+  client.on('messageReactionAdd', (reaction, user, details) => {
+    void socialRuntime.handlers.messageReactionAdd(reaction, user, details).catch((error) => {
+      logger.warn({ err: error }, 'Error en messageReactionAdd');
+    });
+  });
+  client.on('messageReactionRemove', (reaction, user, details) => {
+    void socialRuntime.handlers.messageReactionRemove(reaction, user, details).catch((error) => {
+      logger.warn({ err: error }, 'Error en messageReactionRemove');
+    });
+  });
+  client.on('guildMemberAdd', (member) => {
+    void socialRuntime.handlers.guildMemberAdd(member).catch((error) => {
+      logger.warn({ err: error }, 'Error en guildMemberAdd');
+    });
+  });
+  client.on('guildMemberRemove', (member) => {
+    void socialRuntime.handlers.guildMemberRemove(member).catch((error) => {
+      logger.warn({ err: error }, 'Error en guildMemberRemove');
+    });
+  });
+  client.on('typingStart', (typing) => {
+    void socialRuntime.handlers.typingStart(typing).catch((error) => {
+      logger.warn({ err: error }, 'Error en typingStart');
+    });
+  });
+  client.on('scheduledEventCreate', (event) => {
+    void socialRuntime.handlers.scheduledEventCreate(event).catch((error) => {
+      logger.warn({ err: error }, 'Error en scheduledEventCreate');
+    });
+  });
+  client.on('scheduledEventUpdate', (oldEvent, newEvent) => {
+    void socialRuntime.handlers.scheduledEventUpdate(oldEvent, newEvent).catch((error) => {
+      logger.warn({ err: error }, 'Error en scheduledEventUpdate');
+    });
+  });
+  client.on('scheduledEventDelete', (event) => {
+    void socialRuntime.handlers.scheduledEventDelete(event).catch((error) => {
+      logger.warn({ err: error }, 'Error en scheduledEventDelete');
+    });
+  });
+  client.on('voiceStateUpdate', (oldState, newState) => {
+    void voice.onVoiceStateUpdate(oldState, newState).catch((error) => {
+      logger.warn({ err: error }, 'Error en voiceStateUpdate');
+    });
+  });
+  client.on('error', (error) => logger.error({ err: error }, 'Error de Discord'));
+  client.on('warn', (message) => logger.warn({ message }, 'Aviso de Discord'));
+  client.on('shardDisconnect', (event, shardId) =>
+    logger.warn({ shardId, code: event.code, reason: event.reason }, 'Shard desconectado'),
+  );
+  client.on('shardReconnect', (shardId) => logger.info({ shardId }, 'Shard reconectando'));
+  client.on('shardError', (error, shardId) => logger.error({ err: error, shardId }, 'Error de shard'));
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info({ signal }, 'Apagando KaraKord');
+    presence.stop();
+    await scheduler.stop();
+    for (const timer of timers) timer.stop();
+    await voice.leaveAll().catch(() => undefined);
+    await dashboard?.stop().catch(() => undefined);
+    client.destroy();
+    db.close();
+    setTimeout(() => process.exit(0), 100).unref?.();
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('unhandledRejection', (reason) => {
+    logger.error({ err: reason }, 'Promesa rechazada sin manejar');
+  });
+
+  if (discordToken) {
+    try {
+      await client.login(discordToken);
+    } catch (error) {
+      if (!config.dashboard.enabled) throw error;
+      logger.error(
+        { err: error },
+        'No se pudo conectar a Discord; el dashboard queda disponible para corregir la conexión y reiniciar',
+      );
+    }
+  } else {
+    logger.info('Dashboard en modo configuracion: sin conexion a Discord');
+  }
+}
+
+main().catch((error) => {
+  logger.fatal({ err: error }, 'No se pudo arrancar KaraKord');
+  setTimeout(() => process.exit(1), 100).unref?.();
+});

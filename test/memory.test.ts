@@ -1,0 +1,254 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { createTestEnv, type TestEnv } from './helpers/env.js';
+import { extractFacts } from '../src/memory/facts.js';
+import { dayKey } from '../src/util/ids.js';
+
+let env: TestEnv;
+afterEach(() => env?.cleanup());
+
+async function seedUser(env: TestEnv, id = 'u1', name = 'Alex'): Promise<void> {
+  env.memory.ensureUser(id, name);
+  env.memory.ensureChannel('c1', 'g1', 'general');
+}
+
+describe('MemoryStore', () => {
+  it('aplica migraciones versionadas y WAL', () => {
+    env = createTestEnv();
+    expect(env.db.version).toBeGreaterThanOrEqual(6);
+    const mode = env.db.raw.pragma('journal_mode', { simple: true });
+    expect(String(mode).toLowerCase()).toBe('wal');
+  });
+
+  it('guarda y deduplica hechos', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    await env.memory.saveFacts('u1', extractFacts('me llamo Alex y me gusta el anime'), {
+      scope: 'guild',
+      channelId: 'c1',
+      messageId: 'm1',
+    });
+    await env.memory.saveFacts('u1', extractFacts('me llamo Alex'), {
+      scope: 'guild',
+      channelId: 'c1',
+      messageId: 'm2',
+    });
+    const facts = env.memory.listFacts({ userId: 'u1' });
+    expect(facts.filter((fact) => fact.predicate === 'name')).toHaveLength(1);
+    expect(facts.find((fact) => fact.predicate === 'likes')?.text).toContain('anime');
+  });
+
+  it('recupera hechos por FTS y vectores', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    await env.memory.saveFacts('u1', extractFacts('vivo en Ciudad de Mexico'), {
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    await env.memory.saveFacts('u1', extractFacts('me gusta el anime'), {
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    const result = await env.memory.recall({
+      query: 'donde vive Alex',
+      topK: 5,
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    expect(result.hits.length).toBeGreaterThan(0);
+    expect(result.hits.some((hit) => hit.text.includes('Ciudad de Mexico'))).toBe(true);
+    expect(result.context).toContain('Memoria relevante');
+  });
+
+  it('respeta la privacidad de DM en canales de guild', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    await env.memory.saveFacts('u1', extractFacts('me llamo SecretoDM'), {
+      scope: 'dm',
+      channelId: 'dm1',
+    });
+    const guild = await env.memory.recall({
+      query: 'como se llama',
+      topK: 10,
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    expect(guild.hits.some((hit) => hit.text.includes('SecretoDM'))).toBe(false);
+    const dm = await env.memory.recall({ query: 'como se llama', topK: 10, scope: 'dm', channelId: 'dm1' });
+    expect(dm.hits.some((hit) => hit.text.includes('SecretoDM'))).toBe(true);
+  });
+
+  it('busca mensajes indexados en el canal', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    env.memory.recordMessage({
+      id: 'm1',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'el evento del server es el sabado',
+    });
+    await env.memory.indexText('message', 'm1', 'el evento del server es el sabado');
+    const result = await env.memory.recall({
+      query: 'cuando es el evento de minecraft',
+      topK: 5,
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    expect(result.hits.some((hit) => hit.kind === 'message' && hit.text.includes('sabado'))).toBe(true);
+  });
+
+  it('deduplica mensajes y reclamos', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    const inserted = env.memory.recordMessage({
+      id: 'm1',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'hola',
+    });
+    const again = env.memory.recordMessage({
+      id: 'm1',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'hola',
+    });
+    expect(inserted).toBe(true);
+    expect(again).toBe(false);
+    expect(env.memory.claimMessage('m1', 'c1', 'reply')).toBe(true);
+    expect(env.memory.claimMessage('m1', 'c1', 'reply')).toBe(false);
+  });
+
+  it('guarda resumenes y los recupera', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    const episode = env.memory.saveEpisode({
+      channelId: 'c1',
+      guildId: 'g1',
+      day: '2026-12-03',
+      summary: 'Se hablo del evento del server y del cumpleaños de Alex.',
+      topics: ['minecraft', 'cumpleaños'],
+      messageCount: 42,
+    });
+    await env.memory.indexText('episode', episode.id, episode.summary);
+    expect(env.memory.listEpisodes({ channelId: 'c1' })[0]?.summary).toContain("evento del server");
+    const result = await env.memory.recall({
+      query: 'que paso con el evento de minecraft',
+      topK: 5,
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    expect(result.hits.some((hit) => hit.kind === 'episode')).toBe(true);
+  });
+
+  it('calcula relaciones y puntuacion de familiaridad', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    env.memory.upsertRelation('u1', 'u2', 'friend', 0.9);
+    env.memory.upsertRelation('u1', 'u3', 'friend', 0.3);
+    expect(env.memory.relationsFor('u1')[0]?.toUserId).toBe('u2');
+    expect(env.memory.relationshipScore('u1', 'c1')).toBeGreaterThan(0);
+  });
+
+  it('registra coste por dia y canal', () => {
+    env = createTestEnv();
+    env.memory.ensureChannel('c1', 'g1');
+    env.memory.recordCost({ channelId: 'c1', kind: 'reply', tokensIn: 100, tokensOut: 50, costCents: 0.5 });
+    env.memory.recordCost({ channelId: 'c1', kind: 'reply', tokensIn: 100, tokensOut: 50, costCents: 0.25 });
+    expect(env.memory.costTodayCents(dayKey(new Date(), 'UTC'))).toBeCloseTo(0.75);
+    expect(env.memory.costByChannel(dayKey(new Date(), 'UTC'))[0]?.channelId).toBe('c1');
+  });
+
+  it('separa canales, hechos, personas, coste y recall por servidor', async () => {
+    env = createTestEnv();
+    env.memory.upsertGuild('g1', 'Servidor Uno');
+    env.memory.upsertGuild('g2', 'Servidor Dos');
+    env.memory.ensureUser('u1', 'Alex');
+    env.memory.ensureUser('u2', 'Bea');
+    env.memory.ensureChannel('c1', 'g1', 'general');
+    env.memory.ensureChannel('c2', 'g2', 'otros');
+    env.memory.recordMessage({
+      id: 'm1', channelId: 'c1', guildId: 'g1', userId: 'u1', authorName: 'Alex',
+      role: 'user', content: 'el evento de minecraft es el sabado',
+    });
+    env.memory.recordMessage({
+      id: 'm2', channelId: 'c2', guildId: 'g2', userId: 'u2', authorName: 'Bea',
+      role: 'user', content: 'la pizza del viernes',
+    });
+    await env.memory.saveFacts('u1', extractFacts('me gusta el anime'), { scope: 'guild', channelId: 'c1' });
+    await env.memory.saveFacts('u2', extractFacts('me gusta la pizza'), { scope: 'guild', channelId: 'c2' });
+    env.memory.recordCost({ channelId: 'c1', kind: 'reply', costCents: 0.5 });
+    env.memory.recordCost({ channelId: 'c2', kind: 'reply', costCents: 0.25 });
+
+    expect(env.memory.listGuilds().map((guild) => guild.name).sort()).toEqual(['Servidor Dos', 'Servidor Uno']);
+    expect(env.memory.listChannels(200, 'g1').every((channel) => channel.guildId === 'g1')).toBe(true);
+    expect(env.memory.listFacts({ guildId: 'g1' }).map((fact) => fact.channelId)).toEqual(['c1']);
+    expect(env.memory.listUsers(10, 'g1').map((user) => user.id)).toEqual(['u1']);
+    expect(env.memory.stats('g1')).toMatchObject({ channels: 1, messages: 1, users: 1, facts: 1 });
+    expect(env.memory.costTodayCents(dayKey(new Date(), 'UTC'), 'g1')).toBeCloseTo(0.5);
+
+    const recall = await env.memory.recall({
+      query: 'que pasa con el evento',
+      topK: 10,
+      scope: 'guild',
+      guildId: 'g1',
+      channelId: 'c1',
+    });
+    expect(recall.hits.some((hit) => hit.text.includes('minecraft'))).toBe(true);
+    expect(recall.hits.some((hit) => hit.text.includes('pizza'))).toBe(false);
+  });
+
+  it('borra todos los datos de un usuario', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    await env.memory.saveFacts('u1', extractFacts('me llamo Alex'), { scope: 'guild', channelId: 'c1' });
+    env.memory.recordMessage({
+      id: 'm1',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'me llamo Alex',
+    });
+    const result = env.memory.deleteUserData('u1');
+    expect(result.facts).toBeGreaterThan(0);
+    expect(result.messages).toBe(1);
+    expect(env.memory.listFacts({ userId: 'u1' })).toHaveLength(0);
+  });
+
+  it('crea backups y auditoria', async () => {
+    env = createTestEnv();
+    env.memory.audit({ actor: 'tester', action: 'test.action', target: 'x' });
+    expect(env.memory.listAudit(1)[0]?.action).toBe('test.action');
+    const target = join(env.dir, 'backup', 'copy.db');
+    await env.db.backup(target);
+    expect(existsSync(target)).toBe(true);
+  });
+
+  it('poda datos antiguos', () => {
+    env = createTestEnv();
+    env.memory.ensureChannel('c1', 'g1');
+    env.memory.recordMessage({
+      id: 'old',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'viejo',
+      createdAt: Date.now() - 400 * 24 * 60 * 60 * 1_000,
+    });
+    const pruned = env.memory.prune(30);
+    expect(pruned.messages).toBe(1);
+  });
+});

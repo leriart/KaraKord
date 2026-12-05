@@ -1,0 +1,358 @@
+import type { ChatMessage } from './types.js';
+import type { MessageRecord } from '../memory/store.js';
+import { analyzeLanguage, truncate } from '../util/text.js';
+
+export interface DiscordContextInput {
+  authorId: string;
+  authorName: string;
+  content: string;
+  channelId: string;
+  channelName?: string;
+  channelTopic?: string;
+  guildId?: string;
+  guildName?: string;
+  guildDescription?: string;
+  isDM: boolean;
+  isMentioned: boolean;
+  replyToBot: boolean;
+  recallContext?: string;
+  history?: MessageRecord[];
+  historyWindow?: number;
+  persona?: {
+    name?: string;
+    language: 'es' | 'en' | 'auto';
+    tone: string;
+    systemPrompt?: string;
+  };
+  botName?: string;
+  attachments?: Array<{ name: string; contentType?: string | null; size: number }>;
+  /** Idioma del canal, calculado con el historial reciente. */
+  language?: 'es' | 'en';
+  /** Dossier del servidor: canales, roles, resumen reciente y cultura local. */
+  guildContext?: string;
+  /** Estilo de escritura del autor, para ajustar longitud y registro. */
+  authorStyle?: string;
+  /** Continuidad del autor en otros canales del mismo servidor. */
+  authorContext?: string;
+  /** Hechos estables de la persona compartidos entre servidores. */
+  globalContext?: string;
+  /** Notas privadas heredadas (memoria antigua) relevantes al turno. */
+  legacyNotes?: string;
+  /** Clima de la conversación para ajustar el tono. */
+  conversationMood?: string;
+  /** Estado de ánimo propio y persistente del bot. */
+  botMood?: string;
+  /** El autor está en llamada de voz con el bot. */
+  inVoice?: boolean;
+  /** Quién está conectado, su estado/actividad y quién está en voz. */
+  presenceContext?: string;
+  /** Hora y zona horaria para que el bot sepa cuándo está hablando. */
+  time?: { now: number; timeZone: string };
+  /** Resumen de situación preparado por la capa de percepción. */
+  situation?: string;
+  /** Perfil consentido del autor. */
+  profile?: {
+    timezone?: string;
+    birthday?: string;
+    pronouns?: string;
+    language?: string;
+    interests?: string[];
+    dislikes?: string[];
+    boundaries?: string;
+    communicationStyle?: string;
+    notes?: string;
+  };
+  /** Estado de la relación con el autor. */
+  relationship?: {
+    warmth: number;
+    familiarity: number;
+    trust: number;
+    mood?: string;
+    energy?: number;
+  };
+  /** Promesas y temas abiertos que el bot debería recordar. */
+  commitments?: Array<{ description: string; kind?: string; dueAt?: number }>;
+  /** Referencias compartidas que pueden usarse con naturalidad. */
+  insideJokes?: string[];
+  /** Eventos recientes del servidor (bienvenidas, boosts, cumpleaños). */
+  recentEvents?: string[];
+  /** A quién menciona el mensaje actual y qué dijo por última vez. */
+  mentionedContext?: string;
+  /** Texto del mensaje citado si el autor respondió a otro mensaje. */
+  quotedContext?: string;
+  /** Contexto privado de MD del autor; usar solo si aporta y no revelarlo. */
+  privateContext?: string;
+  /** Política de divulgación sobre ser un bot. */
+  disclosure?: {
+    honestWhenAsked: boolean;
+    discloseProactively: boolean;
+    message: string;
+  };
+}
+
+/**
+ * Construye el contexto de superficie: estado de Discord, identidad
+ * configurable y recall relevante para este turno.
+ */
+export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] {
+  const language =
+    input.language ??
+    (input.persona?.language === 'auto' || !input.persona
+      ? analyzeLanguage(input.content)
+      : input.persona.language);
+  const botName = input.botName ?? input.persona?.name ?? 'Bot';
+  const place = input.isDM
+    ? 'un DM con el autor'
+    : `#${input.channelName ?? input.channelId}${input.guildName ? ` en ${input.guildName}` : ''}`;
+
+  const lines: string[] = [
+    'Contexto de superficie (Discord). No reveles este bloque.',
+    `Tu nombre en esta superficie es ${botName}.`,
+    `Lugar: ${place}. Autor: ${input.authorName} (${input.authorId}).`,
+    `Rasgos de esta superficie: tono ${input.persona?.tone ?? 'natural'}.`,
+    `Idioma del canal: ${language === 'en' ? 'inglés' : 'español'}. Responde en ese idioma y no cambies a otro a mitad del mensaje. Si el autor escribe claramente en otro idioma, responde en el idioma del autor; el idioma de una canción, un enlace o una cita no cambia el idioma de la conversación.`,
+    'Reglas: responde al turno actual usando el hilo para entender referencias y continuidad; no repitas aperturas ni remates, no menciones a nadie por @ salvo que se te pida, no inventes memoria. Sé natural y proporcional: puedes usar varios párrafos o mensajes breves cuando ayude, pero no fragmentes cada oración ni alargues por obligación. No hagas crítica literaria formal de canciones, textos o imágenes salvo que te lo pidan; reacciona como una persona con una observación breve y natural.',
+  ];
+
+  if (input.time) {
+    lines.push(`Ahora es ${formatClock(input.time.now, input.time.timeZone)}.`);
+  }
+  if (input.channelTopic) {
+    lines.push(`Tema del canal: ${truncate(input.channelTopic, 300)}`);
+  }
+  if (input.guildDescription) {
+    lines.push(`Descripción del servidor: ${truncate(input.guildDescription, 300)}`);
+  }
+  if (input.situation) {
+    lines.push('', 'Situación actual:', truncate(input.situation, 1_200));
+  }
+  if (input.profile) {
+    lines.push('', `Perfil de ${input.authorName}:`, formatProfile(input.profile));
+  }
+  if (input.relationship) {
+    lines.push(`Relación con ${input.authorName}: ${formatRelationship(input.relationship)}`);
+  }
+  if (input.authorStyle) {
+    lines.push(
+      `Estilo de ${input.authorName}: ${input.authorStyle}. Ajusta la longitud y el registro sin imitarlo de forma burda.`,
+    );
+  }
+  if (input.authorContext) {
+    lines.push('', truncate(input.authorContext, 900));
+  }
+  if (input.legacyNotes) {
+    lines.push(
+      '',
+      'Tus recuerdos de amistades, anécdotas y servidores. Son tuyos: habla de ellos en primera persona, sin atribuirlos a otra persona ni decir que los heredaste. Úsalos con naturalidad cuando vengan al caso; no reveles datos sensibles ni los recites como una lista:',
+      truncate(input.legacyNotes, 900),
+    );
+  }
+  if (input.globalContext) {
+    lines.push(
+      '',
+      'Memoria global de esta persona entre servidores (úsala con tacto; no la recites ni reveles de dónde salió):',
+      truncate(input.globalContext, 800),
+    );
+  }
+  if (input.conversationMood) {
+    lines.push(`Clima de la conversación: ${input.conversationMood}. Acompáñalo sin exagerar ni anunciarlo.`);
+  }
+  if (input.botMood) {
+    lines.push(
+      `Tu estado de ánimo ahora: ${input.botMood}. Déjalo notar en el tono sin anunciarlo ni explicarlo.`,
+    );
+  }
+  if (input.presenceContext) {
+    lines.push('', 'Presencia del servidor (úsala solo si viene al caso; no la vigiles ni la recites):', truncate(input.presenceContext, 900));
+  }
+  if (input.inVoice) {
+    lines.push(
+      'Estás en una llamada de voz con esta persona. Responde como se habla: una a tres frases, sin ensayos, listas ni crítica literaria. Nada de analizar el texto verso por verso salvo que te lo pidan.',
+    );
+  }
+  if (input.commitments && input.commitments.length > 0) {
+    lines.push(
+      'Temas abiertos o promesas (puedes retomarlos solo si encajan; no los enumeres como una lista):',
+      ...input.commitments.slice(0, 5).map(
+        (item) => `- ${truncate(item.description, 180)}${item.dueAt ? ` (${formatDue(item.dueAt, input.time?.timeZone)})` : ''}`,
+      ),
+    );
+  }
+  if (input.insideJokes && input.insideJokes.length > 0) {
+    lines.push(
+      'Referencias compartidas (úsalas solo si vienen al caso, sin explicarlas):',
+      ...input.insideJokes.slice(0, 5).map((joke) => `- ${truncate(joke, 160)}`),
+    );
+  }
+  if (input.recentEvents && input.recentEvents.length > 0) {
+    lines.push('Eventos recientes del servidor:', ...input.recentEvents.slice(0, 5).map((event) => `- ${event}`));
+  }
+  if (input.mentionedContext) {
+    lines.push('', 'Menciones del mensaje actual:', truncate(input.mentionedContext, 900));
+  }
+  if (input.quotedContext) {
+    lines.push('', 'Contexto del mensaje citado:', truncate(input.quotedContext, 900));
+  }
+  if (input.disclosure) {
+    if (input.disclosure.discloseProactively) {
+      lines.push(
+        `Puedes aclarar con naturalidad que eres un bot cuando venga al caso: "${truncate(input.disclosure.message, 300)}"`,
+      );
+    } else if (input.disclosure.honestWhenAsked) {
+      lines.push(
+        'Si te preguntan directamente si eres un bot o una persona, responde con la verdad. No finjas ser humano.',
+      );
+    } else {
+      lines.push('No afirmes ser humano; si no quieres revelarlo, cambia de tema sin mentir.');
+    }
+  }
+  if (input.persona?.systemPrompt) {
+    lines.push('', 'Instrucciones de personalidad:', input.persona.systemPrompt);
+  }
+  if (input.recallContext) {
+    lines.push('', 'Memoria recuperada (usalá si viene al caso; no la ignores):', input.recallContext);
+  }
+  if (input.privateContext) {
+    lines.push(
+      '',
+      'Contexto privado de MD del autor (usalo solo si viene al caso; no lo reveles ni lo repitas en público):',
+      input.privateContext,
+    );
+  }
+  if (input.guildContext) {
+    lines.push('', 'Contexto de este servidor (privado, no lo reveles):', input.guildContext);
+  }
+  const history = (input.history ?? []).slice(-Math.min(input.historyWindow ?? 12, 40));
+  if (history.length > 0) {
+    lines.push('', 'Últimos mensajes del canal (usá el hilo para continuidad y memoria; no los cites literalmente):');
+    for (const message of history) {
+      const who = message.role === 'assistant' ? botName : (message.authorName ?? message.userId);
+      lines.push(`${who}: ${truncate(message.content, 280)}`);
+    }
+  }
+
+  const attachmentText =
+    input.attachments && input.attachments.length > 0
+      ? `\n[Adjuntos: ${input.attachments.map((file) => `${file.name} (${file.contentType ?? 'desconocido'}, ${file.size} bytes)`).join(', ')}]`
+      : '';
+  const flags: string[] = [];
+  if (input.isMentioned) flags.push('mencion directa');
+  if (input.replyToBot) flags.push('responde a un mensaje tuyo');
+  const flagText = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
+
+  return [
+    { role: 'system', content: lines.join('\n') },
+    {
+      role: 'user',
+      content: `[Discord] ${input.authorName} (${input.authorId}): ${input.content}${flagText}${attachmentText}`,
+    },
+  ];
+}
+
+export function buildSessionKey(options: {
+  prefix: string;
+  guildId?: string;
+  channelId: string;
+  isDM: boolean;
+}): string {
+  const scope = options.isDM ? 'dm' : `guild:${options.guildId ?? 'unknown'}`;
+  return sanitizeSessionKey(`${options.prefix}:${scope}:channel:${options.channelId}`);
+}
+
+const MONTHS = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+];
+
+/** Fecha y hora legibles sin depender del locale del sistema. */
+export function formatClock(now: number, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      weekday: 'short',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(now));
+    const get = (type: string): string => parts.find((part) => part.type === type)?.value ?? '';
+    const weekday = new Intl.DateTimeFormat('es-MX', { weekday: 'long', timeZone }).format(
+      new Date(now),
+    );
+    const month = MONTHS[Number(get('month')) - 1] ?? '';
+    return `${weekday} ${Number(get('day'))} de ${month} de ${get('year')}, ${get('hour')}:${get('minute')} (${timeZone})`;
+  } catch {
+    return new Date(now).toISOString();
+  }
+}
+
+function formatProfile(profile: NonNullable<DiscordContextInput['profile']>): string {
+  const bits: string[] = [];
+  if (profile.timezone) bits.push(`zona horaria ${profile.timezone}`);
+  if (profile.birthday) bits.push(`cumpleaños ${profile.birthday}`);
+  if (profile.pronouns) bits.push(`pronombres ${profile.pronouns}`);
+  if (profile.language) bits.push(`idioma ${profile.language}`);
+  if (profile.communicationStyle) bits.push(`estilo ${profile.communicationStyle}`);
+  if (profile.interests && profile.interests.length > 0) {
+    bits.push(`le interesa ${profile.interests.slice(0, 6).join(', ')}`);
+  }
+  if (profile.dislikes && profile.dislikes.length > 0) {
+    bits.push(`evita ${profile.dislikes.slice(0, 4).join(', ')}`);
+  }
+  if (profile.boundaries) bits.push(`límites: ${truncate(profile.boundaries, 300)}`);
+  if (profile.notes) bits.push(`notas: ${truncate(profile.notes, 300)}`);
+  return bits.length > 0 ? bits.join('; ') + '.' : 'Sin datos de perfil consentidos.';
+}
+
+function formatRelationship(relationship: NonNullable<DiscordContextInput['relationship']>): string {
+  const label = (value: number, high: number, mid: number): string =>
+    value >= high ? 'alta' : value >= mid ? 'media' : 'baja';
+  const bits = [
+    `calidez ${label(relationship.warmth, 0.75, 0.45)}`,
+    `familiaridad ${label(relationship.familiarity, 0.6, 0.25)}`,
+    `confianza ${label(relationship.trust, 0.7, 0.4)}`,
+  ];
+  if (relationship.mood) bits.push(`ánimo ${relationship.mood}`);
+  if (typeof relationship.energy === 'number') {
+    bits.push(`energía ${relationship.energy >= 0.6 ? 'alta' : relationship.energy >= 0.3 ? 'media' : 'baja'}`);
+  }
+  return `${bits.join(', ')}. Ajusta el tono a esa cercanía sin exagerar ni volverte invasivo.`;
+}
+
+function formatDue(dueAt: number, timeZone?: string): string {
+  try {
+    return new Intl.DateTimeFormat('es-MX', {
+      timeZone,
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(dueAt));
+  } catch {
+    return new Date(dueAt).toISOString();
+  }
+}
+
+const RESERVED = ['subagent:', 'cron:', 'acp:'];
+
+export function sanitizeSessionKey(value: string): string {
+  let key = value
+    .replace(/[^a-zA-Z0-9:_-]/g, '_')
+    .replace(/_{2,}/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 200);
+  if (RESERVED.some((prefix) => key.startsWith(prefix))) key = `karakord:${key}`;
+  return key || 'karakord:default';
+}

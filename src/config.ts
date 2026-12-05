@@ -1,0 +1,617 @@
+import 'dotenv/config';
+import { readFileSync } from 'node:fs';
+import { z } from 'zod';
+
+/**
+ * Configuracion de KaraKord.
+ *
+ * El token de Discord NO se exige al importar el modulo: los tests y el build
+ * deben poder cargar la configuracion sin credenciales. El arranque real llama
+ * a assertRuntimeConfig() y falla con un mensaje claro si falta.
+ */
+
+const boolFromEnv = z
+  .union([z.boolean(), z.string()])
+  .transform((value) => {
+    if (typeof value === 'boolean') return value;
+    return ['1', 'true', 'yes', 'si', 'sí', 'on'].includes(value.toLowerCase());
+  });
+
+/** Un booleano opcional que trata la cadena vacía como “no definido”. */
+const optionalBoolFromEnv = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  boolFromEnv.optional(),
+);
+
+const intFromEnv = (fallback: number, min = 0) =>
+  z.coerce.number().int().min(min).default(fallback);
+const numberFromEnv = (fallback: number, min = 0) =>
+  z.coerce.number().min(min).default(fallback);
+
+export const envSchema = z.object({
+  NODE_ENV: z.string().default('development'),
+  LOG_LEVEL: z.string().default('info'),
+  LOG_PRETTY: boolFromEnv.default(true),
+
+  // --- Discord ---
+  DISCORD_TOKEN: z.string().optional(),
+  DISCORD_CLIENT_ID: z.string().optional(),
+  DISCORD_GUILD_ID: z.string().optional(),
+  KARAKORD_MEMBER_EVENTS: boolFromEnv.default(false),
+  KARAKORD_PRESENCE_EVENTS: boolFromEnv.default(false),
+
+  // --- Proveedor de IA (compatible con OpenClaw) ---
+  KARAKORD_GATEWAY_URL: z.string().url().default('http://127.0.0.1:18789'),
+  KARAKORD_GATEWAY_TOKEN: z.string().optional(),
+  KARAKORD_AGENT_ID: z.string().default('default'),
+  KARAKORD_SESSION_PREFIX: z.string().default('karakord'),
+  KARAKORD_GATEWAY_TIMEOUT_MS: intFromEnv(30_000, 1_000),
+  KARAKORD_GATEWAY_MAX_RETRIES: intFromEnv(2),
+  KARAKORD_GATEWAY_RETRY_BASE_MS: intFromEnv(400, 10),
+  KARAKORD_STREAM_REPLIES: boolFromEnv.default(true),
+  KARAKORD_MAX_CONCURRENT_BRAIN: intFromEnv(4, 1),
+
+  // --- Identidad ---
+  BOT_NAME: z.string().min(1).max(32).default('KaraKord'),
+  BOT_NICKNAME: z.string().max(32).default(''),
+  BOT_SYSTEM_PROMPT_FILE: z.string().default(''),
+
+  // --- Acceso / whitelists ---
+  KARAKORD_GUILD_POLICY: z.enum(['whitelist', 'all']).optional(),
+  KARAKORD_GUILD_WHITELIST: z.string().default(''),
+  KARAKORD_DM_POLICY: z.enum(['whitelist', 'all', 'off']).default('whitelist'),
+  KARAKORD_DM_WHITELIST: z.string().default(''),
+  KARAKORD_OWNER_IDS: z.string().default(''),
+  KARAKORD_ADMIN_IDS: z.string().default(''),
+
+  // --- IA (valores iniciales; el dashboard puede sobreescribirlos) ---
+  AI_PROVIDER: z.enum(['openclaw', 'openai-compatible', 'anthropic']).default('openclaw'),
+  AI_BASE_URL: z.string().url().optional(),
+  AI_MODEL: z.string().default('openclaw/default'),
+  AI_AGENT_ID: z.string().default('default'),
+  AI_API_KEY: z.string().optional(),
+  AI_TEMPERATURE: numberFromEnv(0.7).pipe(z.number().max(2)),
+  AI_TOP_P: numberFromEnv(1).pipe(z.number().max(1)),
+  AI_FREQUENCY_PENALTY: z.coerce.number().min(-2).max(2).default(0),
+  AI_PRESENCE_PENALTY: z.coerce.number().min(-2).max(2).default(0),
+  AI_STOP: z.string().default(''),
+  AI_SEED: z.coerce.number().int().optional(),
+  AI_MAX_TOKENS: intFromEnv(1_024, 1),
+  AI_TIMEOUT_MS: intFromEnv(30_000, 1_000),
+  AI_MAX_RETRIES: intFromEnv(2),
+  AI_STREAMING: boolFromEnv.default(true),
+
+  // --- Secretos y seguridad del dashboard ---
+  KARAKORD_SECRET_KEY: z.string().optional(),
+  KARAKORD_SECRET_FILE: z.string().default('./data/secret.key'),
+  DASHBOARD_ALLOWED_IPS: z.string().default(''),
+  DASHBOARD_TRUST_PROXY: boolFromEnv.default(false),
+  DASHBOARD_TOTP_ISSUER: z.string().default('KaraKord'),
+
+  // --- Participation ---
+  KARAKORD_SOCIAL_CHANNELS: z.string().default(''),
+  KARAKORD_IGNORED_CHANNELS: z.string().default(''),
+  KARAKORD_REPLY_COOLDOWN_MS: intFromEnv(90_000),
+  KARAKORD_CHIME_COOLDOWN_MS: intFromEnv(600_000),
+  KARAKORD_REACT_COOLDOWN_MS: intFromEnv(120_000),
+  KARAKORD_QUIET_HOURS: z.string().default(''),
+  KARAKORD_TIMEZONE: z.string().default('America/Mexico_City'),
+  KARAKORD_MAX_RESPONSE_CHARS: intFromEnv(1_900, 100),
+  KARAKORD_HISTORY_WINDOW: intFromEnv(12, 0),
+  KARAKORD_TENOR_API_KEY: z.string().optional(),
+
+  // --- Búsqueda web (SearXNG, open source y autoalojable) ---
+  KARAKORD_SEARCH_PROVIDER: z.enum(['searxng', 'duckduckgo', 'auto']).default('searxng'),
+  KARAKORD_SEARCH_URL: z
+    .string()
+    .default('')
+    .refine(
+      (value) => value.trim() === '' || /^https?:\/\//i.test(value.trim()),
+      'KARAKORD_SEARCH_URL debe empezar por http:// o https://',
+    ),
+  KARAKORD_SEARCH_DUCKDUCKGO_URL: z
+    .string()
+    .default('https://r.jina.ai/http://duckduckgo.com/html/')
+    .refine(
+      (value) => value.trim() === '' || /^https?:\/\//i.test(value.trim()),
+      'KARAKORD_SEARCH_DUCKDUCKGO_URL debe empezar por http:// o https://',
+    ),
+  KARAKORD_SEARCH_ENABLED: optionalBoolFromEnv,
+  KARAKORD_SEARCH_MAX_RESULTS: z.coerce.number().int().min(1).max(10).default(5),
+  KARAKORD_SEARCH_LANGUAGE: z.string().default('auto'),
+  KARAKORD_SEARCH_SAFESEARCH: z.coerce.number().int().min(0).max(2).default(1),
+  KARAKORD_SEARCH_TIME_RANGE: z.enum(['', 'day', 'month', 'year']).default(''),
+  KARAKORD_SEARCH_CATEGORY: z.enum(['general', 'news']).default('general'),
+  KARAKORD_SEARCH_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(30_000).default(6_000),
+
+  // --- Presupuesto y coste (centavos de USD) ---
+  KARAKORD_DAILY_BUDGET_CENTS: numberFromEnv(200),
+  KARAKORD_COST_INPUT_PER_MTOK: numberFromEnv(0.14),
+  KARAKORD_COST_OUTPUT_PER_MTOK: numberFromEnv(0.28),
+
+  // --- Memoria ---
+  KARAKORD_MEMORY_PATH: z.string().default('./data/karakord.db'),
+  KARAKORD_BACKUP_DIR: z.string().default('./data/backups'),
+  KARAKORD_BACKUP_KEEP: intFromEnv(7, 1),
+  KARAKORD_RECALL_TOP_K: intFromEnv(6, 1),
+  KARAKORD_RECALL_MIN_CONFIDENCE: numberFromEnv(0.35).pipe(z.number().max(1)),
+  KARAKORD_RETENTION_DAYS: intFromEnv(180, 1),
+  KARAKORD_EMBEDDINGS_URL: z.string().url().optional(),
+  KARAKORD_EMBEDDINGS_MODEL: z.string().default('paraphrase-multilingual-MiniLM-L12-v2'),
+  KARAKORD_EMBEDDINGS_TOKEN: z.string().optional(),
+  KARAKORD_EMBEDDINGS_DIM: intFromEnv(256, 16),
+
+  // --- Voz: TTS ---
+  KARAKORD_TTS_PROVIDER: z
+    .enum(['none', 'edge', 'piper', 'elevenlabs', 'http', 'openai', 'abacus'])
+    .default('none'),
+  KARAKORD_TTS_VOICE: z.string().default('es-MX-DaliaNeural'),
+  KARAKORD_TTS_EDGE_PITCH: z.string().default('+8Hz'),
+  KARAKORD_TTS_EDGE_RATE: z.string().default('+5%'),
+  KARAKORD_TTS_MAX_CHARS: intFromEnv(500, 1),
+  KARAKORD_TTS_CACHE_DIR: z.string().default('./data/tts-cache'),
+  KARAKORD_TTS_PIPER_BIN: z.string().default('piper'),
+  KARAKORD_TTS_PIPER_MODEL: z.string().optional(),
+  KARAKORD_TTS_PIPER_SPEAKER: z.string().optional(),
+  KARAKORD_TTS_ELEVENLABS_API_KEY: z.string().optional(),
+  KARAKORD_TTS_ELEVENLABS_VOICE_ID: z.string().optional(),
+  KARAKORD_TTS_ELEVENLABS_MODEL: z.string().default('eleven_multilingual_v2'),
+  KARAKORD_TTS_HTTP_URL: z.string().url().optional(),
+  KARAKORD_TTS_HTTP_TOKEN: z.string().optional(),
+  KARAKORD_TTS_HTTP_MODEL: z.string().default('tts-1'),
+  KARAKORD_TTS_ABACUS_STYLE: z.string().optional(),
+
+  // --- Voz: STT ---
+  KARAKORD_STT_PROVIDER: z.enum(['none', 'whisper', 'http', 'abacus']).default('none'),
+  KARAKORD_STT_WHISPER_BIN: z.string().default('whisper-cli'),
+  KARAKORD_STT_WHISPER_MODEL: z.string().optional(),
+  KARAKORD_STT_HTTP_URL: z.string().url().optional(),
+  KARAKORD_STT_HTTP_TOKEN: z.string().optional(),
+  KARAKORD_STT_HTTP_MODEL: z.string().default('whisper-1'),
+  KARAKORD_STT_LANGUAGE: z.string().default('es'),
+
+  // --- Voz: canal ---
+  KARAKORD_VOICE_ENABLED: boolFromEnv.default(false),
+  KARAKORD_VOICE_MAX_SESSION_MINUTES: intFromEnv(30, 1),
+  KARAKORD_VOICE_IDLE_TIMEOUT_SECONDS: intFromEnv(120, 10),
+  KARAKORD_VOICE_BARGE_IN: boolFromEnv.default(true),
+  KARAKORD_VOICE_RESPOND_TO_ALL: boolFromEnv.default(false),
+  KARAKORD_VOICE_MIN_RMS: numberFromEnv(0.012),
+  KARAKORD_VOICE_MIN_SPEECH_RATIO: numberFromEnv(0.12),
+  KARAKORD_VOICE_MAX_UTTERANCE_SECONDS: intFromEnv(45, 5),
+  KARAKORD_VOICE_FFMPEG: z.string().default('ffmpeg'),
+  KARAKORD_VOICE_FFPROBE: z.string().default('ffprobe'),
+
+  // --- Dashboard ---
+  DASHBOARD_ENABLED: boolFromEnv.default(true),
+  DASHBOARD_HOST: z.string().default('127.0.0.1'),
+  DASHBOARD_PORT: intFromEnv(8787, 1),
+  DASHBOARD_PASSWORD: z.string().optional(),
+  DASHBOARD_SESSION_HOURS: intFromEnv(12, 1),
+  DASHBOARD_SECURE_COOKIE: boolFromEnv.default(false),
+  DASHBOARD_PUBLIC_DIR: z.string().default('./dashboard'),
+  METRICS_TOKEN: z.string().optional(),
+
+  // --- Alertas y jobs ---
+  KARAKORD_ALERT_WEBHOOK: z.string().url().optional(),
+  KARAKORD_PRESENCE_ROTATION: z
+    .string()
+    .default('escuchando al server|leyendo el ambiente|vigilando el chat|en modo chill'),
+  KARAKORD_PRESENCE_INTERVAL_MS: intFromEnv(300_000, 10_000),
+  KARAKORD_SUMMARY_HOUR: intFromEnv(4, 0),
+  KARAKORD_SUMMARY_MIN_MESSAGES: intFromEnv(20, 1),
+  KARAKORD_MODERATION_ENABLED: boolFromEnv.default(false),
+  KARAKORD_MODERATION_DELETE_SPAM: boolFromEnv.default(true),
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+export interface VoiceConfig {
+  readonly enabled: boolean;
+  readonly maxSessionMinutes: number;
+  readonly idleTimeoutSeconds: number;
+  readonly bargeIn: boolean;
+  readonly respondToAll: boolean;
+  readonly minRms: number;
+  readonly minSpeechRatio: number;
+  readonly maxUtteranceSeconds: number;
+  readonly ffmpeg: string;
+  readonly ffprobe: string;
+}
+
+export interface TtsConfig {
+  readonly provider: 'none' | 'edge' | 'piper' | 'elevenlabs' | 'http' | 'openai' | 'abacus';
+  readonly voice: string;
+  readonly maxChars: number;
+  readonly cacheDir: string;
+  readonly piperBin: string;
+  readonly piperModel?: string;
+  readonly piperSpeaker?: string;
+  readonly elevenLabsApiKey?: string;
+  readonly elevenLabsVoiceId?: string;
+  readonly elevenLabsModel: string;
+  readonly edgePitch: string;
+  readonly edgeRate: string;
+  readonly httpUrl?: string;
+  readonly httpToken?: string;
+  readonly httpModel: string;
+  readonly abacusStyle?: string;
+  readonly ffmpeg: string;
+  readonly ffprobe: string;
+}
+
+export interface SttConfig {
+  readonly provider: 'none' | 'whisper' | 'http' | 'abacus';
+  readonly whisperBin: string;
+  readonly whisperModel?: string;
+  readonly httpUrl?: string;
+  readonly httpToken?: string;
+  readonly httpModel: string;
+  readonly language: string;
+}
+
+export type AiProvider = 'openclaw' | 'openai-compatible' | 'anthropic';
+
+export interface AiConfig {
+  readonly provider: AiProvider;
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly agentId: string;
+  readonly apiKey?: string;
+  readonly temperature: number;
+  readonly topP: number;
+  readonly frequencyPenalty: number;
+  readonly presencePenalty: number;
+  readonly stop: readonly string[];
+  readonly seed?: number;
+  readonly maxTokens: number;
+  readonly timeoutMs: number;
+  readonly maxRetries: number;
+  readonly streaming: boolean;
+}
+
+export interface AccessConfig {
+  readonly guildPolicy: 'whitelist' | 'all';
+  readonly guildWhitelist: ReadonlySet<string>;
+  readonly dmPolicy: 'whitelist' | 'all' | 'off';
+  readonly dmWhitelist: ReadonlySet<string>;
+  readonly ownerIds: ReadonlySet<string>;
+  readonly adminIds: ReadonlySet<string>;
+}
+
+export interface SearchConfig {
+  readonly enabled: boolean;
+  readonly provider: 'searxng' | 'duckduckgo' | 'auto';
+  readonly url: string;
+  readonly duckduckgoUrl: string;
+  readonly maxResults: number;
+  readonly language: string;
+  readonly safeSearch: 0 | 1 | 2;
+  readonly timeRange: '' | 'day' | 'month' | 'year';
+  readonly category: 'general' | 'news';
+  readonly timeoutMs: number;
+}
+
+export interface AppConfig {
+  readonly env: Env;
+  readonly identity: {
+    readonly name: string;
+    readonly nickname: string;
+    readonly systemPrompt: string;
+  };
+  readonly discord: {
+    readonly token?: string;
+    readonly clientId?: string;
+    readonly guildId?: string;
+    readonly memberEvents: boolean;
+  readonly presenceEvents: boolean;
+  };
+  readonly access: AccessConfig;
+  readonly ai: AiConfig;
+  readonly search: SearchConfig;
+  readonly secrets: {
+    readonly key?: string;
+    readonly file: string;
+  };
+  readonly karakord: {
+    readonly gatewayUrl: string;
+    readonly gatewayToken?: string;
+    readonly agentId: string;
+    readonly sessionPrefix: string;
+    readonly gatewayTimeoutMs: number;
+    readonly gatewayMaxRetries: number;
+    readonly gatewayRetryBaseMs: number;
+    readonly streamReplies: boolean;
+    readonly maxConcurrentBrain: number;
+    readonly socialChannels: ReadonlySet<string>;
+    readonly ignoredChannels: ReadonlySet<string>;
+    readonly replyCooldownMs: number;
+    readonly chimeCooldownMs: number;
+    readonly reactCooldownMs: number;
+    readonly quietHours: string;
+    readonly timezone: string;
+    readonly maxResponseChars: number;
+    readonly historyWindow: number;
+    readonly tenorApiKey?: string;
+    readonly dailyBudgetCents: number;
+    readonly costInputPerMTok: number;
+    readonly costOutputPerMTok: number;
+  };
+  readonly memoryPath: string;
+  readonly backupDir: string;
+  readonly backupKeep: number;
+  readonly recallTopK: number;
+  readonly recallMinConfidence: number;
+  readonly retentionDays: number;
+  readonly embeddings: {
+    readonly url?: string;
+    readonly model: string;
+    readonly token?: string;
+    readonly dim: number;
+  };
+  readonly tts: TtsConfig;
+  readonly stt: SttConfig;
+  readonly voice: VoiceConfig;
+  readonly dashboard: {
+    readonly enabled: boolean;
+    readonly host: string;
+    readonly port: number;
+    readonly password?: string;
+    readonly sessionHours: number;
+    readonly secureCookie: boolean;
+    readonly publicDir: string;
+    readonly metricsToken?: string;
+    readonly allowedIps: ReadonlySet<string>;
+    readonly trustProxy: boolean;
+    readonly totpIssuer: string;
+  };
+  readonly alerts: { readonly webhook?: string };
+  readonly presence: {
+    readonly activities: readonly string[];
+    readonly intervalMs: number;
+  };
+  readonly summaryHour: number;
+  readonly summaryMinMessages: number;
+  readonly moderation: {
+    readonly enabled: boolean;
+    readonly deleteSpam: boolean;
+  };
+  readonly logLevel: string;
+  readonly logPretty: boolean;
+}
+
+const splitIds = (value: string): Set<string> =>
+  new Set(
+    value
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+
+function loadSystemPrompt(file: string): string {
+  try {
+    const content = readFileSync(file, 'utf8').trim();
+    if (content) return content.slice(0, 20_000);
+  } catch {
+    // Si el archivo no existe, se usa el prompt por defecto del servicio.
+  }
+  return '';
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const raw = envSchema.parse(env);
+  const guildWhitelist = splitIds(raw.KARAKORD_GUILD_WHITELIST);
+  if (raw.DISCORD_GUILD_ID) guildWhitelist.add(raw.DISCORD_GUILD_ID);
+  const ownerIds = splitIds(raw.KARAKORD_OWNER_IDS);
+  const adminIds = splitIds(raw.KARAKORD_ADMIN_IDS);
+  const dmWhitelist = splitIds(raw.KARAKORD_DM_WHITELIST);
+  return {
+    env: raw,
+    identity: {
+      name: raw.BOT_NAME,
+      nickname: raw.BOT_NICKNAME,
+      systemPrompt: loadSystemPrompt(raw.BOT_SYSTEM_PROMPT_FILE),
+    },
+    discord: {
+      token: raw.DISCORD_TOKEN,
+      clientId: raw.DISCORD_CLIENT_ID,
+      guildId: raw.DISCORD_GUILD_ID,
+      memberEvents: raw.KARAKORD_MEMBER_EVENTS,
+    presenceEvents: raw.KARAKORD_PRESENCE_EVENTS,
+    },
+    access: {
+      guildPolicy: raw.KARAKORD_GUILD_POLICY ?? (guildWhitelist.size > 0 ? 'whitelist' : 'all'),
+      guildWhitelist,
+      dmPolicy: raw.KARAKORD_DM_POLICY,
+      dmWhitelist,
+      ownerIds,
+      adminIds,
+    },
+    ai: {
+      provider: raw.AI_PROVIDER,
+      baseUrl: (raw.AI_BASE_URL ?? raw.KARAKORD_GATEWAY_URL).replace(/\/+$/, ''),
+      model: raw.AI_MODEL,
+      agentId: raw.AI_AGENT_ID,
+      apiKey: raw.AI_API_KEY,
+      temperature: raw.AI_TEMPERATURE,
+      topP: raw.AI_TOP_P,
+      frequencyPenalty: raw.AI_FREQUENCY_PENALTY,
+      presencePenalty: raw.AI_PRESENCE_PENALTY,
+      stop: raw.AI_STOP.split(',').map((s) => s.trim()).filter(Boolean),
+      seed: raw.AI_SEED,
+      maxTokens: raw.AI_MAX_TOKENS,
+      timeoutMs: raw.AI_TIMEOUT_MS,
+      maxRetries: raw.AI_MAX_RETRIES,
+      streaming: raw.AI_STREAMING,
+    },
+    search: {
+      enabled:
+        raw.KARAKORD_SEARCH_ENABLED ??
+        Boolean(
+          raw.KARAKORD_SEARCH_URL.trim() ||
+            (raw.KARAKORD_SEARCH_PROVIDER !== 'searxng' &&
+              raw.KARAKORD_SEARCH_DUCKDUCKGO_URL.trim()),
+        ),
+      provider: raw.KARAKORD_SEARCH_PROVIDER,
+      url: raw.KARAKORD_SEARCH_URL.trim(),
+      duckduckgoUrl: raw.KARAKORD_SEARCH_DUCKDUCKGO_URL.trim(),
+      maxResults: raw.KARAKORD_SEARCH_MAX_RESULTS,
+      language: raw.KARAKORD_SEARCH_LANGUAGE.trim() || 'auto',
+      safeSearch: raw.KARAKORD_SEARCH_SAFESEARCH as 0 | 1 | 2,
+      timeRange: raw.KARAKORD_SEARCH_TIME_RANGE,
+      category: raw.KARAKORD_SEARCH_CATEGORY,
+      timeoutMs: raw.KARAKORD_SEARCH_TIMEOUT_MS,
+    },
+    secrets: {
+      key: raw.KARAKORD_SECRET_KEY,
+      file: raw.KARAKORD_SECRET_FILE,
+    },
+    karakord: {
+      gatewayUrl: raw.KARAKORD_GATEWAY_URL.replace(/\/+$/, ''),
+      gatewayToken: raw.KARAKORD_GATEWAY_TOKEN,
+      agentId: raw.KARAKORD_AGENT_ID,
+      sessionPrefix: raw.KARAKORD_SESSION_PREFIX,
+      gatewayTimeoutMs: raw.KARAKORD_GATEWAY_TIMEOUT_MS,
+      gatewayMaxRetries: raw.KARAKORD_GATEWAY_MAX_RETRIES,
+      gatewayRetryBaseMs: raw.KARAKORD_GATEWAY_RETRY_BASE_MS,
+      streamReplies: raw.KARAKORD_STREAM_REPLIES,
+      maxConcurrentBrain: raw.KARAKORD_MAX_CONCURRENT_BRAIN,
+      socialChannels: splitIds(raw.KARAKORD_SOCIAL_CHANNELS),
+      ignoredChannels: splitIds(raw.KARAKORD_IGNORED_CHANNELS),
+      replyCooldownMs: raw.KARAKORD_REPLY_COOLDOWN_MS,
+      chimeCooldownMs: raw.KARAKORD_CHIME_COOLDOWN_MS,
+      reactCooldownMs: raw.KARAKORD_REACT_COOLDOWN_MS,
+      quietHours: raw.KARAKORD_QUIET_HOURS,
+      timezone: raw.KARAKORD_TIMEZONE,
+      maxResponseChars: raw.KARAKORD_MAX_RESPONSE_CHARS,
+      historyWindow: raw.KARAKORD_HISTORY_WINDOW,
+      tenorApiKey: raw.KARAKORD_TENOR_API_KEY,
+      dailyBudgetCents: raw.KARAKORD_DAILY_BUDGET_CENTS,
+      costInputPerMTok: raw.KARAKORD_COST_INPUT_PER_MTOK,
+      costOutputPerMTok: raw.KARAKORD_COST_OUTPUT_PER_MTOK,
+    },
+    memoryPath: raw.KARAKORD_MEMORY_PATH,
+    backupDir: raw.KARAKORD_BACKUP_DIR,
+    backupKeep: raw.KARAKORD_BACKUP_KEEP,
+    recallTopK: raw.KARAKORD_RECALL_TOP_K,
+    recallMinConfidence: raw.KARAKORD_RECALL_MIN_CONFIDENCE,
+    retentionDays: raw.KARAKORD_RETENTION_DAYS,
+    embeddings: {
+      url: raw.KARAKORD_EMBEDDINGS_URL,
+      model: raw.KARAKORD_EMBEDDINGS_MODEL,
+      token: raw.KARAKORD_EMBEDDINGS_TOKEN,
+      dim: raw.KARAKORD_EMBEDDINGS_DIM,
+    },
+    tts: {
+      provider: raw.KARAKORD_TTS_PROVIDER,
+      voice: raw.KARAKORD_TTS_VOICE,
+      maxChars: raw.KARAKORD_TTS_MAX_CHARS,
+      cacheDir: raw.KARAKORD_TTS_CACHE_DIR,
+      piperBin: raw.KARAKORD_TTS_PIPER_BIN,
+      piperModel: raw.KARAKORD_TTS_PIPER_MODEL,
+      piperSpeaker: raw.KARAKORD_TTS_PIPER_SPEAKER,
+      elevenLabsApiKey: raw.KARAKORD_TTS_ELEVENLABS_API_KEY,
+      elevenLabsVoiceId: raw.KARAKORD_TTS_ELEVENLABS_VOICE_ID,
+      elevenLabsModel: raw.KARAKORD_TTS_ELEVENLABS_MODEL,
+      edgePitch: raw.KARAKORD_TTS_EDGE_PITCH,
+      edgeRate: raw.KARAKORD_TTS_EDGE_RATE,
+      httpUrl: raw.KARAKORD_TTS_HTTP_URL,
+      httpToken: raw.KARAKORD_TTS_HTTP_TOKEN,
+      httpModel: raw.KARAKORD_TTS_HTTP_MODEL,
+      abacusStyle: raw.KARAKORD_TTS_ABACUS_STYLE,
+      ffmpeg: raw.KARAKORD_VOICE_FFMPEG,
+      ffprobe: raw.KARAKORD_VOICE_FFPROBE,
+    },
+    stt: {
+      provider: raw.KARAKORD_STT_PROVIDER,
+      whisperBin: raw.KARAKORD_STT_WHISPER_BIN,
+      whisperModel: raw.KARAKORD_STT_WHISPER_MODEL,
+      httpUrl: raw.KARAKORD_STT_HTTP_URL,
+      httpToken: raw.KARAKORD_STT_HTTP_TOKEN,
+      httpModel: raw.KARAKORD_STT_HTTP_MODEL,
+      language: raw.KARAKORD_STT_LANGUAGE,
+    },
+    voice: {
+      enabled: raw.KARAKORD_VOICE_ENABLED,
+      maxSessionMinutes: raw.KARAKORD_VOICE_MAX_SESSION_MINUTES,
+      idleTimeoutSeconds: raw.KARAKORD_VOICE_IDLE_TIMEOUT_SECONDS,
+      bargeIn: raw.KARAKORD_VOICE_BARGE_IN,
+      respondToAll: raw.KARAKORD_VOICE_RESPOND_TO_ALL,
+      minRms: raw.KARAKORD_VOICE_MIN_RMS,
+      minSpeechRatio: raw.KARAKORD_VOICE_MIN_SPEECH_RATIO,
+      maxUtteranceSeconds: raw.KARAKORD_VOICE_MAX_UTTERANCE_SECONDS,
+      ffmpeg: raw.KARAKORD_VOICE_FFMPEG,
+      ffprobe: raw.KARAKORD_VOICE_FFPROBE,
+    },
+    dashboard: {
+      enabled: raw.DASHBOARD_ENABLED,
+      host: raw.DASHBOARD_HOST,
+      port: raw.DASHBOARD_PORT,
+      password: raw.DASHBOARD_PASSWORD,
+      sessionHours: raw.DASHBOARD_SESSION_HOURS,
+      secureCookie: raw.DASHBOARD_SECURE_COOKIE,
+      publicDir: raw.DASHBOARD_PUBLIC_DIR,
+      metricsToken: raw.METRICS_TOKEN,
+      allowedIps: splitIds(raw.DASHBOARD_ALLOWED_IPS),
+      trustProxy: raw.DASHBOARD_TRUST_PROXY,
+      totpIssuer: raw.DASHBOARD_TOTP_ISSUER,
+    },
+    alerts: { webhook: raw.KARAKORD_ALERT_WEBHOOK },
+    presence: {
+      activities: raw.KARAKORD_PRESENCE_ROTATION.split('|')
+        .map((s) => s.trim())
+        .filter(Boolean),
+      intervalMs: raw.KARAKORD_PRESENCE_INTERVAL_MS,
+    },
+    summaryHour: raw.KARAKORD_SUMMARY_HOUR,
+    summaryMinMessages: raw.KARAKORD_SUMMARY_MIN_MESSAGES,
+    moderation: {
+      enabled: raw.KARAKORD_MODERATION_ENABLED,
+      deleteSpam: raw.KARAKORD_MODERATION_DELETE_SPAM,
+    },
+    logLevel: raw.LOG_LEVEL,
+    logPretty: raw.LOG_PRETTY,
+  };
+}
+
+export const config: AppConfig = loadConfig();
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+export interface RuntimeOverrides {
+  discordToken?: string;
+  hasDashboardUsers?: boolean;
+  allowMissingDiscord?: boolean;
+}
+
+/**
+ * Comprueba lo imprescindible para arrancar de verdad.
+ * Las credenciales de IA pueden configurarse despues desde el dashboard; el
+ * token de Discord tambien puede venir del almacen de secretos.
+ */
+export function assertRuntimeConfig(app: AppConfig = config, overrides: RuntimeOverrides = {}): void {
+  const problems: string[] = [];
+  const discordToken = overrides.discordToken ?? app.discord.token;
+  if (!discordToken && !overrides.allowMissingDiscord) {
+    problems.push('DISCORD_TOKEN es obligatorio (o configúralo desde el dashboard antes de arrancar)');
+  }
+  if (app.dashboard.enabled && !overrides.hasDashboardUsers && !app.dashboard.password) {
+    problems.push(
+      'DASHBOARD_PASSWORD es obligatorio la primera vez que arranca el dashboard (crea el owner)',
+    );
+  }
+  if (app.voice.enabled && app.tts.provider === 'none') {
+    problems.push('KARAKORD_VOICE_ENABLED=true requiere configurar KARAKORD_TTS_PROVIDER');
+  }
+  if (app.voice.enabled && app.stt.provider === 'none') {
+    problems.push('KARAKORD_VOICE_ENABLED=true requiere configurar KARAKORD_STT_PROVIDER');
+  }
+  if (problems.length > 0) {
+    throw new ConfigError('Configuracion incompleta:\n- ' + problems.join('\n- '));
+  }
+}
