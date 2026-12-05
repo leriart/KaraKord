@@ -13,7 +13,7 @@ mantener el núcleo pequeño, seguro y fácil de desplegar.
 ## Entorno
 
 ~~~bash
-git clone https://github.com/leriart/Karakord.git
+git clone https://github.com/leriart/KaraKord.git
 cd Karakord
 npm ci
 cp .env.example .env

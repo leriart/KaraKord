@@ -4,7 +4,7 @@
 
 **Una persona digital para Discord.** Bot autocontenido en Node.js y TypeScript, con memoria real, voz, visión, herramientas de agente y un dashboard completo para operarlo sin tocar archivos.
 
-[![CI](https://github.com/leriart/Karakord/actions/workflows/ci.yml/badge.svg)](https://github.com/leriart/Karakord/actions)
+[![CI](https://github.com/leriart/KaraKord/actions/workflows/ci.yml/badge.svg)](https://github.com/leriart/KaraKord/actions)
 [![Node 22+](https://img.shields.io/badge/node-22%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![discord.js](https://img.shields.io/badge/discord.js-v14-5865f2?logo=discord.js&logoColor=white)](https://discord.js.org)
@@ -155,7 +155,7 @@ El dashboard escucha en `127.0.0.1` por defecto. No lo expongas a Internet sin T
 ### 3. Instala
 
 ```bash
-git clone https://github.com/leriart/Karakord.git
+git clone https://github.com/leriart/KaraKord.git
 cd Karakord
 npm ci
 cp .env.example .env

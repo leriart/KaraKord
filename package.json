@@ -51,10 +51,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/leriart/Karakord.git"
+    "url": "git+https://github.com/leriart/KaraKord.git"
   },
-  "homepage": "https://github.com/leriart/Karakord#readme",
+  "homepage": "https://github.com/leriart/KaraKord#readme",
   "bugs": {
-    "url": "https://github.com/leriart/Karakord/issues"
+    "url": "https://github.com/leriart/KaraKord/issues"
   }
 }
