@@ -127,6 +127,7 @@ El panel incluye:
 
 - **Resumen:** salud, latencia, coste, actividad y decisiones recientes.
 - **Servidores:** todos los guilds, miembros, actividad y accesos.
+- **Presencia:** quién está conectado, estado, actividad y quién está en voz.
 - **Conexiones y modelos:** proveedor, endpoint, modelo, parámetros y catálogo.
 - **Identidad y humanidad:** nombre, tono, prompt, ritmo, iniciativa, relación, acciones, voz y divulgación.
 - **Agente:** autonomía, pasos, acciones por hora, DMs, medios, voz, lectura de enlaces y presencia.

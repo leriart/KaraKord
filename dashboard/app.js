@@ -298,6 +298,44 @@ async function renderOverview(main) {
         <button class="btn small ghost" data-action="server-clear">Ver todos</button>
       </div>`
     : '';
+  let presencePanel = '';
+  const targetGuild = state.guildId || (state.guilds ?? []).find((guild) => guild.connected)?.id;
+  if (targetGuild) {
+    try {
+      const presence = await api('/api/presence?guildId=' + encodeURIComponent(targetGuild));
+      const people = (presence.members ?? []).map((member) => {
+        const bits = [esc(member.name)];
+        const status = member.status ? '<span class="badge">' + esc(member.status) + '</span>' : '';
+        const custom = member.customStatus ? '<span class="hint">«' + esc(member.customStatus) + '»</span>' : '';
+        const activity = (member.activities ?? []).length ? '<span class="hint">' + esc(member.activities.join(' · ')) + '</span>' : '';
+        return '<tr><td>' + bits.join('') + '</td><td>' + status + custom + activity + '</td></tr>';
+      }).join('');
+      const rooms = (presence.voice ?? []).map((room) =>
+        '<tr><td>' + esc(room.channelName) + '</td><td>' + room.members.map((member) => esc(member.name)).join(', ') + '</td></tr>',
+      ).join('');
+      presencePanel = `
+        <div class="panel">
+          <h2>Presencia</h2>
+          <p class="hint">Quién está conectado, qué está haciendo y quién está en voz. Solo se muestra si el bot tiene Presence Intent.</p>
+          <div class="grid two">
+            <div>
+              <h3>Conectados (${Number(presence.online ?? 0)})</h3>
+              <table><thead><tr><th>Miembro</th><th>Estado y actividad</th></tr></thead><tbody>
+                ${people || '<tr><td colspan="2" class="empty">Sin datos de presencia</td></tr>'}
+              </tbody></table>
+            </div>
+            <div>
+              <h3>Canales de voz</h3>
+              <table><thead><tr><th>Canal</th><th>Participantes</th></tr></thead><tbody>
+                ${rooms || '<tr><td colspan="2" class="empty">Nadie en voz</td></tr>'}
+              </tbody></table>
+            </div>
+          </div>
+        </div>`;
+    } catch {
+      presencePanel = '';
+    }
+  }
   main.innerHTML = `
     ${discordBanner}
     ${scope}
@@ -314,6 +352,8 @@ async function renderOverview(main) {
       <div class="card"><div class="label">Modelo</div><div class="value" style="font-size:18px">${esc(ai.model ?? '—')}</div><div class="sub">${esc(ai.provider ?? '')}${ai.apiKeyConfigured ? ' · key ok' : ' · sin key'}</div></div>
       <div class="card"><div class="label">Voz</div><div class="value">${(data.voice ?? []).length}</div><div class="sub">${(data.voice ?? []).length ? 'canal(es) conectado(s)' : 'en silencio'}</div></div>
     </div>
+
+    ${presencePanel}
 
     <div class="panel">
       <h2>Salud y conexiones</h2>
@@ -910,7 +950,7 @@ async function renderConnections(main) {
         <div class="grid two">
           <label class="field"><span>Discord Client ID</span><input name="discordClientId" value="${esc(discord.clientId ?? '')}" maxlength="32" /></label>
           <label class="field"><span>Guild principal (opcional)</span><input name="discordGuildId" value="${esc(discord.guildId ?? '')}" maxlength="32" /></label>
-          <label class="field"><span>Token del bot ${discord.tokenConfigured ? '(configurado)' : '(no configurado)'}</span><input name="discordToken" type="password" autocomplete="off" placeholder="${discord.tokenConfigured ? '········ (dejar vacío para conservar)' : 'Token de Discord'}" /></label>
+          <label class="field"><span>Token del bot ${discord.tokenConfigured ? '(configurado)' : '(no configurado)'}</span><input name="discordToken" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="${discord.tokenConfigured ? '········ (dejar vacío para conservar)' : 'Token de Discord'}" /></label>
           <label class="check" style="align-self:end"><input name="discordTokenClear" type="checkbox" /> Borrar token guardado</label>
         </div>
         <div class="row">
@@ -936,7 +976,7 @@ async function renderConnections(main) {
             <input name="aiModel" value="${esc(ai.model ?? '')}" placeholder="deepseek-flash, gpt-4o-mini, llama3…" />
           </label>
           <label class="field"><span>Agent ID (solo OpenClaw)</span><input name="aiAgentId" value="${esc(ai.agentId ?? 'default')}" /></label>
-          <label class="field"><span>API key ${ai.apiKeyConfigured ? '(configurada)' : '(no configurada)'}</span><input name="aiKey" type="password" autocomplete="off" placeholder="${ai.apiKeyConfigured ? '········ (dejar vacío para conservar)' : 'sk-...'}" /></label>
+          <label class="field"><span>API key ${ai.apiKeyConfigured ? '(configurada)' : '(no configurada)'}</span><input name="aiKey" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="${ai.apiKeyConfigured ? '········ (dejar vacío para conservar)' : 'sk-...'}" /></label>
           <label class="check" style="align-self:end"><input name="aiKeyClear" type="checkbox" /> Borrar API key guardada</label>
           <label class="field"><span>Temperatura (0-2)</span><input name="aiTemperature" type="number" step="0.05" min="0" max="2" value="${Number(ai.temperature ?? 0.7).toFixed(2)}" /></label>
           <label class="field"><span>Top P (0-1)</span><input name="aiTopP" type="number" step="0.01" min="0" max="1" value="${Number(ai.topP ?? 1).toFixed(2)}" /></label>
@@ -969,7 +1009,7 @@ async function renderConnections(main) {
             <select id="judge-model-picker"><option value="">Personalizado / escribir abajo…</option>${judgeModelOptions}</select>
             <input name="judgeModel" value="${esc(judge.model ?? '')}" placeholder="deepseek-flash, gpt-4o-mini, llama3…" />
           </label>
-          <label class="field"><span>API key del juez ${judge.apiKeyConfigured ? '(configurada)' : '(no configurada)'}</span><input name="judgeKey" type="password" autocomplete="off" placeholder="${judge.apiKeyConfigured ? '········ (dejar vacío para conservar)' : 'sk-...'}" /></label>
+          <label class="field"><span>API key del juez ${judge.apiKeyConfigured ? '(configurada)' : '(no configurada)'}</span><input name="judgeKey" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="${judge.apiKeyConfigured ? '········ (dejar vacío para conservar)' : 'sk-...'}" /></label>
           <label class="check" style="align-self:end"><input name="judgeKeyClear" type="checkbox" /> Borrar API key del juez</label>
           <label class="field"><span>Temperatura del juez (0-2)</span><input name="judgeTemperature" type="number" step="0.05" min="0" max="2" value="${Number(judge.temperature ?? 0).toFixed(2)}" /></label>
           <label class="field"><span>Máximo de tokens del juez</span><input name="judgeMaxTokens" type="number" min="1" max="32000" value="${esc(judge.maxTokens ?? 400)}" /></label>
@@ -1072,8 +1112,8 @@ async function renderSecurity(main) {
     <div class="panel">
       <h2>Cambiar contraseña</h2>
       <form data-form="password" class="grid two">
-        <label class="field"><span>Contraseña actual</span><input name="current" type="password" required /></label>
-        <label class="field"><span>Nueva contraseña (mínimo 12)</span><input name="next" type="password" minlength="12" required /></label>
+        <label class="field"><span>Contraseña actual</span><input name="current" type="password" autocomplete="current-password" required /></label>
+        <label class="field"><span>Nueva contraseña (mínimo 12)</span><input name="next" type="password" minlength="12" autocomplete="new-password" required /></label>
         <div style="align-self:end"><button class="btn primary" type="submit">Cambiar</button></div>
       </form>
     </div>
@@ -1387,9 +1427,11 @@ async function renderUsers(main) {
     </div>
     <div class="panel">
       <h2>Crear usuario</h2>
-      <form data-form="user-create" class="grid two">
-        <label class="field"><span>Usuario</span><input name="username" required minlength="3" maxlength="32" /></label>
-        <label class="field"><span>Contraseña (mínimo 8)</span><input name="password" type="password" required minlength="8" /></label>
+      <form data-form="user-create" class="grid two" autocomplete="off" data-form-type="other">
+        <input type="text" name="__autofill_user" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
+        <input type="password" name="__autofill_pass" autocomplete="new-password" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
+        <label class="field"><span>Usuario</span><input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" readonly onfocus="this.readOnly=false" data-lpignore="true" data-1p-ignore="true" /></label>
+        <label class="field"><span>Contraseña (mínimo 8)</span><input name="password" type="password" required minlength="8" autocomplete="new-password" readonly onfocus="this.readOnly=false" data-lpignore="true" data-1p-ignore="true" /></label>
         <label class="field"><span>Rol</span><select name="role"><option value="viewer">viewer</option><option value="admin">admin</option><option value="owner">owner</option></select></label>
         <div style="align-self:end"><button class="btn primary" type="submit">Crear</button></div>
       </form>

@@ -22,6 +22,7 @@ import type { SecretStore } from '../security/secrets.js';
 import { summarizeAccess } from '../security/access.js';
 import { applyNickname } from '../actions/nickname.js';
 import { aiConnectionSettingsSchema, type SettingsService } from '../settings/service.js';
+import { collectPresence } from '../actions/presence.js';
 import type { VoiceManager } from '../voice/manager.js';
 import type { TtsService } from '../voice/tts.js';
 import { DashboardAuth, type DashboardSession } from './auth.js';
@@ -283,6 +284,16 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
       },
       user: session.user,
     };
+  });
+
+  app.get('/api/presence', async (request, reply) => {
+    const session = requireAuth(request, reply, auth);
+    if (!session) return;
+    const parsed = z.object({ guildId: z.string().min(1).max(32) }).safeParse(request.query);
+    if (!parsed.success) return reply.code(400).send({ error: 'guildId invalido' });
+    const guild = deps.client?.guilds.cache.get(parsed.data.guildId);
+    if (!guild) return reply.code(404).send({ error: 'servidor no encontrado' });
+    return collectPresence(guild, { limit: 20 });
   });
 
   // ------------------------------------------------------------- settings
