@@ -32,6 +32,8 @@ export interface SynthesizeOptions {
   pitch?: string;
   volume?: string;
   style?: SpeechStyle;
+  /** Velocidad elegida para todo el turno (hoy la usa Supertonic). */
+  speed?: number;
   /**
    * `false` conserva el comportamiento anterior (sin expandir abreviaturas ni
    * insertar pausas). Por defecto se aplica prosodia.
@@ -80,7 +82,7 @@ export class TtsService {
     const voice = overrideVoice ?? config.voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -123,7 +125,7 @@ export class TtsService {
           format = sniffFormat(audio);
           break;
         case 'supertonic':
-          audio = await this.supertonic(clean, config, options.style);
+          audio = await this.supertonic(clean, config, options.style, options.speed);
           format = sniffFormat(audio);
           break;
         default:
@@ -404,10 +406,12 @@ export class TtsService {
     text: string,
     config: TtsConfig,
     speechStyle?: SpeechStyle,
+    speedOverride?: number,
   ): Promise<Buffer> {
     const base = (config.supertonicUrl ?? 'http://127.0.0.1:2710').replace(/\/+$/, '');
     const speed =
-      speechStyle === 'excited'
+      speedOverride ??
+      (speechStyle === 'excited'
         ? 1.15
         : speechStyle === 'tired'
           ? 0.9
@@ -415,7 +419,7 @@ export class TtsService {
             ? 0.95
             : speechStyle === 'warm'
               ? 0.98
-              : 1.0;
+              : 1.0);
     // Un suspiro ocasional ayuda a que "cansada" no suene solo más lento.
     const expressive =
       speechStyle === 'tired' && !/<sigh>/i.test(text) ? `<sigh> ${text}` : text;

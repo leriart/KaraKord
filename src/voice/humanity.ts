@@ -137,20 +137,6 @@ export function pickVoiceStyle(input: VoiceStyleInput): SpeechStyle {
   return 'neutral';
 }
 
-/**
- * Ajusta la entonación por frase: las preguntas suben un poco y las
- * exclamaciones se dicen con más energía, aunque el resto del turno sea neutro.
- * Los estados cansado/serio se respetan para no sonar bipolar.
- */
-export function styleForSpeechChunk(base: SpeechStyle, text: string): SpeechStyle {
-  if (base === 'tired' || base === 'serious') return base;
-  const clean = text.trim();
-  if (!clean) return base;
-  if (/[?¿]\s*$/.test(clean)) return base === 'excited' ? 'excited' : 'warm';
-  if (/[!¡]/.test(clean) && !/[?¿]/.test(clean)) return 'excited';
-  return base;
-}
-
 /** Descripción breve del ánimo propio para el prompt; no se anuncia en voz. */
 export function describeBotMood(mood: Pick<BotMood, 'valence' | 'energy' | 'irritation'>): string {
   return [

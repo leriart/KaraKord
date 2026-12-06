@@ -4,7 +4,6 @@ import {
   isBackchannelTranscript,
   isLaughterTranscript,
   pickVoiceStyle,
-  styleForSpeechChunk,
 } from '../src/voice/humanity.js';
 
 describe('señales humanas de voz', () => {
@@ -59,10 +58,4 @@ describe('señales humanas de voz', () => {
     ).toBe('warm');
   });
 
-  it('sube las preguntas y las exclamaciones sin romper un tono serio', () => {
-    expect(styleForSpeechChunk('neutral', '¿en serio?')).toBe('warm');
-    expect(styleForSpeechChunk('neutral', '¡qué bueno!')).toBe('excited');
-    expect(styleForSpeechChunk('serious', '¿en serio?')).toBe('serious');
-    expect(styleForSpeechChunk('tired', '¡qué bueno!')).toBe('tired');
-  });
 });

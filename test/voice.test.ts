@@ -136,6 +136,9 @@ describe('TtsService', () => {
     expect(result.provider).toBe('supertonic');
     expect(calls.some((args) => args.includes('volumedetect'))).toBe(true);
     expect(calls.some((args) => args.includes('-af') && args.join(' ').includes('volume=5.00dB'))).toBe(true);
+
+    await service.synthesize('Otra frase', undefined, { style: 'excited', speed: 0.94 });
+    expect(body.speed).toBe(0.94);
   });
 
   it('sintetiza con Abacus RouteLLM (audio en chat completions)', async () => {

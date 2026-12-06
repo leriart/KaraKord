@@ -44,8 +44,8 @@ import {
   classifyUserUtterance,
   describeBotMood,
   isBackchannelTranscript,
-  pickVoiceStyle,
 } from './humanity.js';
+import { planVoiceDelivery, type VoicePlan } from './delivery.js';
 import {
   AsyncTextQueue,
   SpeechChunker,
@@ -136,6 +136,8 @@ interface VoiceSession {
   timeline: VoiceTimeline;
   /** Se incrementa con cada turno sustantivo: invalida respuestas viejas. */
   turnEpoch: number;
+  /** Tono y velocidad decididos al cerrar el último turno. */
+  speechPlan?: VoicePlan;
   /** Avisos de "te lo mando por privado" por usuario, con vencimiento. */
   dmExpectations: Map<string, number>;
   /** Respuesta adelantada mientras la persona todavía está hablando. */
@@ -540,7 +542,12 @@ export class VoiceManager {
     return result;
   }
 
-  async speakText(guildId: string, text: string, style?: SpeechStyle): Promise<boolean> {
+  async speakText(
+    guildId: string,
+    text: string,
+    style?: SpeechStyle,
+    speed?: number,
+  ): Promise<boolean> {
     if (!this.canSpeak) return false;
     const prosody = this.deps.settings.get().humanity.voice.prosody;
     if (!prosody) {
@@ -549,6 +556,7 @@ export class VoiceManager {
     }
     const audio = await this.deps.tts.synthesize(text, undefined, {
       style: style ?? detectStyle(text),
+      speed,
       prosody: true,
     });
     return this.speakFile(guildId, audio.path);
@@ -562,7 +570,7 @@ export class VoiceManager {
   private speakStreamed(
     session: VoiceSession,
     chunks: AsyncIterable<string>,
-    style?: SpeechStyle,
+    plan?: VoicePlan,
     turnEpoch?: number,
   ): Promise<IncrementalSpeechResult> {
     const run = async (): Promise<IncrementalSpeechResult> => {
@@ -580,7 +588,7 @@ export class VoiceManager {
             text,
             undefined,
             prosody
-              ? { style, prosody: true }
+              ? { style: plan?.style, speed: plan?.speed, prosody: true }
               : {},
           ),
         play: async (audio) => {
@@ -1756,15 +1764,27 @@ export class VoiceManager {
       };
       const prosody = this.deps.settings.get().humanity.voice.prosody;
       const streaming = this.deps.settings.get().voice.streaming && this.canSpeak;
-      const speechStyle = prosody
-        ? pickVoiceStyle({
-            transcript: query,
-            conversationMood: moodSignal,
-            botMood,
-            warmth: relationship?.warmth,
-            kind,
-          })
+      // Se decide una sola vez, con la transcripción final del turno. El plan
+      // queda fijo para todos los trozos de esta respuesta.
+      const speechPlan = prosody
+        ? planVoiceDelivery(
+            {
+              transcript: query,
+              conversationMood: moodSignal,
+              botMood,
+              warmth: relationship?.warmth,
+              kind,
+            },
+            session.speechPlan,
+          )
         : undefined;
+      if (speechPlan) {
+        session.speechPlan = speechPlan;
+        this.deps.logger.debug(
+          { guildId: session.guildId, style: speechPlan.style, speed: speechPlan.speed },
+          'Plan de voz del turno',
+        );
+      }
       let reply: BrainReply | undefined;
       let firstAudioMs: number | null = null;
       let turnLatencyMs: number | null = null;
@@ -1778,7 +1798,7 @@ export class VoiceManager {
         const queue = new AsyncTextQueue();
         const chunker = new SpeechChunker();
         botSpeechStartedAtRef = Date.now();
-        const playback = this.speakStreamed(session, queue, speechStyle, epoch);
+        const playback = this.speakStreamed(session, queue, speechPlan, epoch);
         // La reproduccion sigue en paralelo; se espera mas abajo, despues de
         // guardar el turno en memoria, para no retrasar el contexto.
         streamPlayback = playback;
@@ -1890,7 +1910,12 @@ export class VoiceManager {
         );
       if (!streamingHandled) {
         const botSpeechStartedAt = Date.now();
-        await this.speakText(session.guildId, spokenReply || 'Listo, me salgo.', speechStyle);
+        await this.speakText(
+          session.guildId,
+          spokenReply || 'Listo, me salgo.',
+          speechPlan?.style,
+          speechPlan?.speed,
+        );
         session.timeline.noteBotSpeech(botSpeechStartedAt, Date.now());
       } else if (streamPlayback) {
         const result = await streamPlayback.catch((error: unknown) => {
