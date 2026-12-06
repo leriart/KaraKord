@@ -165,10 +165,11 @@ bytes PCM entre paquetes TCP para no perder muestras. Como Sherpa no expone una
 confianza acústica por palabra, KaraKord estima una confianza conservadora: si
 el final queda vacío, es muy corto o parece basura, cae al STT por lotes.
 
-Con streaming activo, el fin de turno baja a ~450 ms (en vez de 600 ms) y la
-respuesta no espera la llamada de STT por lotes. Si el motor falla, tarda más de
-lo configurado o devuelve baja confianza, KaraKord cae automáticamente al STT
-configurado en `KARAKORD_STT_PROVIDER`.
+Con streaming activo y `KARAKORD_STT_STREAMING_FINAL=true` (default), el fin de
+turno baja a ~450 ms (en vez de 600 ms) y la respuesta no espera la llamada de
+STT por lotes. Si el motor falla, tarda más de lo configurado o devuelve baja
+confianza, KaraKord cae automáticamente al STT configurado en
+`KARAKORD_STT_PROVIDER`.
 
 Si querés la **precisión de Abacus/Gemini pero sin perder el cierre rápido**,
 dejá Sherpa activo y poné `KARAKORD_STT_STREAMING_FINAL=false`: Sherpa sigue
