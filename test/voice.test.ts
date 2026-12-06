@@ -247,6 +247,14 @@ describe('SttService', () => {
     expect(shouldRespondToTranscript('hola a todos', { botName: 'Bot' })).toBe(false);
     expect(shouldRespondToTranscript('hola a todos', { respondToAll: true, botName: 'Bot' })).toBe(true);
   });
+
+  it('tolera variantes foneticas del nombre en el STT', () => {
+    expect(shouldRespondToTranscript('hola neza, que opinas', { botName: 'Asistente' })).toBe(true);
+    expect(shouldRespondToTranscript('hola nesa, que opinas', { botName: 'Asistente' })).toBe(true);
+    expect(shouldRespondToTranscript('hola isa, que opinas', { botName: 'Asistente' })).toBe(true);
+    expect(shouldRespondToTranscript('hola mesa, que opinas', { botName: 'Asistente' })).toBe(false);
+    expect(shouldRespondToTranscript('hola luca', { botName: 'Luna' })).toBe(false);
+  });
 });
 
 describe('audio', () => {

@@ -74,6 +74,41 @@ curl -L -o data/models/ggml-base.bin \
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
 ```
 
+## 2.1. STT en streaming con Vosk (opcional)
+
+El STT por lotes espera a que termines la frase, manda el WAV completo y recibe
+la transcripción. Para una conversación más inmediata, KaraKord puede usar
+Vosk local en streaming: transcribe mientras hablás y el texto final ya está
+listo cuando cierra el turno. Si Vosk falla, tarda o devuelve baja confianza,
+cae automáticamente al STT configurado (`whisper`, `http` o `abacus`).
+
+```bash
+sudo python3 -m venv /opt/vosk
+sudo /opt/vosk/bin/pip install vosk
+sudo mkdir -p /opt/vosk/models
+cd /opt/vosk/models
+sudo curl -L -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip
+sudo unzip -q model.zip && sudo rm model.zip
+sudo install -m 755 deploy/vosk/server.py /opt/vosk/server.py
+sudo cp deploy/vosk/neisa-vosk.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now neisa-vosk
+```
+
+En `.env`:
+
+```env
+KARAKORD_STT_STREAMING_PROVIDER=vosk
+KARAKORD_STT_VOSK_URL=127.0.0.1:2700
+KARAKORD_STT_STREAMING_MIN_CONFIDENCE=0.45
+KARAKORD_STT_STREAMING_TIMEOUT_MS=1500
+```
+
+Con streaming activo, el fin de turno baja a ~450 ms (en vez de 600 ms) y la
+respuesta no espera la llamada de STT por lotes. Vosk corre en el VPS, no manda
+audio a la nube y usa un modelo español pequeño (~39 MB). El servicio
+`neisa-vosk` debe quedar activo junto a `neisa`.
+
 ## 3. Configuración
 
 En `.env`:

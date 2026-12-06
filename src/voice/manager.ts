@@ -39,6 +39,7 @@ import { runCommand } from './process.js';
 import { detectStyle, type SpeechStyle } from './prosody.js';
 import type { SttService } from './stt.js';
 import { isLikelyNoiseTranscript, mentionsBotName, type SttResult } from './stt.js';
+import type { StreamingSttResult } from './streamingStt.js';
 import {
   classifyUserUtterance,
   describeBotMood,
@@ -68,6 +69,10 @@ export const VOICE_BARGE_IN_GRACE_MS = 450;
 export const VOICE_TURN_QUIET_MS = 900;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
+/** Con STT en streaming el turno se cierra antes: el texto ya está listo. */
+const VOICE_STREAMING_END_SILENCE_MS = 450;
+/** Silencio extra tras el cierre del stream: el endpoint ya esperó 450 ms. */
+const VOICE_STREAMING_TURN_QUIET_MS = 250;
 /** Cuánto vale un aviso de "te lo mando por privado". */
 const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
 
@@ -955,12 +960,26 @@ export class VoiceManager {
       speakingStartedAt,
     );
 
+    const liveStt = this.deps.stt.streamingEnabled
+      ? this.deps.stt.openStream({
+          onPartial: (text: string) => {
+            this.deps.logger.debug(
+              { userId, chars: text.length, text: text.slice(0, 120) },
+              'STT parcial',
+            );
+          },
+        })
+      : null;
     let stream;
     try {
       stream = session.connection.receiver.subscribe(userId, {
-        end: { behavior: EndBehaviorType.AfterSilence, duration: 600 },
+        end: {
+          behavior: EndBehaviorType.AfterSilence,
+          duration: liveStt ? VOICE_STREAMING_END_SILENCE_MS : 600,
+        },
       });
     } catch (error) {
+      liveStt?.cancel();
       session.activeUsers.delete(userId);
       session.timeline.stopSpeaking(userId, Date.now());
       this.deps.logger.debug({ err: error, userId }, 'No se pudo suscribir al audio');
@@ -981,10 +1000,16 @@ export class VoiceManager {
       const endedAt = Date.now();
       session.activeUsers.delete(userId);
       session.timeline.stopSpeaking(userId, endedAt);
-      void this.processUtterance(session, userId, accumulator, {
-        startedAt: speakingStartedAt,
-        endedAt,
-      }).catch((error: unknown) => {
+      const streamingTranscript = liveStt
+        ? liveStt.finish(this.deps.config.stt.streamingTimeoutMs ?? 1_500)
+        : undefined;
+      void this.processUtterance(
+        session,
+        userId,
+        accumulator,
+        { startedAt: speakingStartedAt, endedAt },
+        streamingTranscript,
+      ).catch((error: unknown) => {
         this.deps.logger.warn({ err: error, userId }, 'Fallo al procesar utterance de voz');
       });
     };
@@ -997,6 +1022,7 @@ export class VoiceManager {
         return;
       }
       accumulator.add(chunk);
+      liveStt?.write(chunk);
     });
     decoder.once('end', finish);
     decoder.once('error', (error) => {
@@ -1088,6 +1114,7 @@ export class VoiceManager {
     userId: string,
     accumulator: PcmAccumulator,
     timing: { startedAt: number; endedAt: number },
+    streamingTranscript?: Promise<StreamingSttResult | null>,
   ): Promise<void> {
     const runtime = this.deps.settings.get();
     const voiceSettings = runtime.voice;
@@ -1103,12 +1130,43 @@ export class VoiceManager {
     const wavPath = join(this.mediaDir, `${session.guildId}-${userId}-${Date.now()}.wav`);
     try {
       await writeWav(wavPath, accumulator.toBuffer());
-      session.transcribing += 1;
+      const live = streamingTranscript
+        ? await streamingTranscript.catch((error: unknown) => {
+            this.deps.logger.debug({ err: error, userId }, 'Fallo el STT en streaming');
+            return null;
+          })
+        : null;
+      const minConfidence = this.deps.config.stt.streamingMinConfidence ?? 0.45;
       let transcript: SttResult;
-      try {
-        transcript = await this.deps.stt.transcribe(wavPath);
-      } finally {
-        session.transcribing = Math.max(0, session.transcribing - 1);
+      if (live && live.text.trim() && live.confidence >= minConfidence) {
+        transcript = {
+          text: live.text,
+          language: this.deps.config.stt.language,
+          latencyMs: live.latencyMs,
+          provider: live.provider,
+        };
+        this.deps.metrics.counter('karakord_voice_streaming_stt_total');
+        this.deps.logger.debug(
+          { userId, confidence: Number(live.confidence.toFixed(2)), latencyMs: live.latencyMs },
+          'STT en streaming usado',
+        );
+      } else {
+        if (streamingTranscript) {
+          this.deps.logger.debug(
+            {
+              userId,
+              confidence: live ? Number(live.confidence.toFixed(2)) : null,
+              chars: live?.text.length ?? 0,
+            },
+            'STT en streaming descartado; se usa el proveedor por lotes',
+          );
+        }
+        session.transcribing += 1;
+        try {
+          transcript = await this.deps.stt.transcribe(wavPath);
+        } finally {
+          session.transcribing = Math.max(0, session.transcribing - 1);
+        }
       }
       this.deps.metrics.observe('karakord_stt_latency_ms', transcript.latencyMs, { provider: transcript.provider });
       this.deps.metrics.counter('karakord_voice_utterances_total');
@@ -1222,6 +1280,11 @@ export class VoiceManager {
         session.dmExpectations.set(userId, Date.now() + VOICE_DM_EXPECTATION_MS);
       }
 
+      // El cierre del stream ya aportó 450 ms de silencio; con texto listo no
+      // hace falta volver a esperar el quietMs completo del modo por lotes.
+      const quietMs = streamingTranscript
+        ? Math.min(voiceSettings.turnQuietMs, VOICE_STREAMING_TURN_QUIET_MS)
+        : voiceSettings.turnQuietMs;
       const floor = planVoiceFloor({
         now: Date.now(),
         addressed,
@@ -1236,7 +1299,7 @@ export class VoiceManager {
           .recentTurns(30)
           .filter((entry) => Date.now() - entry.endedAt <= 15_000).length,
         groupSize: humanParticipants,
-        quietMs: voiceSettings.turnQuietMs,
+        quietMs,
       });
       if (floor.action === 'skip') {
         this.deps.metrics.counter('karakord_voice_turn_skips_total');
@@ -1248,7 +1311,7 @@ export class VoiceManager {
       }
       // Cada turno sustantivo invalida respuestas pendientes de turnos viejos.
       const epoch = ++session.turnEpoch;
-      const ready = await this.waitForQuiet(session, epoch, voiceSettings.turnQuietMs);
+      const ready = await this.waitForQuiet(session, epoch, quietMs);
       if (!ready) {
         this.deps.logger.debug(
           { userId, reason: floor.reason },

@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import type { SttConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import { runCommand, type CommandRunner } from './process.js';
+import { VoskStreamSession } from './streamingStt.js';
 
 export interface SttResult {
   text: string;
@@ -29,6 +30,26 @@ export class SttService {
 
   get enabled(): boolean {
     return this.options.getConfig().provider !== 'none';
+  }
+
+  /** Hay un STT local en streaming configurado y listo para usarse. */
+  get streamingEnabled(): boolean {
+    const config = this.options.getConfig();
+    return (
+      config.streamingProvider === 'vosk' &&
+      (config.voskUrl ?? '').trim().length > 0
+    );
+  }
+
+  /** Abre una sesión Vosk por utterance. Devuelve null si está desactivado. */
+  openStream(options: { onPartial?: (text: string) => void } = {}): VoskStreamSession | null {
+    if (!this.streamingEnabled) return null;
+    const config = this.options.getConfig();
+    return new VoskStreamSession({
+      url: config.voskUrl ?? '127.0.0.1:2700',
+      timeoutMs: config.streamingTimeoutMs ?? 1500,
+      ...(options.onPartial ? { onPartial: options.onPartial } : {}),
+    });
   }
 
   async transcribe(wavPath: string): Promise<SttResult> {
@@ -206,7 +227,56 @@ export function mentionsBotName(
   const names = [options.botName, ...(options.aliases ?? [])]
     .filter((name): name is string => typeof name === 'string' && name.trim().length >= 2)
     .map(normalizeSpeechText);
-  return names.some((name) => new RegExp(`\\b${escapeRegExp(name)}\\b`, 'u').test(text));
+  return names.some(
+    (name) =>
+      new RegExp(`\\b${escapeRegExp(name)}\\b`, 'u').test(text) ||
+      fuzzyNameMatch(text, name),
+  );
+}
+
+/**
+ * Tolera variantes fonéticas del STT ("Asistente" → "neza", "neissa", "nesa").
+ * Exige la misma inicial y una distancia chica; no aplica a nombres cortos.
+ */
+function fuzzyNameMatch(text: string, name: string): boolean {
+  if (name.length < 5) return false;
+  const maxDistance = name.length >= 7 ? 3 : 2;
+  for (const token of text.split(/[^\p{L}\p{N}]+/u)) {
+    if (!token) continue;
+    // El STT a veces se come el arranque del nombre ("Asistente" → "isa").
+    if (
+      token.length >= 3 &&
+      token.length < name.length &&
+      name.endsWith(token) &&
+      name.length - token.length <= 2
+    ) {
+      return true;
+    }
+    if (token[0] !== name[0]) continue;
+    if (Math.abs(token.length - name.length) > maxDistance) continue;
+    if (levenshtein(token, name) <= maxDistance) return true;
+  }
+  return false;
+}
+
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let previous = Array.from({ length: b.length + 1 }, (_value, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(
+        (current[j - 1] ?? 0) + 1,
+        (previous[j] ?? 0) + 1,
+        (previous[j - 1] ?? 0) + cost,
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length] ?? 0;
 }
 
 export function shouldRespondToTranscript(

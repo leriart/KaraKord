@@ -1,0 +1,222 @@
+/**
+ * STT en streaming local con Vosk.
+ *
+ * El servidor Vosk escucha PCM 16 kHz mono por TCP y devuelve líneas JSON con
+ * parciales y finales. Este cliente baja el audio de Discord (48 kHz estéreo)
+ * a 16 kHz mono y mantiene una sesión por utterance. Si Vosk no responde o
+ * falla, el llamador cae al STT por lotes de siempre.
+ */
+import { createConnection, type Socket } from 'node:net';
+
+export interface StreamingSttOptions {
+  /** `host:puerto` o `tcp://host:puerto`. */
+  url: string;
+  /** Tiempo máximo para recibir el final al cerrar la sesión. */
+  timeoutMs?: number;
+  /** Se llama con cada transcripción parcial, útil para diagnósticos. */
+  onPartial?: (text: string) => void;
+}
+
+export interface StreamingSttResult {
+  text: string;
+  confidence: number;
+  latencyMs: number;
+  provider: 'vosk-stream';
+}
+
+interface VoskWord {
+  word?: unknown;
+  conf?: unknown;
+}
+
+interface VoskMessage {
+  type?: unknown;
+  text?: unknown;
+  words?: unknown;
+}
+
+/**
+ * Baja 48 kHz estéreo s16le a 16 kHz mono. Promedia cada tres frames para
+ * reducir aliasing sin depender de ffmpeg por hablante.
+ */
+export class Pcm48StereoDownsampler {
+  private leftover: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+
+  write(chunk: Buffer): Buffer {
+    if (chunk.length === 0) return Buffer.alloc(0);
+    const input = this.leftover.length > 0 ? Buffer.concat([this.leftover, chunk]) : chunk;
+    const frames = Math.floor(input.length / 4);
+    const groups = Math.floor(frames / 3);
+    if (groups === 0) {
+      this.leftover = input;
+      return Buffer.alloc(0);
+    }
+    const output = Buffer.alloc(groups * 2);
+    for (let group = 0; group < groups; group += 1) {
+      let sum = 0;
+      for (let frame = 0; frame < 3; frame += 1) {
+        const offset = (group * 3 + frame) * 4;
+        sum += input.readInt16LE(offset) + input.readInt16LE(offset + 2);
+      }
+      const sample = Math.max(-32768, Math.min(32767, Math.round(sum / 6)));
+      output.writeInt16LE(sample, group * 2);
+    }
+    this.leftover = input.subarray(groups * 3 * 4);
+    return output;
+  }
+
+  reset(): void {
+    this.leftover = Buffer.alloc(0);
+  }
+}
+
+export class VoskStreamSession {
+  private readonly socket: Socket;
+  private readonly downsampler = new Pcm48StereoDownsampler();
+  private readonly timeoutMs: number;
+  private readonly onPartial?: (text: string) => void;
+  private readonly createdAt = Date.now();
+  private buffer = '';
+  private partial = '';
+  private finals: string[] = [];
+  private words: VoskWord[] = [];
+  private ending = false;
+  private settled = false;
+  private failed: Error | null = null;
+  private finishStartedAt = 0;
+  private resolveDone: ((result: StreamingSttResult | null) => void) | null = null;
+  private readonly donePromise: Promise<StreamingSttResult | null>;
+
+  constructor(options: StreamingSttOptions) {
+    this.timeoutMs = Math.max(200, options.timeoutMs ?? 1_500);
+    this.onPartial = options.onPartial;
+    const { host, port } = parseUrl(options.url);
+    this.donePromise = new Promise((resolve) => {
+      this.resolveDone = resolve;
+    });
+    this.socket = createConnection({ host, port });
+    this.socket.setNoDelay(true);
+    this.socket.on('data', (chunk: Buffer) => this.receive(chunk));
+    this.socket.on('error', (error: Error) => {
+      this.failed = error;
+      if (this.ending) this.settle(null);
+    });
+    this.socket.on('close', () => {
+      if (this.ending) this.settle(null);
+    });
+  }
+
+  /** Alimenta audio 48 kHz estéreo s16le decodificado de Discord. */
+  write(pcm48Stereo: Buffer): void {
+    if (this.ending || this.settled || this.failed) return;
+    const pcm16 = this.downsampler.write(pcm48Stereo);
+    if (pcm16.length === 0) return;
+    try {
+      this.socket.write(pcm16);
+    } catch (error) {
+      this.failed = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
+  /** Cierra la entrada y espera el final de Vosk (o el timeout). */
+  async finish(timeoutMs = this.timeoutMs): Promise<StreamingSttResult | null> {
+    if (!this.ending) {
+      this.ending = true;
+      this.finishStartedAt = Date.now();
+      try {
+        this.socket.end();
+      } catch {
+        this.settle(null);
+      }
+      const timer = setTimeout(() => this.settle(null), Math.max(200, timeoutMs));
+      timer.unref?.();
+    }
+    return this.donePromise;
+  }
+
+  cancel(): void {
+    this.ending = true;
+    try {
+      this.socket.destroy();
+    } catch {
+      // ya estaba cerrado
+    }
+    this.settle(null);
+  }
+
+  private receive(chunk: Buffer): void {
+    this.buffer += chunk.toString('utf8');
+    let newline = this.buffer.indexOf('\n');
+    while (newline >= 0) {
+      const line = this.buffer.slice(0, newline).trim();
+      this.buffer = this.buffer.slice(newline + 1);
+      if (line) this.handleMessage(line);
+      newline = this.buffer.indexOf('\n');
+    }
+  }
+
+  private handleMessage(line: string): void {
+    let message: VoskMessage;
+    try {
+      message = JSON.parse(line) as VoskMessage;
+    } catch {
+      return;
+    }
+    const type = typeof message.type === 'string' ? message.type : '';
+    if (type === 'partial') {
+      const text = typeof message.text === 'string' ? message.text.trim() : '';
+      if (text && text !== this.partial) {
+        this.partial = text;
+        this.onPartial?.(text);
+      }
+      return;
+    }
+    if (type === 'final') {
+      const text = typeof message.text === 'string' ? message.text.trim() : '';
+      if (text) this.finals.push(text);
+      if (Array.isArray(message.words)) {
+        this.words.push(...(message.words as VoskWord[]));
+      }
+      this.partial = '';
+      return;
+    }
+    if (type === 'done') this.settle();
+  }
+
+  private settle(forced?: null): void {
+    if (this.settled) return;
+    this.settled = true;
+    if (forced === null || this.failed) {
+      this.resolveDone?.(null);
+      return;
+    }
+    const text = [...this.finals, this.partial].join(' ').replace(/\s+/g, ' ').trim();
+    if (!text) {
+      this.resolveDone?.(null);
+      return;
+    }
+    const confidences = this.words
+      .map((word) => (typeof word.conf === 'number' ? word.conf : Number.NaN))
+      .filter((value) => Number.isFinite(value));
+    const confidence =
+      confidences.length > 0
+        ? confidences.reduce((sum, value) => sum + value, 0) / confidences.length
+        : 0;
+    const started = this.finishStartedAt || this.createdAt;
+    this.resolveDone?.({
+      text,
+      confidence: Math.max(0, Math.min(1, confidence)),
+      latencyMs: Math.max(0, Date.now() - started),
+      provider: 'vosk-stream',
+    });
+  }
+}
+
+function parseUrl(url: string): { host: string; port: number } {
+  const clean = url.trim().replace(/^tcp:\/\//i, '');
+  const separator = clean.lastIndexOf(':');
+  if (separator <= 0) return { host: clean || '127.0.0.1', port: 2700 };
+  const host = clean.slice(0, separator) || '127.0.0.1';
+  const port = Number(clean.slice(separator + 1));
+  return { host, port: Number.isFinite(port) && port > 0 ? port : 2700 };
+}

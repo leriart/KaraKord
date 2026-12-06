@@ -17,6 +17,8 @@ describe('config', () => {
     expect(config.voice.streaming).toBe(true);
     expect(config.voice.turnQuietMs).toBe(900);
     expect(config.voice.dmAnnounce).toBe(true);
+    expect(config.stt.streamingProvider).toBe('none');
+    expect(config.stt.voskUrl).toBe('127.0.0.1:2700');
   });
 
   it('parsea listas, booleanos y numeros', () => {
@@ -39,6 +41,9 @@ describe('config', () => {
     expect(loadConfig({ KARAKORD_VOICE_STREAMING: 'false' }).voice.streaming).toBe(false);
     expect(loadConfig({ KARAKORD_VOICE_TURN_QUIET_MS: '1200' }).voice.turnQuietMs).toBe(1200);
     expect(loadConfig({ KARAKORD_VOICE_DM_ANNOUNCE: 'false' }).voice.dmAnnounce).toBe(false);
+    expect(
+      loadConfig({ KARAKORD_STT_STREAMING_PROVIDER: 'vosk' }).stt.streamingProvider,
+    ).toBe('vosk');
   });
 
   it('rechaza parámetros fuera de rango', () => {
