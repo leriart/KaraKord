@@ -45,6 +45,7 @@ interface EdgeProsody {
   volume: string;
 }
 
+const TTS_PIPELINE_VERSION = '2';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 
@@ -79,7 +80,7 @@ export class TtsService {
     const voice = overrideVoice ?? config.voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${config.provider}|${voice}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -134,24 +135,29 @@ export class TtsService {
       } else {
         const inputPath = join(tempDir, `input.${format}`);
         await writeFile(inputPath, audio);
-        const convert = await this.runner(
-          config.ffmpeg,
-          [
-            '-y',
-            '-i',
-            inputPath,
-            '-c:a',
-            'libopus',
-            '-b:a',
-            '48k',
-            '-ar',
-            '48000',
-            '-ac',
-            '1',
-            target,
-          ],
-          { timeoutMs: 30_000 },
-        );
+        // Supertonic sintetiza cada frase por separado y su nivel puede variar
+        // varios dB entre frases. Nivelamos por RMS antes de Opus para que la
+        // voz no suba y baje a mitad de una respuesta.
+        const filters =
+          config.provider === 'supertonic'
+            ? await this.supertonicFilters(inputPath, config)
+            : undefined;
+        const convertArgs = [
+          '-y',
+          '-i',
+          inputPath,
+          '-c:a',
+          'libopus',
+          '-b:a',
+          '48k',
+          '-ar',
+          '48000',
+          '-ac',
+          '1',
+        ];
+        if (filters) convertArgs.push('-af', filters);
+        convertArgs.push(target);
+        const convert = await this.runner(config.ffmpeg, convertArgs, { timeoutMs: 30_000 });
         if (convert.code !== 0) throw new Error(`ffmpeg fallo: ${convert.stderr.slice(0, 300)}`);
       }
 
@@ -368,6 +374,26 @@ export class TtsService {
       return pcmToWav(bytes, 24_000, 1);
     }
     return bytes;
+  }
+
+  /**
+   * Mide el RMS del WAV de Supertonic y devuelve un filtro de ganancia fija
+   * hacia -21 dB de media, con limitador para no saturar. La ganancia fija (en
+   * vez de un normalizador dinámico) mantiene el mismo nivel entre frases.
+   */
+  private async supertonicFilters(inputPath: string, config: TtsConfig): Promise<string> {
+    const probe = await this.runner(
+      config.ffmpeg,
+      ['-hide_banner', '-nostats', '-i', inputPath, '-af', 'volumedetect', '-f', 'null', '-'],
+      { timeoutMs: 30_000 },
+    );
+    if (probe.code !== 0) return 'alimiter=limit=0.75:level=false';
+    const match = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(probe.stderr);
+    if (!match) return 'alimiter=limit=0.75:level=false';
+    const mean = Number(match[1]);
+    if (!Number.isFinite(mean)) return 'alimiter=limit=0.75:level=false';
+    const gain = Math.max(-12, Math.min(18, -21 - mean));
+    return `volume=${gain.toFixed(2)}dB,alimiter=limit=0.75:level=false`;
   }
 
   /**

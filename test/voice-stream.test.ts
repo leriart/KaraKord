@@ -33,6 +33,12 @@ describe('SpeechChunker', () => {
     expect(chunker.flush()).toEqual(['Me alegro']);
   });
 
+  it('junta frases cortas para no cambiar de tono en cada una', () => {
+    const chunker = new SpeechChunker();
+    expect(chunker.push('Hola. ')).toEqual([]);
+    expect(chunker.push('¿Cómo estás? ')).toEqual(['Hola. ¿Cómo estás?']);
+  });
+
   it('corta una frase larga por coma para no acumular texto', () => {
     const chunker = new SpeechChunker({ minChars: 20, firstMinChars: 12, maxChars: 80 });
     const chunks = chunker.push('Esta es una frase bastante larga, y sigue con más palabras');

@@ -45,7 +45,6 @@ import {
   describeBotMood,
   isBackchannelTranscript,
   pickVoiceStyle,
-  styleForSpeechChunk,
 } from './humanity.js';
 import {
   AsyncTextQueue,
@@ -581,7 +580,7 @@ export class VoiceManager {
             text,
             undefined,
             prosody
-              ? { style: style ? styleForSpeechChunk(style, text) : undefined, prosody: true }
+              ? { style, prosody: true }
               : {},
           ),
         play: async (audio) => {

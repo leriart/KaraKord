@@ -160,10 +160,13 @@ export class SpeechChunker {
   private boundary(text: string): number {
     // 1) Fin de frase seguido de espacio: maxima naturalidad y baja latencia.
     SENTENCE_END_RE.lastIndex = 0;
+    const minSentence = this.emittedAny ? this.minChars : this.firstMinChars;
     for (let match = SENTENCE_END_RE.exec(text); match; match = SENTENCE_END_RE.exec(text)) {
       const end = match.index + match[0].length;
       if (end > this.maxChars + 24) break;
-      if (end >= 1) return end;
+      // No cortar frases muy cortas: se acumulan con la siguiente para que
+      // Supertonic no cambie de tono en cada mini-frase.
+      if (end >= minSentence) return end;
     }
 
     // 2) Salto de linea: parrafo nuevo.

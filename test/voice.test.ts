@@ -110,6 +110,7 @@ describe('TtsService', () => {
       supertonicLang: 'es',
     });
     let body: Record<string, unknown> = {};
+    const calls: string[][] = [];
     const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(64, 1)]);
     const service = new TtsService({
       getConfig: () => config,
@@ -119,7 +120,11 @@ describe('TtsService', () => {
         return new Response(wav, { status: 200, headers: { 'content-type': 'audio/wav' } });
       }) as typeof fetch,
       runner: async (_bin, args) => {
+        calls.push([...args]);
         if (args.includes('-show_entries')) return { stdout: '1.25\n', stderr: '', code: 0 };
+        if (args.includes('volumedetect')) {
+          return { stdout: '', stderr: 'mean_volume: -26.0 dB\n', code: 0 };
+        }
         return { stdout: '', stderr: '', code: 0 };
       },
     });
@@ -129,6 +134,8 @@ describe('TtsService', () => {
     expect(body).toMatchObject({ voice: 'F1', lang: 'es', speed: 1.15 });
     expect(String(body.text)).toContain('Hola');
     expect(result.provider).toBe('supertonic');
+    expect(calls.some((args) => args.includes('volumedetect'))).toBe(true);
+    expect(calls.some((args) => args.includes('-af') && args.join(' ').includes('volume=5.00dB'))).toBe(true);
   });
 
   it('sintetiza con Abacus RouteLLM (audio en chat completions)', async () => {
