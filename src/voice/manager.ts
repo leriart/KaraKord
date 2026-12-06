@@ -99,6 +99,16 @@ export interface VoiceDeps {
   musicDir?: string;
 }
 
+interface VoiceSpeculation {
+  userId: string;
+  text: string;
+  startedAt: number;
+  controller: AbortController;
+  reply: Promise<BrainReply | null>;
+  /** Si la respuesta especulativa terminó usándose en el turno final. */
+  consumed: boolean;
+}
+
 interface VoiceSession {
   guildId: string;
   channelId: string;
@@ -129,6 +139,8 @@ interface VoiceSession {
   turnEpoch: number;
   /** Avisos de "te lo mando por privado" por usuario, con vencimiento. */
   dmExpectations: Map<string, number>;
+  /** Respuesta adelantada mientras la persona todavía está hablando. */
+  speculation?: VoiceSpeculation;
 }
 
 export interface VoiceStatus {
@@ -270,6 +282,8 @@ export class VoiceManager {
     for (const timer of session.bargeTimers.values()) clearTimeout(timer);
     session.bargeTimers.clear();
     session.dmExpectations.clear();
+    session.speculation?.controller.abort();
+    session.speculation = undefined;
     session.turnEpoch += 1;
     session.speechEpoch += 1;
     session.connection.receiver.speaking.off('start', session.speakingListener);
@@ -936,6 +950,10 @@ export class VoiceManager {
     const speakingStartedAt = Date.now();
     session.lastActivityAt = speakingStartedAt;
     this.resetIdle(session);
+    if (session.speculation && session.speculation.userId !== userId) {
+      session.speculation.controller.abort();
+      session.speculation = undefined;
+    }
 
     if (
       shouldBargeIn({
@@ -967,6 +985,7 @@ export class VoiceManager {
               { userId, chars: text.length, text: text.slice(0, 120) },
               'STT parcial',
             );
+            this.observePartial(session, userId, text);
           },
         })
       : null;
@@ -1107,6 +1126,207 @@ export class VoiceManager {
       await sleep(waitMs);
     }
     return false;
+  }
+
+
+  /**
+   * Con Sherpa el parcial ya trae puntuación. Si la persona cerró una idea,
+   * adelantamos una respuesta mientras sigue hablando; si el turno final no
+   * coincide, se descarta. Nunca se reproduce audio especulativo.
+   */
+  private observePartial(session: VoiceSession, userId: string, text: string): void {
+    if (!this.deps.settings.get().voice.streaming) return;
+    if (this.deps.config.stt.streamingProvider !== 'sherpa') return;
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean.length < 16 || !/[.!?…]\s*$/.test(clean)) return;
+    const runtime = this.deps.settings.get();
+    const identity = runtime.identity;
+    const aliases = [
+      identity.nickname,
+      this.deps.client.user?.username,
+      this.deps.client.user?.globalName,
+    ].filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
+    const addressed = mentionsBotName(clean, { botName: identity.name, aliases });
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    let humans = 0;
+    for (const state of guild?.voiceStates.cache.values() ?? []) {
+      if (state.channelId !== session.channelId) continue;
+      if (state.id === this.deps.client.user?.id) continue;
+      const member = state.member ?? guild?.members.cache.get(state.id);
+      if (!member?.user?.bot) humans += 1;
+    }
+    // En grupo, sin mención y sin respondToAll, no gastamos una especulación.
+    if (!addressed && !runtime.voice.respondToAll && humans !== 1) return;
+    const current = session.speculation;
+    if (current) {
+      if (
+        current.userId === userId &&
+        (clean.startsWith(current.text) || current.text.startsWith(clean))
+      ) {
+        return;
+      }
+      current.controller.abort();
+      session.speculation = undefined;
+    }
+    const controller = new AbortController();
+    const speculation: VoiceSpeculation = {
+      userId,
+      text: clean,
+      startedAt: Date.now(),
+      controller,
+      consumed: false,
+      reply: Promise.resolve(null),
+    };
+    speculation.reply = this.buildSpeculativeReply(
+      session,
+      userId,
+      clean,
+      controller.signal,
+    ).catch(() => null);
+    speculation.reply
+      .then((reply) => {
+        if (!reply || speculation.consumed) return;
+        this.deps.cost.record({
+          channelId: session.channelId,
+          kind: 'voice.speculation',
+          usage: reply.usage,
+          promptText: clean,
+          responseText: reply.text,
+        });
+        this.deps.metrics.counter('karakord_voice_speculation_discarded_total');
+      })
+      .catch(() => undefined);
+    session.speculation = speculation;
+    this.deps.metrics.counter('karakord_voice_speculation_started_total');
+    this.deps.logger.debug(
+      { userId, chars: clean.length, text: clean.slice(0, 120) },
+      'Respuesta especulativa iniciada',
+    );
+  }
+
+  private async buildSpeculativeReply(
+    session: VoiceSession,
+    userId: string,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<BrainReply | null> {
+    const runtime = this.deps.settings.get();
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    const member = guild?.members.cache.get(userId);
+    const authorName = member?.displayName ?? member?.user?.username ?? userId;
+    const history = this.deps.memory
+      .recentMessages(session.channelId, 8)
+      .map((entry) => ({
+        ...entry,
+        authorName:
+          entry.role === 'assistant'
+            ? entry.authorName
+            : (guild?.members.cache.get(entry.userId)?.displayName ?? entry.authorName),
+      }));
+    const profile =
+      this.deps.social?.getProfile(userId, session.guildId) ??
+      this.deps.social?.getProfile(userId, '') ??
+      null;
+    const relationship =
+      this.deps.social?.getRelationship(userId, session.guildId) ??
+      this.deps.social?.getRelationship(userId, '') ??
+      null;
+    const timeZone =
+      profile?.timezone?.trim() ||
+      runtime.participation.quietHours.timezone ||
+      this.deps.config.karakord.timezone;
+    const moodSignal = detectConversationMood([
+      ...history.slice(-6).map((entry) => entry.content),
+      text,
+    ]);
+    const messages = buildDiscordMessages({
+      authorId: userId,
+      authorName,
+      content: `[Voz en vivo] ${authorName} (${userId}): ${text}`,
+      channelId: session.channelId,
+      channelName: (guild?.channels.cache.get(session.channelId) as { name?: string } | undefined)?.name,
+      guildId: session.guildId,
+      guildName: guild?.name,
+      isDM: false,
+      isMentioned: true,
+      replyToBot: false,
+      history,
+      historyWindow: 8,
+      persona: runtime.identity,
+      botName: runtime.identity.name,
+      profile: profile
+        ? {
+            timezone: profile.timezone ?? undefined,
+            birthday: profile.birthday ?? undefined,
+            pronouns: profile.pronouns ?? undefined,
+            language: profile.language ?? undefined,
+            interests: profile.interests,
+            dislikes: profile.dislikes,
+            boundaries: profile.boundaries ?? undefined,
+            communicationStyle: profile.communicationStyle ?? undefined,
+            notes: profile.notes ?? undefined,
+          }
+        : undefined,
+      relationship: relationship
+        ? {
+            warmth: relationship.warmth,
+            familiarity: relationship.familiarity,
+            trust: relationship.trust,
+            mood: relationship.mood,
+            energy: relationship.energy,
+          }
+        : undefined,
+      conversationMood: formatMood(moodSignal),
+      botMood: describeBotMood(this.deps.memory.getMood(session.guildId)),
+      inVoice: true,
+      time: { now: Date.now(), timeZone },
+    });
+    messages[0] = {
+      role: 'system',
+      content:
+        (messages[0]?.content ?? '') +
+        `\n${runtime.identity.name} está escuchando a ${authorName} en vivo y el texto puede estar incompleto. Si la idea ya se entiende, respondé en una o dos frases cortas como en una llamada; si falta contexto, no inventes.`,
+    };
+    return this.deps.brain.chat({
+      sessionKey: `karakord:voice-spec:${session.guildId}:${session.channelId}`,
+      messages,
+      maxTokens: 160,
+      temperature: 0.7,
+      maxRetries: 0,
+      timeoutMs: 8_000,
+      signal,
+    });
+  }
+
+  /** Usa la especulación solo si el turno final conserva el sentido. */
+  private async takeSpeculation(
+    session: VoiceSession,
+    userId: string,
+    query: string,
+  ): Promise<BrainReply | null> {
+    const speculation = session.speculation;
+    if (!speculation || speculation.userId !== userId) return null;
+    const before = normalizeSpeculation(speculation.text);
+    const after = normalizeSpeculation(query);
+    const accepted =
+      after.startsWith(before) ||
+      before.startsWith(after) ||
+      wordOverlap(before, after) >= 0.7;
+    if (!accepted) {
+      speculation.controller.abort();
+      if (session.speculation === speculation) session.speculation = undefined;
+      this.deps.metrics.counter('karakord_voice_speculation_discarded_total');
+      return null;
+    }
+    const reply = await speculation.reply;
+    speculation.consumed = true;
+    if (session.speculation === speculation) session.speculation = undefined;
+    if (!reply || !reply.text.trim()) {
+      this.deps.metrics.counter('karakord_voice_speculation_discarded_total');
+      return null;
+    }
+    this.deps.metrics.counter('karakord_voice_speculation_used_total');
+    return reply;
   }
 
   private async processUtterance(
@@ -1302,6 +1522,10 @@ export class VoiceManager {
         quietMs,
       });
       if (floor.action === 'skip') {
+        if (session.speculation?.userId === userId) {
+          session.speculation.controller.abort();
+          session.speculation = undefined;
+        }
         this.deps.metrics.counter('karakord_voice_turn_skips_total');
         this.deps.logger.debug(
           { userId, reason: floor.reason, kind },
@@ -1311,6 +1535,9 @@ export class VoiceManager {
       }
       // Cada turno sustantivo invalida respuestas pendientes de turnos viejos.
       const epoch = ++session.turnEpoch;
+      // Si Sherpa ya alcanzó a cerrar una idea, aprovechamos esa respuesta.
+      const precomputedReply = await this.takeSpeculation(session, userId, query);
+      if (session.turnEpoch !== epoch) return;
       // Con STT en streaming el cierre de 450 ms ya es el silencio de turno.
       // Si es una llamada dirigida y no hay otro hablante, no se agrega espera.
       const alreadyQuiet =
@@ -1557,60 +1784,67 @@ export class VoiceManager {
         // guardar el turno en memoria, para no retrasar el contexto.
         streamPlayback = playback;
         playback.catch(() => undefined);
-        let streamedChars = 0;
-        let streamedText = '';
-        let replyQueued = false;
-        let failure: unknown;
-        let failed = false;
-        try {
-          try {
-            reply = await this.deps.brain.stream(request, (token) => {
-              streamedChars += token.length;
-              streamedText += token;
-              for (const chunk of chunker.push(token)) queue.push(chunk);
-            });
-          } catch (error) {
-            if (streamedChars > 0) {
-              this.deps.logger.warn(
-                { err: error, guildId: session.guildId, userId, chars: streamedChars },
-                'Stream de voz interrumpido; se conserva el texto ya generado',
-              );
-              reply = {
-                text: streamedText,
-                usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-                latencyMs: Date.now() - startedAt,
-                model: this.deps.settings.get().connections.ai.model,
-                streamed: true,
-              };
-            } else if (error instanceof BrainError && /sin contenido/i.test(error.message)) {
-              // DeepSeek puede gastar el presupuesto en razonamiento y devolver vacío.
-              reply = await this.deps.brain.chat({
-                ...request,
-                maxTokens: 900,
-                temperature: 0.6,
-              });
-              for (const chunk of chunker.push(reply.text)) queue.push(chunk);
-              replyQueued = true;
-            } else {
-              throw error;
-            }
-          }
-          if (!reply) throw new Error('El cerebro no devolvio respuesta de voz');
-          // Un proveedor puede ignorar stream=true o tenerlo apagado: no llama
-          // a onToken y hay que encolar la respuesta completa de una vez.
-          if (streamedChars === 0 && !replyQueued && reply.text) {
-            for (const chunk of chunker.push(reply.text)) queue.push(chunk);
-          }
-        } catch (error) {
-          failure = error;
-          failed = true;
-        } finally {
+        if (precomputedReply) {
+          reply = precomputedReply;
+          for (const chunk of chunker.push(reply.text)) queue.push(chunk);
           for (const chunk of chunker.flush()) queue.push(chunk);
           queue.close();
-        }
-        if (failed) {
-          await streamPlayback.catch(() => undefined);
-          throw failure;
+        } else {
+          let streamedChars = 0;
+          let streamedText = '';
+          let replyQueued = false;
+          let failure: unknown;
+          let failed = false;
+          try {
+            try {
+              reply = await this.deps.brain.stream(request, (token) => {
+                streamedChars += token.length;
+                streamedText += token;
+                for (const chunk of chunker.push(token)) queue.push(chunk);
+              });
+            } catch (error) {
+              if (streamedChars > 0) {
+                this.deps.logger.warn(
+                  { err: error, guildId: session.guildId, userId, chars: streamedChars },
+                  'Stream de voz interrumpido; se conserva el texto ya generado',
+                );
+                reply = {
+                  text: streamedText,
+                  usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+                  latencyMs: Date.now() - startedAt,
+                  model: this.deps.settings.get().connections.ai.model,
+                  streamed: true,
+                };
+              } else if (error instanceof BrainError && /sin contenido/i.test(error.message)) {
+                // DeepSeek puede gastar el presupuesto en razonamiento y devolver vacío.
+                reply = await this.deps.brain.chat({
+                  ...request,
+                  maxTokens: 900,
+                  temperature: 0.6,
+                });
+                for (const chunk of chunker.push(reply.text)) queue.push(chunk);
+                replyQueued = true;
+              } else {
+                throw error;
+              }
+            }
+            if (!reply) throw new Error('El cerebro no devolvio respuesta de voz');
+            // Un proveedor puede ignorar stream=true o tenerlo apagado: no llama
+            // a onToken y hay que encolar la respuesta completa de una vez.
+            if (streamedChars === 0 && !replyQueued && reply.text) {
+              for (const chunk of chunker.push(reply.text)) queue.push(chunk);
+            }
+          } catch (error) {
+            failure = error;
+            failed = true;
+          } finally {
+            for (const chunk of chunker.flush()) queue.push(chunk);
+            queue.close();
+          }
+          if (failed) {
+            await streamPlayback.catch(() => undefined);
+            throw failure;
+          }
         }
       } else {
         try {
@@ -1781,6 +2015,25 @@ export class VoiceManager {
     }, seconds * 1_000);
     session.idleTimer.unref?.();
   }
+}
+
+function normalizeSpeculation(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function wordOverlap(a: string, b: string): number {
+  const left = new Set(a.split(' ').filter(Boolean));
+  const right = new Set(b.split(' ').filter(Boolean));
+  if (left.size === 0 || right.size === 0) return 0;
+  let intersection = 0;
+  for (const word of left) if (right.has(word)) intersection += 1;
+  return intersection / new Set([...left, ...right]).size;
 }
 
 function cleanVoiceReply(text: string): string {
