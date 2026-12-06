@@ -47,7 +47,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '9';
+const TTS_PIPELINE_VERSION = '10';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 /** Supertonic no acepta velocidades menores a 0.7. */
@@ -78,7 +78,11 @@ export class TtsService {
     const script =
       options.prosody === false
         ? null
-        : humanizeSpeech(text, { style: options.style, maxChars: config.maxChars });
+        : humanizeSpeech(text, {
+            style: options.style,
+            maxChars: config.maxChars,
+            pauseInsertion: config.provider !== 'supertonic',
+          });
     const clean = sanitizeTtsText(script?.text ?? text, config.maxChars);
     if (!clean) throw new Error('No hay texto para sintetizar');
     const voice = overrideVoice ?? config.voice;
@@ -431,7 +435,7 @@ export class TtsService {
     speedOverride?: number,
   ): Promise<Buffer> {
     const base = (config.supertonicUrl ?? 'http://127.0.0.1:2710').replace(/\/+$/, '');
-    const speed = Math.max(SUPERTONIC_MIN_SPEED, speedOverride ?? 0.7);
+    const speed = Math.max(SUPERTONIC_MIN_SPEED, speedOverride ?? 0.8);
     // Un suspiro ocasional ayuda a que "cansada" no suene solo más lento.
     const expressive =
       speechStyle === 'tired' && !/<sigh>/i.test(text) ? `<sigh> ${text}` : text;

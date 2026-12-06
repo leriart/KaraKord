@@ -84,9 +84,8 @@ KARAKORD_TTS_SUPERTONIC_LANG=es
 ```
 
 El servidor usa `--steps 6` por defecto. Más pasos mejoran levemente el detalle
-a cambio de latencia. La velocidad de habla queda fija en `0.7`, el mínimo nativo de Supertonic, y
-no se deriva del estilo: el tono puede cambiar entre turnos, pero el ritmo no. Supertonic no acepta menos de `0.7`; no se estira después para no meter
-artefactos. Antes de convertir a Opus se recortan
+a cambio de latencia. La velocidad de habla queda fija en `0.8` y no se deriva del estilo: el tono puede cambiar entre turnos, pero el ritmo no. Supertonic no acepta menos de `0.7`; `0.8` sigue siendo un ritmo pausado y
+natural, sin estiramiento artificial. Antes de convertir a Opus se recortan
 los silencios de los bordes, se nivela el RMS y se aplican fades cortos para
 evitar clics entre frases.
 
@@ -157,6 +156,11 @@ Si preferís Vosk, instalá `/opt/vosk` con `vosk-model-small-es-0.42`, usá
 nombre viejo `KARAKORD_STT_VOSK_URL` sigue aceptándose como fallback de
 `KARAKORD_STT_STREAMING_URL`.
 
+El servidor usa `modified_beam_search` con 4 caminos activos y alinea los
+bytes PCM entre paquetes TCP para no perder muestras. Como Sherpa no expone una
+confianza acústica por palabra, KaraKord estima una confianza conservadora: si
+el final queda vacío, es muy corto o parece basura, cae al STT por lotes.
+
 Con streaming activo, el fin de turno baja a ~450 ms (en vez de 600 ms) y la
 respuesta no espera la llamada de STT por lotes. Si el motor falla, tarda más de
 lo configurado o devuelve baja confianza, KaraKord cae automáticamente al STT
@@ -206,8 +210,8 @@ ejemplo `/app/data/voices/es_MX-claude-high.onnx` y
 Por defecto, en una llamada de voz el modelo ya no tiene que terminar toda la
 respuesta para que se escuche. KaraKord corta el texto en frases a medida que
 llegan los tokens, sintetiza cada frase y encadena la reproducción: mientras
-suena la frase 1 se sintetiza la 2, así que el audio empieza con la primera y
-normalmente no hay una pausa de TTS entre frases.
+suena el primer párrafo se sintetiza el siguiente, así que el audio empieza con
+el primero y normalmente no hay una pausa de TTS entre párrafos.
 
 ```env
 # true por defecto. false = esperar la respuesta completa (comportamiento viejo).
@@ -215,10 +219,11 @@ KARAKORD_VOICE_STREAMING=true
 ```
 
 También se puede apagar desde **Dashboard → Voz → Hablar mientras genera
-(streaming)**. El corte es por frases (`.` `?` `!` `…`, saltos de línea y comas
-cuando la frase es muy larga), no por token: así el TTS no recibe fragmentos
-sin entonación. Las directivas internas (`[[leave]]`, `[[...]]`) y `NO_REPLY` se
-descartan antes de sintetizar.
+(streaming)**. El corte es por párrafo (línea vacía) y, si un párrafo supera los
+320 caracteres, por la última frase que entre en ese límite. No se corta por
+token ni por cada frase: así la intensidad y el ritmo se calculan por bloque y
+el TTS no recibe fragmentos sin entonación. Las directivas internas
+(`[[leave]]`, `[[...]]`) y `NO_REPLY` se descartan antes de sintetizar.
 
 Si el proveedor de IA ignora `stream=true`, KaraKord detecta que no hubo
 tokens y sintetiza la respuesta completa como antes. Si el proveedor de TTS no

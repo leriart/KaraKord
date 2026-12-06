@@ -11,6 +11,11 @@ export type SpeechStyle = 'neutral' | 'warm' | 'excited' | 'tired' | 'serious';
 export interface HumanizeSpeechOptions {
   style?: SpeechStyle;
   maxChars?: number;
+  /**
+   * Inserta comas y pausas heurísticas. Se puede desactivar para un TTS que ya
+   * interpreta bien la puntuación original.
+   */
+  pauseInsertion?: boolean;
 }
 
 export interface SpeechScript {
@@ -106,7 +111,7 @@ export function humanizeSpeech(text: string, options: HumanizeSpeechOptions = {}
   if (!clean) return speech;
 
   clean = expandAbbreviations(clean);
-  clean = insertPauses(clean);
+  if (options.pauseInsertion !== false) clean = insertPauses(clean);
   clean = normalizePunctuation(clean);
   clean = applyMaxChars(clean, options.maxChars);
 

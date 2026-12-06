@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createServer, type Server, type Socket } from 'node:net';
-import { Pcm48StereoDownsampler, StreamingSttSession } from '../src/voice/streamingStt.js';
+import {
+  Pcm48StereoDownsampler,
+  StreamingSttSession,
+  estimateTranscriptConfidence,
+} from '../src/voice/streamingStt.js';
 
 function stereoFrame(left: number, right: number): Buffer {
   const frame = Buffer.alloc(4);
@@ -54,6 +58,15 @@ async function startFakeVosk(): Promise<{ server: Server; port: number }> {
   if (!address || typeof address === 'string') throw new Error('sin puerto');
   return { server, port: address.port };
 }
+
+describe('estimateTranscriptConfidence', () => {
+  it('baja la confianza de finales vacíos, cortos o repetidos', () => {
+    expect(estimateTranscriptConfidence('')).toBe(0);
+    expect(estimateTranscriptConfidence('Eh')).toBeLessThan(0.45);
+    expect(estimateTranscriptConfidence('jajajajajaja')).toBeLessThan(0.8);
+    expect(estimateTranscriptConfidence('Hola, ¿cómo estás?')).toBeGreaterThan(0.9);
+  });
+});
 
 describe('StreamingSttSession', () => {
   it('recibe el final por TCP y calcula confianza', async () => {

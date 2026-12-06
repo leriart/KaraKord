@@ -42,7 +42,9 @@ export class SttService {
   }
 
   /** Abre una sesión de STT en streaming por utterance. */
-  openStream(options: { onPartial?: (text: string) => void } = {}): StreamingSttSession | null {
+  openStream(
+    options: { onPartial?: (text: string) => void; hotwords?: string } = {},
+  ): StreamingSttSession | null {
     if (!this.streamingEnabled) return null;
     const config = this.options.getConfig();
     return new StreamingSttSession({
@@ -51,6 +53,9 @@ export class SttService {
       providerLabel:
         config.streamingProvider === 'sherpa' ? 'sherpa-stream' : 'vosk-stream',
       ...(options.onPartial ? { onPartial: options.onPartial } : {}),
+      ...(config.streamingProvider === 'sherpa' && options.hotwords?.trim()
+        ? { hotwords: options.hotwords.trim() }
+        : {}),
     });
   }
 

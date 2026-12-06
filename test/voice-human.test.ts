@@ -100,6 +100,16 @@ describe('prosody', () => {
     expect(contrast.text).toContain(', pero');
   });
 
+  it('permite conservar la puntuación original sin pausas extra', () => {
+    const natural = humanizeSpeech('Oye ven q tenemos xq hablar', {
+      style: 'warm',
+      pauseInsertion: false,
+    });
+    expect(natural.text).not.toContain('Oye,');
+    expect(natural.text).toContain('que tenemos');
+    expect(natural.text).toContain('porque hablar');
+  });
+
   it('devuelve parametros Edge validos para todos los estilos', () => {
     const styles: SpeechStyle[] = ['neutral', 'warm', 'excited', 'tired', 'serious'];
     const results = styles.map((style) => humanizeSpeech('Hola, ¿cómo estás?', { style }));

@@ -22,7 +22,7 @@ export interface VoicePlan {
  * Velocidad única de Supertonic. No se deriva del estilo: el tono puede
  * cambiar entre turnos, pero el ritmo se mantiene estable.
  */
-const CONSTANT_SPEED = 0.7;
+const CONSTANT_SPEED = 0.8;
 
 /**
  * Una risa, un insulto, una queja o una muestra de cariño justifican cambiar

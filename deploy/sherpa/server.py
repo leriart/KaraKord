@@ -33,24 +33,68 @@ class SherpaState:
 class SherpaHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
         state: SherpaState = self.server.state  # type: ignore[attr-defined]
-        stream = state.recognizer.create_stream()
-        last_partial = ""
         self.request.settimeout(60)
+
+        # Header opcional antes del PCM:
+        # {"type":"config","hotwords":"Nombre Apodo"} + "\n"
+        first = self.request.recv(8192)
+        if not first:
+            return
+        hotwords = ""
+        pending = first
+        if first.lstrip().startswith(b"{"):
+            buffer = first
+            while b"\n" not in buffer and len(buffer) < 8192:
+                chunk = self.request.recv(8192)
+                if not chunk:
+                    break
+                buffer += chunk
+            line, separator, rest = buffer.partition(b"\n")
+            try:
+                config = json.loads(line)
+                hotwords = str(config.get("hotwords", "")).strip()
+                pending = rest if separator else b""
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pending = buffer
+
+        stream = state.recognizer.create_stream(hotwords=hotwords or None)
+        last_partial = ""
+        pcm_remainder = b""
+
+        def feed(data: bytes) -> None:
+            nonlocal last_partial, pcm_remainder
+            if not data:
+                return
+            # TCP puede partir un int16 en dos paquetes (o dejar el header y
+            # el audio en el mismo recv). Mantenemos el byte impar pendiente.
+            payload = pcm_remainder + data
+            if len(payload) % 2:
+                pcm_remainder = payload[-1:]
+                payload = payload[:-1]
+            else:
+                pcm_remainder = b""
+            if not payload:
+                return
+            samples = np.frombuffer(payload, dtype=np.int16).astype(np.float32) / 32768.0
+            stream.accept_waveform(state.sample_rate, samples)
+            with state.lock:
+                while state.recognizer.is_ready(stream):
+                    state.recognizer.decode_stream(stream)
+                text = state.recognizer.get_result(stream)
+            if text != last_partial:
+                last_partial = text
+                if text.strip():
+                    self.send({"type": "partial", "text": text})
+
         try:
             while True:
+                if pending:
+                    feed(pending)
+                    pending = b""
                 data = self.request.recv(8192)
                 if not data:
                     break
-                samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
-                stream.accept_waveform(state.sample_rate, samples)
-                with state.lock:
-                    while state.recognizer.is_ready(stream):
-                        state.recognizer.decode_stream(stream)
-                    text = state.recognizer.get_result(stream)
-                if text != last_partial:
-                    last_partial = text
-                    if text.strip():
-                        self.send({"type": "partial", "text": text})
+                pending = data
         except (socket.timeout, ConnectionResetError, BrokenPipeError, OSError):
             pass
         finally:
@@ -109,7 +153,8 @@ def main() -> int:
         sample_rate=args.sample_rate,
         feature_dim=80,
         enable_endpoint_detection=False,
-        decoding_method="greedy_search",
+        decoding_method="modified_beam_search",
+        max_active_paths=4,
     )
     logging.info("Modelo cargado en %.2f s", time.time() - started)
 

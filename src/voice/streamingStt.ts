@@ -11,6 +11,8 @@ import { createConnection, type Socket } from 'node:net';
 export interface StreamingSttOptions {
   /** `host:puerto` o `tcp://host:puerto`. */
   url: string;
+  /** Palabras o nombres que el reconocedor debe favorecer (separados por espacios). */
+  hotwords?: string;
   /** Tiempo máximo para recibir el final al cerrar la sesión. */
   timeoutMs?: number;
   /** Se llama con cada transcripción parcial, útil para diagnósticos. */
@@ -73,12 +75,30 @@ export class Pcm48StereoDownsampler {
   }
 }
 
+/**
+ * El modelo de Sherpa no expone una confianza acústica por palabra. Usamos una
+ * estimación conservadora para que los finales vacíos, de una sola palabra o
+ * con basura caigan al STT por lotes en vez de tomarse como verdad.
+ */
+export function estimateTranscriptConfidence(text: string): number {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return 0;
+  const words = clean.split(' ').filter(Boolean);
+  if (clean.length < 4) return 0.2;
+  if (words.length < 2) return 0.5;
+  if (clean.length < 8) return 0.55;
+  if (/(.)\1{5,}/u.test(clean)) return 0.5;
+  if (/[^\p{L}\p{N}\s.,!?¿¡'’"-]/u.test(clean)) return 0.5;
+  return 0.95;
+}
+
 export class StreamingSttSession {
   private readonly socket: Socket;
   private readonly downsampler = new Pcm48StereoDownsampler();
   private readonly timeoutMs: number;
   private readonly onPartial?: (text: string) => void;
   private readonly providerLabel: string;
+  private readonly hotwords?: string;
   private readonly createdAt = Date.now();
   private buffer = '';
   private partial = '';
@@ -96,12 +116,18 @@ export class StreamingSttSession {
     this.timeoutMs = Math.max(200, options.timeoutMs ?? 1_500);
     this.onPartial = options.onPartial;
     this.providerLabel = options.providerLabel ?? 'vosk-stream';
+    this.hotwords = options.hotwords?.trim().slice(0, 500) || undefined;
     const { host, port } = parseUrl(options.url);
     this.donePromise = new Promise((resolve) => {
       this.resolveDone = resolve;
     });
     this.socket = createConnection({ host, port });
     this.socket.setNoDelay(true);
+    // El servidor acepta un header JSON opcional antes del PCM. Se escribe
+    // primero para que el orden se mantenga aunque el socket aún conecte.
+    if (this.hotwords) {
+      this.socket.write(`${JSON.stringify({ type: 'config', hotwords: this.hotwords })}\n`);
+    }
     this.socket.on('data', (chunk: Buffer) => this.receive(chunk));
     this.socket.on('error', (error: Error) => {
       this.failed = error;
@@ -211,7 +237,9 @@ export class StreamingSttSession {
       confidences.length > 0
         ? confidences.reduce((sum, value) => sum + value, 0) / confidences.length
         : 0;
-    const confidence = this.lastConfidence ?? measured;
+    const measuredConfidence =
+      this.lastConfidence ?? (confidences.length > 0 ? measured : 1);
+    const confidence = Math.min(measuredConfidence, estimateTranscriptConfidence(text));
     const started = this.finishStartedAt || this.createdAt;
     this.resolveDone?.({
       text,
