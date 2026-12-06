@@ -27,6 +27,7 @@ class SupertonicState:
     styles: dict[str, Any]
     steps: int
     silence_duration: float
+    max_chunk_length: int
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -71,6 +72,7 @@ class Handler(BaseHTTPRequestHandler):
                     speed=speed,
                     total_steps=state.steps,
                     silence_duration=state.silence_duration,
+                    max_chunk_length=state.max_chunk_length,
                 )
             samples = np.asarray(wav).reshape(-1)
             buffer = io.BytesIO()
@@ -112,8 +114,9 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2710)
     parser.add_argument("--threads", type=int, default=2)
-    parser.add_argument("--steps", type=int, default=6)
+    parser.add_argument("--steps", type=int, default=5)
     parser.add_argument("--silence-duration", type=float, default=0.05)
+    parser.add_argument("--max-chunk-length", type=int, default=100)
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args()
 
@@ -141,12 +144,14 @@ def main() -> int:
     server.state.styles = {}  # type: ignore[attr-defined]
     server.state.steps = max(1, min(16, args.steps))  # type: ignore[attr-defined]
     server.state.silence_duration = max(0.0, min(1.0, args.silence_duration))  # type: ignore[attr-defined]
+    server.state.max_chunk_length = max(20, min(300, args.max_chunk_length))  # type: ignore[attr-defined]
     logging.info(
-        "Supertonic escuchando en %s:%s (steps=%d, silence=%.2fs)",
+        "Supertonic escuchando en %s:%s (steps=%d, silence=%.2fs, max_chunk=%d)",
         args.host,
         args.port,
         server.state.steps,
         server.state.silence_duration,
+        server.state.max_chunk_length,
     )
     try:
         server.serve_forever()

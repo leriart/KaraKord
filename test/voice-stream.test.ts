@@ -44,6 +44,12 @@ describe('SpeechChunker', () => {
     expect(chunker.flush()).toEqual(['Otro párrafo']);
   });
 
+  it('emite la primera frase antes de cerrar el párrafo', () => {
+    const chunker = new SpeechChunker({ paragraphMode: true, eagerFirstChunk: true });
+    expect(chunker.push('Primera frase completa. ')).toEqual(['Primera frase completa.']);
+    expect(chunker.push('Segunda frase.\n\n')).toEqual(['Segunda frase.']);
+  });
+
   it('junta frases cortas para no cambiar de tono en cada una', () => {
     const chunker = new SpeechChunker();
     expect(chunker.push('Hola. ')).toEqual([]);

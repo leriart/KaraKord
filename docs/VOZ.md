@@ -57,7 +57,7 @@ es multihablante, define `KARAKORD_TTS_PIPER_SPEAKER`.
 Supertonic 3 es un TTS local de ~99M parámetros con 31 idiomas, 10 voces
 (`F1`–`F5`, `M1`–`M5`) y etiquetas de expresión como `<laugh>`, `<breath>` y
 `<sigh>`. En el VPS usa ~520 MB de RAM y genera una frase corta en ~1 s
-(steps=6). Es una alternativa local a Edge cuando importa la privacidad o la
+(steps=5). Es una alternativa local a Edge cuando importa la privacidad o la
 expresión, no solo la latencia.
 
 ```bash
@@ -83,8 +83,9 @@ KARAKORD_TTS_SUPERTONIC_VOICE=F1
 KARAKORD_TTS_SUPERTONIC_LANG=es
 ```
 
-El servidor usa `--steps 6` por defecto. Más pasos mejoran levemente el detalle
-a cambio de latencia. La velocidad de habla queda fija en `0.8` y no se deriva del estilo: el tono puede cambiar entre turnos, pero el ritmo no. Supertonic no acepta menos de `0.7`; `0.8` sigue siendo un ritmo pausado y
+El servidor usa `--steps 5` y `--max-chunk-length 100` por defecto: los bloques
+cortos evitan que el modelo repita palabras ("me me", "yo yo") en frases largas.
+Más pasos mejoran levemente el detalle a cambio de latencia. La velocidad de habla queda fija en `0.8` y no se deriva del estilo: el tono puede cambiar entre turnos, pero el ritmo no. Supertonic no acepta menos de `0.7`; `0.8` sigue siendo un ritmo pausado y
 natural, sin estiramiento artificial. Antes de convertir a Opus se recortan
 los silencios de los bordes, se nivela el RMS y se aplican fades cortos para
 evitar clics entre frases.
@@ -208,10 +209,10 @@ ejemplo `/app/data/voices/es_MX-claude-high.onnx` y
 ## 3.1. Respuesta incremental (hablar mientras genera)
 
 Por defecto, en una llamada de voz el modelo ya no tiene que terminar toda la
-respuesta para que se escuche. KaraKord corta el texto en frases a medida que
-llegan los tokens, sintetiza cada frase y encadena la reproducción: mientras
-suena el primer párrafo se sintetiza el siguiente, así que el audio empieza con
-el primero y normalmente no hay una pausa de TTS entre párrafos.
+respuesta para que se escuche. KaraKord emite la primera frase en cuanto está
+lista para arrancar rápido; después agrupa el resto por párrafo y encadena la
+reproducción: mientras suena un bloque se sintetiza el siguiente, así que
+normalmente no hay una pausa de TTS entre párrafos.
 
 ```env
 # true por defecto. false = esperar la respuesta completa (comportamiento viejo).

@@ -30,6 +30,8 @@ export interface SpeechChunkerOptions {
    * calculan por párrafo.
    */
   paragraphMode?: boolean;
+  /** En modo párrafo, emite la primera frase en cuanto está lista. */
+  eagerFirstChunk?: boolean;
 }
 
 /**
@@ -93,12 +95,14 @@ export class SpeechChunker {
   private readonly minChars: number;
   private readonly maxChars: number;
   private readonly paragraphMode: boolean;
+  private readonly eagerFirstChunk: boolean;
 
   constructor(options: SpeechChunkerOptions = {}) {
     this.firstMinChars = Math.max(1, options.firstMinChars ?? 14);
     this.minChars = Math.max(1, options.minChars ?? 24);
     this.maxChars = Math.max(this.minChars, options.maxChars ?? 180);
     this.paragraphMode = options.paragraphMode ?? false;
+    this.eagerFirstChunk = options.eagerFirstChunk ?? false;
   }
 
   /** Añade texto y devuelve los trozos listos para sintetizar. */
@@ -171,12 +175,20 @@ export class SpeechChunker {
     // Modo párrafo: no cortar en cada punto. Se espera a la línea vacía o al
     // límite duro para que el TTS procese varias frases juntas.
     if (this.paragraphMode) {
+      // La primera frase sale antes para que la respuesta no espere a que se
+      // cierre todo el párrafo. Después se agrupa por párrafo.
+      if (this.eagerFirstChunk && !this.emittedAny) {
+        // Primera frase completa: es suficientemente corta para empezar antes
+        // y suficientemente larga para cubrir la síntesis del bloque siguiente.
+        SENTENCE_END_RE.lastIndex = 0;
+        for (let match = SENTENCE_END_RE.exec(text); match; match = SENTENCE_END_RE.exec(text)) {
+          const end = match.index + match[0].length;
+          if (end >= this.firstMinChars && end <= this.maxChars + 24) return end;
+        }
+      }
       // Un párrafo termina en una línea vacía, no en cada salto de línea.
       const paragraph = /\n\s*\n/.exec(text);
-      if (paragraph) {
-        const end = paragraph.index + paragraph[0].length;
-        if (end >= minSentence) return end;
-      }
+      if (paragraph) return paragraph.index + paragraph[0].length;
       if (text.length >= this.maxChars) {
         let sentenceEnd = -1;
         SENTENCE_END_RE.lastIndex = 0;
