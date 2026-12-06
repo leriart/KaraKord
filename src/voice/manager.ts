@@ -1796,7 +1796,7 @@ export class VoiceManager {
         streamingHandled = true;
         const startedAt = Date.now();
         const queue = new AsyncTextQueue();
-        const chunker = new SpeechChunker();
+        const chunker = new SpeechChunker({ paragraphMode: true, maxChars: 320 });
         botSpeechStartedAtRef = Date.now();
         const playback = this.speakStreamed(session, queue, speechPlan, epoch);
         // La reproduccion sigue en paralelo; se espera mas abajo, despues de

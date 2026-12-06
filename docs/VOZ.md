@@ -84,10 +84,9 @@ KARAKORD_TTS_SUPERTONIC_LANG=es
 ```
 
 El servidor usa `--steps 6` por defecto. Más pasos mejoran levemente el detalle
-a cambio de latencia. La velocidad de habla queda fija en `0.5` (mitad de velocidad) y no se deriva
-del estilo: el tono puede cambiar entre turnos, pero el ritmo no. Supertonic
-solo acepta hasta `0.7` de forma nativa, así que para llegar a `0.5` se estira
-con `rubberband` (tempo 0.8) después de sintetizar. Antes de convertir a Opus se recortan
+a cambio de latencia. La velocidad de habla queda fija en `0.7`, el mínimo nativo de Supertonic, y
+no se deriva del estilo: el tono puede cambiar entre turnos, pero el ritmo no. Supertonic no acepta menos de `0.7`; no se estira después para no meter
+artefactos. Antes de convertir a Opus se recortan
 los silencios de los bordes, se nivela el RMS y se aplican fades cortos para
 evitar clics entre frases.
 

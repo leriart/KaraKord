@@ -33,6 +33,17 @@ describe('SpeechChunker', () => {
     expect(chunker.flush()).toEqual(['Me alegro']);
   });
 
+  it('agrupa las frases de un párrafo en un solo trozo', () => {
+    const chunker = new SpeechChunker({ paragraphMode: true });
+    expect(chunker.push('Primera frase. ')).toEqual([]);
+    expect(chunker.push('Segunda frase. ')).toEqual([]);
+    expect(chunker.push('Tercera frase.\n\n')).toEqual([
+      'Primera frase. Segunda frase. Tercera frase.',
+    ]);
+    expect(chunker.push('Otro párrafo')).toEqual([]);
+    expect(chunker.flush()).toEqual(['Otro párrafo']);
+  });
+
   it('junta frases cortas para no cambiar de tono en cada una', () => {
     const chunker = new SpeechChunker();
     expect(chunker.push('Hola. ')).toEqual([]);

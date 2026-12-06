@@ -24,6 +24,12 @@ export interface SpeechChunkerOptions {
   minChars?: number;
   /** Longitud maxima de un trozo antes de cortar por espacio. */
   maxChars?: number;
+  /**
+   * Agrupa oraciones hasta el final del párrafo (línea vacía) en vez de
+   * sintetizar cada frase por separado. Así la intensidad y el ritmo se
+   * calculan por párrafo.
+   */
+  paragraphMode?: boolean;
 }
 
 /**
@@ -86,11 +92,13 @@ export class SpeechChunker {
   private readonly firstMinChars: number;
   private readonly minChars: number;
   private readonly maxChars: number;
+  private readonly paragraphMode: boolean;
 
   constructor(options: SpeechChunkerOptions = {}) {
     this.firstMinChars = Math.max(1, options.firstMinChars ?? 14);
     this.minChars = Math.max(1, options.minChars ?? 24);
     this.maxChars = Math.max(this.minChars, options.maxChars ?? 180);
+    this.paragraphMode = options.paragraphMode ?? false;
   }
 
   /** Añade texto y devuelve los trozos listos para sintetizar. */
@@ -158,9 +166,35 @@ export class SpeechChunker {
 
   /** Posicion de corte o -1 si aun no conviene emitir. */
   private boundary(text: string): number {
+    const minSentence = this.emittedAny ? this.minChars : this.firstMinChars;
+
+    // Modo párrafo: no cortar en cada punto. Se espera a la línea vacía o al
+    // límite duro para que el TTS procese varias frases juntas.
+    if (this.paragraphMode) {
+      // Un párrafo termina en una línea vacía, no en cada salto de línea.
+      const paragraph = /\n\s*\n/.exec(text);
+      if (paragraph) {
+        const end = paragraph.index + paragraph[0].length;
+        if (end >= minSentence) return end;
+      }
+      if (text.length >= this.maxChars) {
+        let sentenceEnd = -1;
+        SENTENCE_END_RE.lastIndex = 0;
+        for (let match = SENTENCE_END_RE.exec(text); match; match = SENTENCE_END_RE.exec(text)) {
+          const end = match.index + match[0].length;
+          if (end > this.maxChars) break;
+          sentenceEnd = end;
+        }
+        if (sentenceEnd >= minSentence) return sentenceEnd;
+        const window = text.slice(0, this.maxChars);
+        const space = window.lastIndexOf(' ');
+        return space >= this.minChars ? space + 1 : this.maxChars;
+      }
+      return -1;
+    }
+
     // 1) Fin de frase seguido de espacio: maxima naturalidad y baja latencia.
     SENTENCE_END_RE.lastIndex = 0;
-    const minSentence = this.emittedAny ? this.minChars : this.firstMinChars;
     for (let match = SENTENCE_END_RE.exec(text); match; match = SENTENCE_END_RE.exec(text)) {
       const end = match.index + match[0].length;
       if (end > this.maxChars + 24) break;

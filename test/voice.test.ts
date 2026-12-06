@@ -136,8 +136,6 @@ describe('TtsService', () => {
     expect(result.provider).toBe('supertonic');
     expect(calls.some((args) => args.some((arg) => arg.includes('volumedetect')))).toBe(true);
     expect(calls.some((args) => args.includes('-af') && args.join(' ').includes('volume=5.00dB'))).toBe(true);
-    expect(calls.some((args) => args.includes('-af') && args.join(' ').includes('rubberband=tempo=0.800'))).toBe(true);
-
     await service.synthesize('Otra frase', undefined, { style: 'excited', speed: 0.94 });
     expect(body.speed).toBe(0.94);
   });

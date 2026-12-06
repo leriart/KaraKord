@@ -47,10 +47,10 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '7';
+const TTS_PIPELINE_VERSION = '9';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
-/** Supertonic no acepta velocidades menores a 0.7; para 0.5 se estira después. */
+/** Supertonic no acepta velocidades menores a 0.7. */
 const SUPERTONIC_MIN_SPEED = 0.7;
 
 export class TtsService {
@@ -144,7 +144,7 @@ export class TtsService {
         // voz no suba y baje a mitad de una respuesta.
         const filters =
           config.provider === 'supertonic'
-            ? await this.supertonicFilters(inputPath, config, options.speed)
+            ? await this.supertonicFilters(inputPath, config)
             : undefined;
         const convertArgs = [
           '-y',
@@ -387,25 +387,13 @@ export class TtsService {
    * hacia -21 dB de media, con limitador para no saturar. La ganancia fija (en
    * vez de un normalizador dinámico) mantiene el mismo nivel entre frases.
    */
-  private async supertonicFilters(
-    inputPath: string,
-    config: TtsConfig,
-    requestedSpeed?: number,
-  ): Promise<string> {
+  private async supertonicFilters(inputPath: string, config: TtsConfig): Promise<string> {
     // Supertonic deja ~0.4 s al inicio y ~0.7 s al final de cada frase. Ese
     // silencio hacía que el ritmo se sintiera lento e irregular; se recorta
     // solo en los bordes, sin tocar las pausas internas.
     const trim =
       'silenceremove=start_periods=1:start_duration=0.02:start_threshold=-50dB';
     const trimmed = `${trim},highpass=f=70,areverse,${trim},areverse`;
-    const requested = requestedSpeed ?? 0.5;
-    // Supertonic llega hasta 0.7. Para 0.5 se sintetiza a 0.7 y se estira
-    // con rubberband, que conserva mejor el formante que atempo.
-    const tempo = requested < SUPERTONIC_MIN_SPEED ? Math.max(0.8, requested / SUPERTONIC_MIN_SPEED) : 1;
-    const stretched =
-      tempo < 0.999
-        ? `${trimmed},rubberband=tempo=${tempo.toFixed(3)}:formant=preserved`
-        : trimmed;
     const probe = await this.runner(
       config.ffmpeg,
       [
@@ -414,7 +402,7 @@ export class TtsService {
         '-i',
         inputPath,
         '-af',
-        `${stretched},volumedetect`,
+        `${trimmed},volumedetect`,
         '-f',
         'null',
         '-',
@@ -429,12 +417,12 @@ export class TtsService {
     const gain = Math.max(-12, Math.min(18, -21 - mean));
     // Fades cortos para que los bordes de cada trozo no hagan clic al
     // encadenarse en Discord.
-    return `${stretched},volume=${gain.toFixed(2)}dB,alimiter=limit=0.75:level=false,afade=t=in:st=0:d=0.012,areverse,afade=t=in:st=0:d=0.012,areverse`;
+    return `${trimmed},volume=${gain.toFixed(2)}dB,alimiter=limit=0.75:level=false,afade=t=in:st=0:d=0.012,areverse,afade=t=in:st=0:d=0.012,areverse`;
   }
 
   /**
    * TTS local Supertonic 3. El servidor mantiene el modelo cargado y devuelve
-   * WAV; acá se mapea el estilo de Asistente a velocidad y etiquetas de expresión.
+   * WAV; la velocidad es fija y el estilo solo aporta etiquetas de expresión.
    */
   private async supertonic(
     text: string,
@@ -443,8 +431,7 @@ export class TtsService {
     speedOverride?: number,
   ): Promise<Buffer> {
     const base = (config.supertonicUrl ?? 'http://127.0.0.1:2710').replace(/\/+$/, '');
-    const requestedSpeed = speedOverride ?? 0.5;
-    const speed = Math.max(SUPERTONIC_MIN_SPEED, requestedSpeed);
+    const speed = Math.max(SUPERTONIC_MIN_SPEED, speedOverride ?? 0.7);
     // Un suspiro ocasional ayuda a que "cansada" no suene solo más lento.
     const expressive =
       speechStyle === 'tired' && !/<sigh>/i.test(text) ? `<sigh> ${text}` : text;
