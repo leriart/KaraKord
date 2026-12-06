@@ -56,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
             voice = str(payload.get("voice", "F1")).strip() or "F1"
             lang = str(payload.get("lang", "es")).strip() or "es"
             speed = float(payload.get("speed", 1.0))
-            speed = max(0.5, min(2.0, speed))
+            speed = max(0.7, min(2.0, speed))
             state: SupertonicState = self.server.state  # type: ignore[attr-defined]
             with state.lock:
                 style = state.styles.get(voice)
