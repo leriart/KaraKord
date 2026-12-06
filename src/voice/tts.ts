@@ -118,7 +118,7 @@ export class TtsService {
           format = sniffFormat(audio);
           break;
         case 'abacus':
-          audio = await this.abacus(clean, config, voice);
+          audio = await this.abacus(clean, config, voice, options.style);
           format = sniffFormat(audio);
           break;
         default:
@@ -309,12 +309,17 @@ export class TtsService {
    * `modalities: ["text", "audio"]`. La respuesta trae el audio en base64
    * dentro de `choices[0].message.audio.data`.
    */
-  private async abacus(text: string, config: TtsConfig, voice: string): Promise<Buffer> {
+  private async abacus(
+    text: string,
+    config: TtsConfig,
+    voice: string,
+    speechStyle?: SpeechStyle,
+  ): Promise<Buffer> {
     if (!config.httpUrl) throw new Error('Falta KARAKORD_TTS_HTTP_URL');
     if (!config.httpToken) throw new Error('Falta KARAKORD_TTS_HTTP_TOKEN (API key de Abacus)');
     const model =
       config.httpModel && config.httpModel !== 'tts-1' ? config.httpModel : 'gpt-audio-mini';
-    const style = config.abacusStyle?.trim();
+    const style = config.abacusStyle?.trim() || abacusStyleFor(speechStyle);
     const instruction = style
       ? `Decí el siguiente texto ${style}, sin agregar nada:\n\n${text}`
       : `Lee el siguiente texto en voz alta, sin agregar nada más:\n\n${text}`;
@@ -428,6 +433,22 @@ function validEdgeValue(value: string, unit: '%' | 'Hz', fallback: string): stri
   return new RegExp(`^[+-]\\d+(?:\\.\\d+)?${unit === '%' ? '%' : 'Hz'}$`).test(value)
     ? value
     : fallback;
+}
+
+/** Instrucción de tono para proveedores que aceptan estilo en el prompt (Abacus). */
+function abacusStyleFor(style?: SpeechStyle): string | undefined {
+  switch (style) {
+    case 'warm':
+      return 'con una voz cálida, cercana y pausada';
+    case 'excited':
+      return 'con una voz animada y sonriente';
+    case 'tired':
+      return 'con una voz cansada y suave';
+    case 'serious':
+      return 'con una voz seria y pausada';
+    default:
+      return undefined;
+  }
 }
 
 export function sanitizeTtsText(text: string, maxChars = 500): string {

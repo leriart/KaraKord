@@ -64,7 +64,7 @@ Está pensado para correr 24/7 en un VPS pequeño:
 | Visión | Ve imágenes, stickers, emojis personalizados y GIFs; convierte animaciones al primer frame cuando hace falta. |
 | Medios | GIFs locales u Openverse sin API key, memes con memegen.link o plantillas locales. |
 | Memoria | Perfiles, hechos con confianza y caducidad, relaciones, compromisos, episodios, notas y recall híbrido. |
-| Voz | TTS Piper/Edge/ElevenLabs/HTTP, STT whisper.cpp/HTTP, barge-in, prosodia, música local, soundboard y resumen de llamadas. |
+| Voz | TTS Piper/Edge/ElevenLabs/HTTP, STT whisper.cpp/HTTP, respuesta incremental mientras genera, llamadas multi-hablante con timestamps y turnos, barge-in con margen, prosodia emocional, puente MD→VC, música local, soundboard y resumen de llamadas. |
 | Comunidad | Hilos, encuestas nativas, pins, reenvíos e invitaciones. |
 | Dashboard | Resumen, servidores, conexiones, modelos, identidad, humanidad, agente, acceso, canales, memoria, voz, seguridad, logs y playground. |
 

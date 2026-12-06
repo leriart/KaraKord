@@ -176,6 +176,9 @@ export const envSchema = z.object({
   KARAKORD_VOICE_IDLE_TIMEOUT_SECONDS: intFromEnv(120, 10),
   KARAKORD_VOICE_BARGE_IN: boolFromEnv.default(true),
   KARAKORD_VOICE_RESPOND_TO_ALL: boolFromEnv.default(false),
+  KARAKORD_VOICE_STREAMING: boolFromEnv.default(true),
+  KARAKORD_VOICE_TURN_QUIET_MS: intFromEnv(900, 200),
+  KARAKORD_VOICE_DM_ANNOUNCE: boolFromEnv.default(true),
   KARAKORD_VOICE_MIN_RMS: numberFromEnv(0.012),
   KARAKORD_VOICE_MIN_SPEECH_RATIO: numberFromEnv(0.12),
   KARAKORD_VOICE_MAX_UTTERANCE_SECONDS: intFromEnv(45, 5),
@@ -212,6 +215,9 @@ export interface VoiceConfig {
   readonly idleTimeoutSeconds: number;
   readonly bargeIn: boolean;
   readonly respondToAll: boolean;
+  readonly streaming: boolean;
+  readonly turnQuietMs: number;
+  readonly dmAnnounce: boolean;
   readonly minRms: number;
   readonly minSpeechRatio: number;
   readonly maxUtteranceSeconds: number;
@@ -537,6 +543,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       idleTimeoutSeconds: raw.KARAKORD_VOICE_IDLE_TIMEOUT_SECONDS,
       bargeIn: raw.KARAKORD_VOICE_BARGE_IN,
       respondToAll: raw.KARAKORD_VOICE_RESPOND_TO_ALL,
+      streaming: raw.KARAKORD_VOICE_STREAMING,
+      turnQuietMs: raw.KARAKORD_VOICE_TURN_QUIET_MS,
+      dmAnnounce: raw.KARAKORD_VOICE_DM_ANNOUNCE,
       minRms: raw.KARAKORD_VOICE_MIN_RMS,
       minSpeechRatio: raw.KARAKORD_VOICE_MIN_SPEECH_RATIO,
       maxUtteranceSeconds: raw.KARAKORD_VOICE_MAX_UTTERANCE_SECONDS,

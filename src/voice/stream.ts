@@ -1,0 +1,349 @@
+/**
+ * Voz incremental: corta la respuesta del modelo en frases mientras se genera
+ * y las sintetiza en paralelo con la reproducción. El objetivo no es streaming
+ * de audio a nivel de proveedor, sino que la primera frase suene en cuanto
+ * existe en vez de esperar a que termine toda la respuesta.
+ *
+ * El modulo es agnostico de Discord y de TTS: recibe una cola de texto, una
+ * funcion de sintesis y una funcion de reproduccion, lo que permite probarlo
+ * sin red, sin audio y sin reloj real.
+ */
+import type { TtsResult } from './tts.js';
+
+/** Directivas internas del bot que nunca deben convertirse en audio. */
+const DIRECTIVE_RE = /\[\[[^\]]*\]\]/g;
+const NO_REPLY_RE = /\bNO_REPLY\b/giu;
+const SENTENCE_END_RE = /[.!?…]+["'»”’)\]*_~`]*(?=\s)/gu;
+const STRONG_CLAUSE_RE = /[;:—–]\s+/gu;
+const COMMA_RE = /,\s+/gu;
+
+export interface SpeechChunkerOptions {
+  /** Longitud minima para permitir el primer corte por coma. */
+  firstMinChars?: number;
+  /** Longitud minima de un trozo cortado por coma o punto y coma. */
+  minChars?: number;
+  /** Longitud maxima de un trozo antes de cortar por espacio. */
+  maxChars?: number;
+}
+
+/**
+ * Cola de texto asincrona: el productor (stream de tokens) empuja trozos y el
+ * consumidor (sintesis) los recoge en orden. `close()` despierta a los que
+ * esperan y termina la iteracion.
+ */
+export class AsyncTextQueue implements AsyncIterable<string> {
+  private items: string[] = [];
+  private waiters: Array<(result: IteratorResult<string>) => void> = [];
+  private closed = false;
+
+  push(text: string): void {
+    if (this.closed || !text) return;
+    this.items.push(text);
+    this.wake();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.wake();
+  }
+
+  private wake(): void {
+    while (this.waiters.length > 0) {
+      const resolve = this.waiters.shift();
+      if (!resolve) break;
+      if (this.items.length > 0) {
+        resolve({ value: this.items.shift() as string, done: false });
+      } else if (this.closed) {
+        resolve({ value: undefined, done: true });
+      } else {
+        this.waiters.unshift(resolve);
+        break;
+      }
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<string> {
+    return {
+      next: (): Promise<IteratorResult<string>> => {
+        if (this.items.length > 0) {
+          return Promise.resolve({ value: this.items.shift() as string, done: false });
+        }
+        if (this.closed) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => this.waiters.push(resolve));
+      },
+    };
+  }
+}
+
+/**
+ * Acumula tokens y emite frases completas. Mantiene un remanente entre
+ * llamadas para no cortar palabras ni directivas a la mitad.
+ */
+export class SpeechChunker {
+  private buffer = '';
+  private emittedAny = false;
+  private readonly firstMinChars: number;
+  private readonly minChars: number;
+  private readonly maxChars: number;
+
+  constructor(options: SpeechChunkerOptions = {}) {
+    this.firstMinChars = Math.max(1, options.firstMinChars ?? 14);
+    this.minChars = Math.max(1, options.minChars ?? 24);
+    this.maxChars = Math.max(this.minChars, options.maxChars ?? 180);
+  }
+
+  /** Añade texto y devuelve los trozos listos para sintetizar. */
+  push(token: string): string[] {
+    if (!token) return [];
+    this.buffer += token;
+    return this.drain(false);
+  }
+
+  /** Cierra el flujo y devuelve lo que quede pendiente. */
+  flush(): string[] {
+    return this.drain(true);
+  }
+
+  /** Texto retenido a la espera de más tokens (util para diagnostico/tests). */
+  get pending(): string {
+    return this.buffer;
+  }
+
+  private drain(force: boolean): string[] {
+    const chunks: string[] = [];
+    while (true) {
+      const chunk = this.take(force);
+      if (chunk === null) break;
+      if (chunk) chunks.push(chunk);
+      if (force && !this.buffer.trim()) break;
+    }
+    return chunks;
+  }
+
+  /**
+   * Extrae un trozo. Devuelve null si hay que esperar mas tokens y "" si lo
+   * consumido no tenia nada pronunciable (markdown, emojis, directivas).
+   */
+  private take(force: boolean): string | null {
+    let text = this.buffer
+      .replace(DIRECTIVE_RE, ' ')
+      .replace(NO_REPLY_RE, ' ')
+      .replace(/^\s+/, '');
+    // Una directiva sin cerrar (p. ej. "[[lea") no debe llegar al TTS.
+    let held = '';
+    const open = text.lastIndexOf('[[');
+    if (open >= 0 && text.indexOf(']]', open) < 0) {
+      held = text.slice(open);
+      text = text.slice(0, open);
+    }
+    if (!text.trim()) {
+      this.buffer = held;
+      return null;
+    }
+
+    const cut = force ? text.trimEnd().length : this.boundary(text);
+    if (cut <= 0) {
+      this.buffer = text + held;
+      return null;
+    }
+
+    const chunk = text.slice(0, cut).trim();
+    this.buffer = text.slice(cut).replace(/^\s+/, '') + held;
+    if (!chunk) return '';
+    if (!isSpeakable(chunk)) return '';
+    this.emittedAny = true;
+    return chunk;
+  }
+
+  /** Posicion de corte o -1 si aun no conviene emitir. */
+  private boundary(text: string): number {
+    // 1) Fin de frase seguido de espacio: maxima naturalidad y baja latencia.
+    SENTENCE_END_RE.lastIndex = 0;
+    for (let match = SENTENCE_END_RE.exec(text); match; match = SENTENCE_END_RE.exec(text)) {
+      const end = match.index + match[0].length;
+      if (end > this.maxChars + 24) break;
+      if (end >= 1) return end;
+    }
+
+    // 2) Salto de linea: parrafo nuevo.
+    const newline = text.indexOf('\n');
+    if (newline >= 0) return newline + 1;
+
+    // 3) Frase larga: cortar en una coma o pausa fuerte para no acumular.
+    // El primer trozo puede ser mas corto para que el audio empiece antes.
+    const softLimit = this.emittedAny
+      ? this.maxChars
+      : Math.min(this.maxChars, this.firstMinChars);
+    if (text.length >= softLimit) {
+      const clause = firstClauseEnd(
+        text,
+        this.emittedAny ? this.minChars : this.firstMinChars,
+        this.maxChars,
+      );
+      if (clause > 0) return clause;
+    }
+
+    // 4) Limite duro: cortar por el ultimo espacio antes de maxChars.
+    if (text.length > this.maxChars) {
+      const window = text.slice(0, this.maxChars);
+      const space = Math.max(
+        window.lastIndexOf(' '),
+        window.lastIndexOf(','),
+        window.lastIndexOf(';'),
+      );
+      return space >= this.minChars ? space + 1 : this.maxChars;
+    }
+
+    return -1;
+  }
+}
+
+function firstClauseEnd(text: string, minChars: number, maxChars: number): number {
+  let best = -1;
+  for (const re of [STRONG_CLAUSE_RE, COMMA_RE]) {
+    re.lastIndex = 0;
+    for (let match = re.exec(text); match; match = re.exec(text)) {
+      const end = match.index + match[0].length;
+      if (end < minChars) continue;
+      if (end > maxChars) break;
+      best = end;
+      break;
+    }
+    if (best > 0) return best;
+  }
+  return best;
+}
+
+function isSpeakable(text: string): boolean {
+  const clean = text
+    .replace(/https?:\/\/\S+/giu, ' ')
+    .replace(/[`*_~#>|[\](){}]/g, ' ')
+    .replace(/<@[!&]?\d+>/g, ' ');
+  return /[\p{L}\p{N}]/u.test(clean);
+}
+
+export interface IncrementalSpeechOptions {
+  /** Trozos de texto en orden, normalmente desde AsyncTextQueue. */
+  chunks: AsyncIterable<string>;
+  synthesize: (text: string) => Promise<TtsResult>;
+  play: (audio: TtsResult) => Promise<void>;
+  /** Se consulta antes de sintetizar y antes de reproducir cada trozo. */
+  cancelled?: () => boolean;
+  /** Cuantos audios ya sintetizados se guardan por delante de la reproduccion. */
+  maxBuffered?: number;
+  onSynthesisError?: (error: unknown, text: string) => void;
+  onPlayError?: (error: unknown, audio: TtsResult) => void;
+  onStreamError?: (error: unknown) => void;
+}
+
+export interface IncrementalSpeechResult {
+  /** Tiempo desde el inicio hasta que empezo el primer trozo, o null. */
+  firstAudioMs: number | null;
+  chunksPlayed: number;
+  chunksFailed: number;
+  /** True si se interrumpio por barge-in, salida del canal o error de audio. */
+  cancelled: boolean;
+}
+
+/**
+ * Sintetiza y reproduce en pipeline. La sintesis del trozo N+1 ocurre
+ * mientras suena el trozo N, asi que no hay una pausa de TTS entre frases.
+ */
+export async function speakIncrementally(
+  options: IncrementalSpeechOptions,
+): Promise<IncrementalSpeechResult> {
+  const startedAt = Date.now();
+  const buffered: TtsResult[] = [];
+  const maxBuffered = Math.max(1, options.maxBuffered ?? 2);
+  let consumerWaiter: (() => void) | null = null;
+  let producerWaiter: (() => void) | null = null;
+  let producerDone = false;
+  let stopped = false;
+  let chunksFailed = 0;
+  let cancelled = false;
+
+  const isCancelled = (): boolean => stopped || (options.cancelled?.() ?? false);
+  const wakeConsumer = (): void => {
+    const wake = consumerWaiter;
+    consumerWaiter = null;
+    wake?.();
+  };
+  const wakeProducer = (): void => {
+    const wake = producerWaiter;
+    producerWaiter = null;
+    wake?.();
+  };
+
+  const producer = (async (): Promise<void> => {
+    try {
+      for await (const text of options.chunks) {
+        if (isCancelled()) break;
+        while (buffered.length >= maxBuffered && !isCancelled()) {
+          await new Promise<void>((resolve) => {
+            producerWaiter = resolve;
+          });
+        }
+        if (isCancelled()) break;
+        if (!text.trim()) continue;
+        try {
+          const audio = await options.synthesize(text);
+          if (isCancelled()) break;
+          buffered.push(audio);
+          wakeConsumer();
+        } catch (error) {
+          chunksFailed += 1;
+          options.onSynthesisError?.(error, text);
+        }
+      }
+    } catch (error) {
+      options.onStreamError?.(error);
+    } finally {
+      producerDone = true;
+      wakeConsumer();
+    }
+  })();
+
+  let firstAudioMs: number | null = null;
+  let chunksPlayed = 0;
+  try {
+    while (true) {
+      if (isCancelled()) {
+        cancelled = true;
+        break;
+      }
+      let audio = buffered.shift();
+      if (audio) wakeProducer();
+      while (!audio && !producerDone) {
+        await new Promise<void>((resolve) => {
+          consumerWaiter = resolve;
+        });
+        audio = buffered.shift();
+        if (audio) wakeProducer();
+      }
+      if (!audio) break;
+      if (isCancelled()) {
+        cancelled = true;
+        break;
+      }
+      if (firstAudioMs === null) firstAudioMs = Date.now() - startedAt;
+      try {
+        await options.play(audio);
+        chunksPlayed += 1;
+      } catch (error) {
+        options.onPlayError?.(error, audio);
+        cancelled = true;
+        break;
+      }
+    }
+  } finally {
+    stopped = true;
+    wakeProducer();
+    wakeConsumer();
+    // No se espera al productor: puede estar bloqueado en la cola de texto si
+    // el cerebro sigue generando. El cierre de la cola lo hara terminar.
+    void producer.catch(() => undefined);
+  }
+
+  return { firstAudioMs, chunksPlayed, chunksFailed, cancelled };
+}

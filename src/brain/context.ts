@@ -124,7 +124,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     lines.push(`Descripción del servidor: ${truncate(input.guildDescription, 300)}`);
   }
   if (input.situation) {
-    lines.push('', 'Situación actual:', truncate(input.situation, 1_200));
+    lines.push('', 'Situación actual:', truncate(input.situation, 4_000));
   }
   if (input.profile) {
     lines.push('', `Perfil de ${input.authorName}:`, formatProfile(input.profile));

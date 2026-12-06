@@ -197,15 +197,23 @@ export function isLikelyNoiseTranscript(text: string): boolean {
  * Decide si una transcripción va dirigida al bot. Acepta el nombre principal,
  * el apodo y alias adicionales para tolerar cómo los transcribe whisper.
  */
-export function shouldRespondToTranscript(
+export function mentionsBotName(
   transcript: string,
-  options: { respondToAll?: boolean; botName?: string; aliases?: string[] } = {},
+  options: { botName?: string; aliases?: string[] } = {},
 ): boolean {
   const text = normalizeSpeechText(transcript);
   if (!text) return false;
-  if (options.respondToAll) return true;
   const names = [options.botName, ...(options.aliases ?? [])]
     .filter((name): name is string => typeof name === 'string' && name.trim().length >= 2)
     .map(normalizeSpeechText);
   return names.some((name) => new RegExp(`\\b${escapeRegExp(name)}\\b`, 'u').test(text));
+}
+
+export function shouldRespondToTranscript(
+  transcript: string,
+  options: { respondToAll?: boolean; botName?: string; aliases?: string[] } = {},
+): boolean {
+  if (!normalizeSpeechText(transcript)) return false;
+  if (options.respondToAll) return true;
+  return mentionsBotName(transcript, options);
 }

@@ -109,7 +109,88 @@ En Docker, las rutas de modelo deben ser absolutas dentro del contenedor, por
 ejemplo `/app/data/voices/es_MX-claude-high.onnx` y
 `/app/data/models/ggml-base.bin`.
 
-## 3.1. Abacus.AI RouteLLM (TTS/STT en la nube)
+## 3.1. Respuesta incremental (hablar mientras genera)
+
+Por defecto, en una llamada de voz el modelo ya no tiene que terminar toda la
+respuesta para que se escuche. KaraKord corta el texto en frases a medida que
+llegan los tokens, sintetiza cada frase y encadena la reproducción: mientras
+suena la frase 1 se sintetiza la 2, así que el audio empieza con la primera y
+normalmente no hay una pausa de TTS entre frases.
+
+```env
+# true por defecto. false = esperar la respuesta completa (comportamiento viejo).
+KARAKORD_VOICE_STREAMING=true
+```
+
+También se puede apagar desde **Dashboard → Voz → Hablar mientras genera
+(streaming)**. El corte es por frases (`.` `?` `!` `…`, saltos de línea y comas
+cuando la frase es muy larga), no por token: así el TTS no recibe fragmentos
+sin entonación. Las directivas internas (`[[leave]]`, `[[...]]`) y `NO_REPLY` se
+descartan antes de sintetizar.
+
+Si el proveedor de IA ignora `stream=true`, KaraKord detecta que no hubo
+tokens y sintetiza la respuesta completa como antes. Si el proveedor de TTS no
+es rápido, el modo sigue funcionando: la primera frase sonará en cuanto esté
+lista, aunque el resto se vaya encadenando detrás.
+
+## 3.2. Comportamiento humano en llamada
+
+La voz no usa solo el texto: también mira el clima de la conversación, el
+ánimo persistente del bot, la relación con quien habla, su estilo, el horario y
+los temas abiertos. Eso se traduce en reglas concretas:
+
+- **Turnos 1:1.** En una llamada con una sola persona, Asistente responde aunque
+  no la nombre; en grupo sigue esperando que la llamen por su nombre (o
+  `KARAKORD_VOICE_RESPOND_TO_ALL=true`).
+- **Muletillas.** No contesta cada "mmm", "ajá", "ok" o "ya": son señales de
+  escucha, no turnos. Si la llaman por su nombre, sí responde.
+- **Barge-in con margen.** No se calla ante una tos o una risa corta: espera
+  ~450 ms de habla continua antes de ceder el turno. Así se siente una
+  interrupción humana y no un bot asustadizo.
+- **Reacción antes que respuesta.** El prompt le pide reaccionar primero
+  (risa, sorpresa, empatía, acuerdo o desacuerdo) y recién después responder.
+  Menos "¿en qué puedo ayudarte?" y más conversación.
+- **Ánimo y clima.** `detectConversationMood` y el `bot_mood` persistente
+  eligen una entonación base (cálida, seria, cansada, excitada o neutra). El
+  ánimo decae con el tiempo igual que en el chat de texto.
+- **Prosodia por frase.** Las preguntas suben un poco y las exclamaciones se
+  dicen con más energía, sin romper un tono serio o cansado. Aplica a Edge TTS
+  y a Abacus; Piper y los proveedores HTTP sin estilo conservan su voz.
+- **Contexto social.** Perfil, relación, estilo de escritura, compromisos,
+  chistes internos, hora local y política de divulgación entran al prompt de
+  voz, no solo al de texto.
+
+## 3.3. Llamadas multi-hablante, turnos y MD
+
+Cada persona que habla en el canal se decodifica por separado y sus palabras
+entran a una línea de tiempo con hora de inicio y fin. Asistente no responde al
+instante: espera a que la llamada quede en silencio (`KARAKORD_VOICE_TURN_QUIET_MS`,
+900 ms por defecto), comprueba que nadie más esté hablando o transcribiendo y
+recién ahí toma la palabra. Si otra persona empieza un turno sustantivo, la
+respuesta vieja se invalida para no contestar algo que ya quedó atrás.
+
+```env
+KARAKORD_VOICE_TURN_QUIET_MS=900
+KARAKORD_VOICE_DM_ANNOUNCE=true
+```
+
+- **Timeline:** últimos 100 turnos con hablante, texto y timestamps; los
+  últimos 30 MD de personas que están en la llamada.
+- **Panorama:** el prompt recibe hora local, quién habla ahora, cuánto silencio
+  hay, qué dijo cada persona y qué MD recientes llegaron. Con eso puede seguir
+  una conversación de varias personas sin atribuir frases.
+- **Grupo vs 1:1:** en 1:1 responde sin que la nombren; en grupo espera mención
+  o `KARAKORD_VOICE_RESPOND_TO_ALL=true`. Las muletillas ("mmm", "ajá") no
+  cuentan como turno.
+- **MD → VC:** si alguien dice "te lo mando por privado", Asistente marca la
+  expectativa. Cuando el MD llega mientras esa persona está en el canal, el
+  mensaje entra al panorama y, si hay silencio, hace un aviso corto y genérico
+  ("Ya me llegó tu mensaje"). Nunca lee el contenido privado en voz alta.
+- **Memoria:** todos los turnos válidos se guardan e indexan, no solo los que
+  van dirigidos a ella. También se usan perfiles, relación, episodios de otros
+  canales, temas del servidor y hechos globales.
+
+## 3.4. Abacus.AI RouteLLM (TTS/STT en la nube)
 
 Abacus.AI no tiene endpoints dedicados `/v1/audio/speech` ni
 `/v1/audio/transcriptions`: expone audio de entrada y salida a través de

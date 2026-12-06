@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
 import { OpenClawBrain } from '../src/brain/openclaw.js';
 import { handleMessageCreate, type HandlerDeps } from '../src/handlers/messageCreate.js';
@@ -115,6 +115,38 @@ function replyCalls(fakeGateway: FakeGateway): GatewayCall[] {
 }
 
 describe('handleMessageCreate (integracion con gateway falso)', () => {
+  it('puentea un MD a la voz aunque la respuesta de texto sea silenciosa', async () => {
+    const { deps } = await buildDeps(['No respondo.'], {}, {
+      decision: { action: 'silent', reason: 'test', score: 0.1 },
+    });
+    const observeDirectMessage = vi.fn().mockResolvedValue(1);
+    const expectDirectMessage = vi.fn();
+    deps.voice = { observeDirectMessage, expectDirectMessage } as never;
+    const fake = createFakeMessage({ id: 'm-dm-bridge', content: 'te mando el archivo', isDM: true });
+    await handleMessageCreate(fake.message, deps);
+    expect(observeDirectMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: 'm-dm-bridge',
+        userId: 'user-1',
+        content: 'te mando el archivo',
+      }),
+    );
+  });
+
+  it('marca la expectativa de un privado anunciado en un canal de texto', async () => {
+    const { deps } = await buildDeps(['No respondo.'], {}, {
+      decision: { action: 'silent', reason: 'test', score: 0.1 },
+    });
+    const observeDirectMessage = vi.fn().mockResolvedValue(0);
+    const expectDirectMessage = vi.fn();
+    deps.voice = { observeDirectMessage, expectDirectMessage } as never;
+    const fake = createFakeMessage({ id: 'm-text-expect', content: 'Dale, te lo mando por privado' });
+    await handleMessageCreate(fake.message, deps);
+    expect(expectDirectMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1', text: 'Dale, te lo mando por privado' }),
+    );
+  });
+
   it('responde a una mencion, guarda memoria y no duplica el evento', async () => {
     const { deps, gateway } = await buildDeps(['Hola, ', 'Alex.']);
     const fake = createFakeMessage({

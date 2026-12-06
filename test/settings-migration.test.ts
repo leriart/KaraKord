@@ -12,6 +12,10 @@ describe('migración de ajustes de medios', () => {
       .run(JSON.stringify({ behavior: { gifsEnabled: false } }), Date.now());
     env.settings.invalidate();
     expect(env.settings.get().behavior.gifsEnabled).toBe(true);
+    // Los ajustes antiguos heredan el modo de voz incremental por defecto.
+    expect(env.settings.get().voice.streaming).toBe(true);
+    expect(env.settings.get().voice.turnQuietMs).toBe(900);
+    expect(env.settings.get().voice.dmAnnounce).toBe(true);
     // Tras guardar desde el dashboard, un false explícito ya se respeta.
     env.settings.update({ behavior: { gifsEnabled: false } });
     expect(env.settings.get().behavior.gifsEnabled).toBe(false);

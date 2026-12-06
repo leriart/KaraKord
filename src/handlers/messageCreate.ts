@@ -464,6 +464,31 @@ export async function handleMessageCreate(
     return;
   }
 
+  // Puente MD ↔ VC: si el autor está en una llamada con Asistente, el mensaje
+  // entra al panorama de la llamada aunque la respuesta de texto no se envíe.
+  if (isDM && deps.voice) {
+    void deps.voice
+      .observeDirectMessage({
+        messageId: message.id,
+        userId: message.author.id,
+        authorName:
+          message.author.globalName ??
+          message.author.displayName ??
+          message.author.username,
+        content: message.content,
+        at: message.createdTimestamp,
+      })
+      .catch((error: unknown) =>
+        deps.logger.debug({ err: error, messageId: message.id }, 'No se pudo puentear el MD a voz'),
+      );
+  } else if (guildId && deps.voice) {
+    deps.voice.expectDirectMessage({
+      userId: message.author.id,
+      guildId,
+      text: message.content,
+    });
+  }
+
   deps.social?.touchAttention(message.channelId, message.createdTimestamp);
 
   // Señal social: si el autor continúa justo después de una respuesta del bot,

@@ -14,6 +14,9 @@ describe('config', () => {
     expect(config.dashboard.host).toBe('127.0.0.1');
     expect(config.dashboard.port).toBe(8787);
     expect(config.access.ownerIds.size).toBe(0);
+    expect(config.voice.streaming).toBe(true);
+    expect(config.voice.turnQuietMs).toBe(900);
+    expect(config.voice.dmAnnounce).toBe(true);
   });
 
   it('parsea listas, booleanos y numeros', () => {
@@ -33,6 +36,9 @@ describe('config', () => {
     expect(config.karakord.dailyBudgetCents).toBe(42.5);
     expect(config.karakord.gatewayUrl).toBe('http://127.0.0.1:18789');
     expect(config.karakord.tenorApiKey).toBe('tenor-test');
+    expect(loadConfig({ KARAKORD_VOICE_STREAMING: 'false' }).voice.streaming).toBe(false);
+    expect(loadConfig({ KARAKORD_VOICE_TURN_QUIET_MS: '1200' }).voice.turnQuietMs).toBe(1200);
+    expect(loadConfig({ KARAKORD_VOICE_DM_ANNOUNCE: 'false' }).voice.dmAnnounce).toBe(false);
   });
 
   it('rechaza parámetros fuera de rango', () => {

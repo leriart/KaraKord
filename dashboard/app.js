@@ -609,7 +609,10 @@ async function renderSettings(main) {
           <label class="check"><input data-path="voice.ttsEnabled" data-kind="bool" type="checkbox" ${s.voice.ttsEnabled ? 'checked' : ''} /> TTS habilitado</label>
           <label class="check"><input data-path="voice.sttEnabled" data-kind="bool" type="checkbox" ${s.voice.sttEnabled ? 'checked' : ''} /> STT habilitado</label>
           <label class="check"><input data-path="voice.bargeIn" data-kind="bool" type="checkbox" ${s.voice.bargeIn ? 'checked' : ''} /> Barge-in</label>
+          <label class="check"><input data-path="voice.streaming" data-kind="bool" type="checkbox" ${s.voice.streaming ? 'checked' : ''} /> Hablar mientras genera (streaming)</label>
+          <label class="check"><input data-path="voice.dmAnnounce" data-kind="bool" type="checkbox" ${s.voice.dmAnnounce ? 'checked' : ''} /> Avisar en llamada cuando llega un MD esperado</label>
           <label class="check"><input data-path="voice.respondToAll" data-kind="bool" type="checkbox" ${s.voice.respondToAll ? 'checked' : ''} /> Responder a todo en voz</label>
+          <label class="field"><span>Silencio para tomar turno (ms)</span><input data-path="voice.turnQuietMs" data-kind="number" type="number" min="200" max="3000" value="${esc(s.voice.turnQuietMs)}" /></label>
           <label class="field"><span>Máximo de caracteres TTS</span><input data-path="voice.maxChars" data-kind="number" type="number" min="1" max="2000" value="${esc(s.voice.maxChars)}" /></label>
           <label class="field"><span>Timeout de inactividad (s)</span><input data-path="voice.idleTimeoutSeconds" data-kind="number" type="number" min="10" max="3600" value="${esc(s.voice.idleTimeoutSeconds)}" /></label>
           <label class="field"><span>Máximo de sesión (min)</span><input data-path="voice.maxSessionMinutes" data-kind="number" type="number" min="1" max="240" value="${esc(s.voice.maxSessionMinutes)}" /></label>
