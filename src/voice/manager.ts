@@ -1364,8 +1364,15 @@ export class VoiceManager {
           })
         : null;
       const minConfidence = this.deps.config.stt.streamingMinConfidence ?? 0.45;
+      const streamingUsable = Boolean(
+        live && live.text.trim() && live.confidence >= minConfidence,
+      );
+      // Con streamingFinal=false el motor local solo aporta parciales y el
+      // cierre temprano del turno; el texto que se usa para responder sale del
+      // proveedor por lotes (Abacus/Gemini).
+      const preferBatchFinal = this.deps.config.stt.streamingFinal === false;
       let transcript: SttResult;
-      if (live && live.text.trim() && live.confidence >= minConfidence) {
+      if (streamingUsable && live && !preferBatchFinal) {
         transcript = {
           text: live.text,
           language: this.deps.config.stt.language,
@@ -1385,12 +1392,29 @@ export class VoiceManager {
               confidence: live ? Number(live.confidence.toFixed(2)) : null,
               chars: live?.text.length ?? 0,
             },
-            'STT en streaming descartado; se usa el proveedor por lotes',
+            preferBatchFinal
+              ? 'STT en streaming solo para cierre; se transcribe con el proveedor por lotes'
+              : 'STT en streaming descartado; se usa el proveedor por lotes',
           );
         }
         session.transcribing += 1;
         try {
           transcript = await this.deps.stt.transcribe(wavPath);
+        } catch (error) {
+          if (streamingUsable && live) {
+            this.deps.logger.warn(
+              { err: error, userId },
+              'Fallo el STT por lotes; se usa el streaming como respaldo',
+            );
+            transcript = {
+              text: live.text,
+              language: this.deps.config.stt.language,
+              latencyMs: live.latencyMs,
+              provider: live.provider,
+            };
+          } else {
+            throw error;
+          }
         } finally {
           session.transcribing = Math.max(0, session.transcribing - 1);
         }

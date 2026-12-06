@@ -178,6 +178,8 @@ export const envSchema = z.object({
   KARAKORD_STT_STREAMING_URL: z.string().default('127.0.0.1:2700'),
   KARAKORD_STT_STREAMING_MIN_CONFIDENCE: numberFromEnv(0.45).pipe(z.number().max(1)),
   KARAKORD_STT_STREAMING_TIMEOUT_MS: intFromEnv(1500, 200),
+  /** Si es false, el streaming solo aporta parciales y cierre de turno; el texto final viene del STT por lotes. */
+  KARAKORD_STT_STREAMING_FINAL: boolFromEnv.default(true),
 
   // --- Voz: canal ---
   KARAKORD_VOICE_ENABLED: boolFromEnv.default(false),
@@ -271,6 +273,7 @@ export interface SttConfig {
   readonly streamingUrl?: string;
   readonly streamingMinConfidence?: number;
   readonly streamingTimeoutMs?: number;
+  readonly streamingFinal?: boolean;
 }
 
 export type AiProvider = 'openclaw' | 'openai-compatible' | 'anthropic';
@@ -561,6 +564,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       streamingUrl: raw.KARAKORD_STT_STREAMING_URL,
       streamingMinConfidence: raw.KARAKORD_STT_STREAMING_MIN_CONFIDENCE,
       streamingTimeoutMs: raw.KARAKORD_STT_STREAMING_TIMEOUT_MS,
+      streamingFinal: raw.KARAKORD_STT_STREAMING_FINAL,
     },
     voice: {
       enabled: raw.KARAKORD_VOICE_ENABLED,

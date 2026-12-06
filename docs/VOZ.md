@@ -150,6 +150,9 @@ KARAKORD_STT_STREAMING_PROVIDER=sherpa
 KARAKORD_STT_STREAMING_URL=127.0.0.1:2700
 KARAKORD_STT_STREAMING_MIN_CONFIDENCE=0.45
 KARAKORD_STT_STREAMING_TIMEOUT_MS=1500
+# true (default): usa el texto del streaming como final.
+# false: el streaming solo cierra el turno; el texto final sale del STT por lotes.
+KARAKORD_STT_STREAMING_FINAL=true
 ```
 
 Si preferís Vosk, instalá `/opt/vosk` con `vosk-model-small-es-0.42`, usá
@@ -166,6 +169,13 @@ Con streaming activo, el fin de turno baja a ~450 ms (en vez de 600 ms) y la
 respuesta no espera la llamada de STT por lotes. Si el motor falla, tarda más de
 lo configurado o devuelve baja confianza, KaraKord cae automáticamente al STT
 configurado en `KARAKORD_STT_PROVIDER`.
+
+Si querés la **precisión de Abacus/Gemini pero sin perder el cierre rápido**,
+dejá Sherpa activo y poné `KARAKORD_STT_STREAMING_FINAL=false`: Sherpa sigue
+aportando parciales y cerrando el turno a los 450 ms, pero el texto que se usa
+para responder sale del proveedor por lotes. Si el proveedor por lotes falla,
+Sherpa queda como respaldo. Abacus recibe el audio convertido a MP3 16 kHz mono
+(ffmpeg) para bajar el request de ~1 MB a ~25 KB por frase.
 
 > El modelo grande de Vosk para español (`vosk-model-es-0.42`, 1.4 GB) **no
 > entra** en un VPS de 2 vCPU/8 GB: al cargarlo necesita ~4.2 GB y el OOM killer

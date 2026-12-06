@@ -127,7 +127,11 @@ async function main(): Promise<void> {
     }),
     logger,
   });
-  const stt = new SttService({ getConfig: () => config.stt, logger });
+  const stt = new SttService({
+    getConfig: () => config.stt,
+    logger,
+    ffmpegBin: config.voice.ffmpeg,
+  });
   const voice = new VoiceManager({
     client,
     brain,

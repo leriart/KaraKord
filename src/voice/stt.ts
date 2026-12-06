@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { SttConfig } from '../config.js';
 import type { Logger } from '../logger.js';
@@ -17,15 +17,23 @@ export interface SttServiceOptions {
   logger: Logger;
   fetchImpl?: typeof fetch;
   runner?: CommandRunner;
+  /** Binario ffmpeg para comprimir el audio antes de subirlo a Abacus. */
+  ffmpegBin?: string;
+  /** Desactiva la compresión (tests o entornos sin ffmpeg). */
+  compactAudio?: boolean;
 }
 
 export class SttService {
   private readonly fetchImpl: typeof fetch;
   private readonly runner: CommandRunner;
+  private readonly ffmpegBin: string;
+  private readonly compactAudio: boolean;
 
   constructor(private readonly options: SttServiceOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.runner = options.runner ?? runCommand;
+    this.ffmpegBin = options.ffmpegBin ?? 'ffmpeg';
+    this.compactAudio = options.compactAudio ?? true;
   }
 
   get enabled(): boolean {
@@ -119,13 +127,59 @@ export class SttService {
   }
 
   /**
+   * Discord entrega PCM 48 kHz estéreo. Subirlo tal cual multiplica por ~50 el
+   * peso del request y agrega cientos de milisegundos. Lo pasamos a MP3 16 kHz
+   * mono (voz) antes de mandarlo; si ffmpeg falla, se usa el WAV original.
+   */
+  private async compactForAbacus(wavPath: string): Promise<{ data: string; format: string }> {
+    if (!this.compactAudio) {
+      return { data: (await readFile(wavPath)).toString('base64'), format: 'wav' };
+    }
+    const mp3Path = `${wavPath}.stt.mp3`;
+    try {
+      const result = await this.runner(
+        this.ffmpegBin,
+        [
+          '-y',
+          '-v',
+          'error',
+          '-i',
+          wavPath,
+          '-ar',
+          '16000',
+          '-ac',
+          '1',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '48k',
+          mp3Path,
+        ],
+        { timeoutMs: 20_000 },
+      );
+      if (result.code === 0) {
+        return { data: (await readFile(mp3Path)).toString('base64'), format: 'mp3' };
+      }
+      this.options.logger.debug(
+        { code: result.code, stderr: result.stderr.slice(0, 200) },
+        'No se pudo comprimir el audio para Abacus; se usa el WAV original',
+      );
+    } catch (error) {
+      this.options.logger.debug({ err: error }, 'Fallo la compresión para Abacus');
+    } finally {
+      await rm(mp3Path, { force: true }).catch(() => undefined);
+    }
+    return { data: (await readFile(wavPath)).toString('base64'), format: 'wav' };
+  }
+
+  /**
    * Abacus.AI RouteLLM: el audio se manda como `input_audio` dentro de
    * `/v1/chat/completions`; el modelo devuelve la transcripción como texto.
    */
   private async abacus(wavPath: string, config: SttConfig): Promise<string> {
     if (!config.httpUrl) throw new Error('Falta KARAKORD_STT_HTTP_URL');
     if (!config.httpToken) throw new Error('Falta KARAKORD_STT_HTTP_TOKEN (API key de Abacus)');
-    const data = await readFile(wavPath);
+    const audio = await this.compactForAbacus(wavPath);
     const model =
       config.httpModel && config.httpModel !== 'whisper-1'
         ? config.httpModel
@@ -146,7 +200,7 @@ export class SttService {
             content: [
               {
                 type: 'input_audio',
-                input_audio: { data: data.toString('base64'), format: 'wav' },
+                input_audio: { data: audio.data, format: audio.format },
               },
               {
                 type: 'text',

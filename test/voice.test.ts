@@ -248,6 +248,7 @@ describe('SttService', () => {
     const service = new SttService({
       getConfig: () => config,
       logger,
+      compactAudio: false,
       fetchImpl: (async (_url: string, init: RequestInit) => {
         body = JSON.parse(String(init.body)) as typeof body;
         return new Response(JSON.stringify({ choices: [{ message: { content: ' hola abacus ' } }] }), {
