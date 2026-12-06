@@ -74,40 +74,56 @@ curl -L -o data/models/ggml-base.bin \
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
 ```
 
-## 2.1. STT en streaming con Vosk (opcional)
+## 2.1. STT en streaming: Sherpa (recomendado) o Vosk
 
 El STT por lotes espera a que termines la frase, manda el WAV completo y recibe
-la transcripción. Para una conversación más inmediata, KaraKord puede usar
-Vosk local en streaming: transcribe mientras hablás y el texto final ya está
-listo cuando cierra el turno. Si Vosk falla, tarda o devuelve baja confianza,
-cae automáticamente al STT configurado (`whisper`, `http` o `abacus`).
+la transcripción. Para una conversación más inmediata, KaraKord puede transcribir
+mientras hablás y tener el texto final listo al cerrar el turno.
+
+La opción recomendada es **Sherpa-ONNX** con el modelo streaming español
+`Kroko-ASR` (CC-BY-SA): pesa ~149 MB, usa ~280 MB de RAM, va muy por encima del
+tiempo real y devuelve puntuación y mayúsculas. La alternativa **Vosk small**
+(`vosk-model-small-es-0.42`) pesa 39 MB y usa ~146 MB; es más liviana, pero
+transcribe con menos precisión y sin puntuación.
 
 ```bash
-sudo python3 -m venv /opt/vosk
-sudo /opt/vosk/bin/pip install vosk
-sudo mkdir -p /opt/vosk/models
-cd /opt/vosk/models
-sudo curl -L -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip
-sudo unzip -q model.zip && sudo rm model.zip
-sudo install -m 755 deploy/vosk/server.py /opt/vosk/server.py
-sudo cp deploy/vosk/neisa-vosk.service /etc/systemd/system/
+# Sherpa (recomendado)
+sudo python3 -m venv /opt/sherpa
+sudo /opt/sherpa/bin/pip install sherpa-onnx numpy
+sudo mkdir -p /opt/sherpa/models
+cd /opt/sherpa/models
+sudo curl -L -o model.tar.bz2 \
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-es-kroko-2025-08-06.tar.bz2
+sudo tar -xjf model.tar.bz2
+sudo rm model.tar.bz2
+sudo install -m 755 deploy/sherpa/server.py /opt/sherpa/server.py
+sudo cp deploy/sherpa/neisa-sherpa.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now neisa-vosk
+sudo systemctl enable --now neisa-sherpa
 ```
 
 En `.env`:
 
 ```env
-KARAKORD_STT_STREAMING_PROVIDER=vosk
-KARAKORD_STT_VOSK_URL=127.0.0.1:2700
+KARAKORD_STT_STREAMING_PROVIDER=sherpa
+KARAKORD_STT_STREAMING_URL=127.0.0.1:2700
 KARAKORD_STT_STREAMING_MIN_CONFIDENCE=0.45
 KARAKORD_STT_STREAMING_TIMEOUT_MS=1500
 ```
 
+Si preferís Vosk, instalá `/opt/vosk` con `vosk-model-small-es-0.42`, usá
+`deploy/vosk/server.py` y poné `KARAKORD_STT_STREAMING_PROVIDER=vosk`. El
+nombre viejo `KARAKORD_STT_VOSK_URL` sigue aceptándose como fallback de
+`KARAKORD_STT_STREAMING_URL`.
+
 Con streaming activo, el fin de turno baja a ~450 ms (en vez de 600 ms) y la
-respuesta no espera la llamada de STT por lotes. Vosk corre en el VPS, no manda
-audio a la nube y usa un modelo español pequeño (~39 MB). El servicio
-`neisa-vosk` debe quedar activo junto a `neisa`.
+respuesta no espera la llamada de STT por lotes. Si el motor falla, tarda más de
+lo configurado o devuelve baja confianza, Asistente cae automáticamente al STT
+configurado en `KARAKORD_STT_PROVIDER`.
+
+> El modelo grande de Vosk para español (`vosk-model-es-0.42`, 1.4 GB) **no
+> entra** en un VPS de 2 vCPU/8 GB: al cargarlo necesita ~4.2 GB y el OOM killer
+> lo mata. Por eso no se usa en esta instalación.
 
 ## 3. Configuración
 

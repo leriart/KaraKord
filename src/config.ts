@@ -170,8 +170,9 @@ export const envSchema = z.object({
   KARAKORD_STT_HTTP_MODEL: z.string().default('whisper-1'),
   KARAKORD_STT_LANGUAGE: z.string().default('es'),
   // --- STT en streaming (opcional, local) ---
-  KARAKORD_STT_STREAMING_PROVIDER: z.enum(['none', 'vosk']).default('none'),
+  KARAKORD_STT_STREAMING_PROVIDER: z.enum(['none', 'vosk', 'sherpa']).default('none'),
   KARAKORD_STT_VOSK_URL: z.string().default('127.0.0.1:2700'),
+  KARAKORD_STT_STREAMING_URL: z.string().default('127.0.0.1:2700'),
   KARAKORD_STT_STREAMING_MIN_CONFIDENCE: numberFromEnv(0.45).pipe(z.number().max(1)),
   KARAKORD_STT_STREAMING_TIMEOUT_MS: intFromEnv(1500, 200),
 
@@ -259,8 +260,9 @@ export interface SttConfig {
   readonly httpToken?: string;
   readonly httpModel: string;
   readonly language: string;
-  readonly streamingProvider?: 'none' | 'vosk';
+  readonly streamingProvider?: 'none' | 'vosk' | 'sherpa';
   readonly voskUrl?: string;
+  readonly streamingUrl?: string;
   readonly streamingMinConfidence?: number;
   readonly streamingTimeoutMs?: number;
 }
@@ -547,6 +549,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       language: raw.KARAKORD_STT_LANGUAGE,
       streamingProvider: raw.KARAKORD_STT_STREAMING_PROVIDER,
       voskUrl: raw.KARAKORD_STT_VOSK_URL,
+      streamingUrl: raw.KARAKORD_STT_STREAMING_URL,
       streamingMinConfidence: raw.KARAKORD_STT_STREAMING_MIN_CONFIDENCE,
       streamingTimeoutMs: raw.KARAKORD_STT_STREAMING_TIMEOUT_MS,
     },

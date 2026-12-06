@@ -3,7 +3,7 @@ import { basename } from 'node:path';
 import type { SttConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import { runCommand, type CommandRunner } from './process.js';
-import { VoskStreamSession } from './streamingStt.js';
+import { StreamingSttSession } from './streamingStt.js';
 
 export interface SttResult {
   text: string;
@@ -36,18 +36,20 @@ export class SttService {
   get streamingEnabled(): boolean {
     const config = this.options.getConfig();
     return (
-      config.streamingProvider === 'vosk' &&
-      (config.voskUrl ?? '').trim().length > 0
+      (config.streamingProvider === 'vosk' || config.streamingProvider === 'sherpa') &&
+      ((config.streamingUrl ?? config.voskUrl ?? '').trim().length > 0)
     );
   }
 
-  /** Abre una sesión Vosk por utterance. Devuelve null si está desactivado. */
-  openStream(options: { onPartial?: (text: string) => void } = {}): VoskStreamSession | null {
+  /** Abre una sesión de STT en streaming por utterance. */
+  openStream(options: { onPartial?: (text: string) => void } = {}): StreamingSttSession | null {
     if (!this.streamingEnabled) return null;
     const config = this.options.getConfig();
-    return new VoskStreamSession({
-      url: config.voskUrl ?? '127.0.0.1:2700',
+    return new StreamingSttSession({
+      url: config.streamingUrl ?? config.voskUrl ?? '127.0.0.1:2700',
       timeoutMs: config.streamingTimeoutMs ?? 1500,
+      providerLabel:
+        config.streamingProvider === 'sherpa' ? 'sherpa-stream' : 'vosk-stream',
       ...(options.onPartial ? { onPartial: options.onPartial } : {}),
     });
   }

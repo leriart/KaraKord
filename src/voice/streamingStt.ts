@@ -15,13 +15,15 @@ export interface StreamingSttOptions {
   timeoutMs?: number;
   /** Se llama con cada transcripción parcial, útil para diagnósticos. */
   onPartial?: (text: string) => void;
+  /** Etiqueta para métricas: vosk-stream, sherpa-stream, etc. */
+  providerLabel?: string;
 }
 
 export interface StreamingSttResult {
   text: string;
   confidence: number;
   latencyMs: number;
-  provider: 'vosk-stream';
+  provider: string;
 }
 
 interface VoskWord {
@@ -33,6 +35,7 @@ interface VoskMessage {
   type?: unknown;
   text?: unknown;
   words?: unknown;
+  confidence?: unknown;
 }
 
 /**
@@ -70,16 +73,18 @@ export class Pcm48StereoDownsampler {
   }
 }
 
-export class VoskStreamSession {
+export class StreamingSttSession {
   private readonly socket: Socket;
   private readonly downsampler = new Pcm48StereoDownsampler();
   private readonly timeoutMs: number;
   private readonly onPartial?: (text: string) => void;
+  private readonly providerLabel: string;
   private readonly createdAt = Date.now();
   private buffer = '';
   private partial = '';
   private finals: string[] = [];
   private words: VoskWord[] = [];
+  private lastConfidence: number | null = null;
   private ending = false;
   private settled = false;
   private failed: Error | null = null;
@@ -90,6 +95,7 @@ export class VoskStreamSession {
   constructor(options: StreamingSttOptions) {
     this.timeoutMs = Math.max(200, options.timeoutMs ?? 1_500);
     this.onPartial = options.onPartial;
+    this.providerLabel = options.providerLabel ?? 'vosk-stream';
     const { host, port } = parseUrl(options.url);
     this.donePromise = new Promise((resolve) => {
       this.resolveDone = resolve;
@@ -177,6 +183,9 @@ export class VoskStreamSession {
       if (Array.isArray(message.words)) {
         this.words.push(...(message.words as VoskWord[]));
       }
+      if (typeof message.confidence === 'number' && Number.isFinite(message.confidence)) {
+        this.lastConfidence = message.confidence;
+      }
       this.partial = '';
       return;
     }
@@ -198,16 +207,17 @@ export class VoskStreamSession {
     const confidences = this.words
       .map((word) => (typeof word.conf === 'number' ? word.conf : Number.NaN))
       .filter((value) => Number.isFinite(value));
-    const confidence =
+    const measured =
       confidences.length > 0
         ? confidences.reduce((sum, value) => sum + value, 0) / confidences.length
         : 0;
+    const confidence = this.lastConfidence ?? measured;
     const started = this.finishStartedAt || this.createdAt;
     this.resolveDone?.({
       text,
       confidence: Math.max(0, Math.min(1, confidence)),
       latencyMs: Math.max(0, Date.now() - started),
-      provider: 'vosk-stream',
+      provider: this.providerLabel,
     });
   }
 }

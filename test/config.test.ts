@@ -19,6 +19,7 @@ describe('config', () => {
     expect(config.voice.dmAnnounce).toBe(true);
     expect(config.stt.streamingProvider).toBe('none');
     expect(config.stt.voskUrl).toBe('127.0.0.1:2700');
+    expect(config.stt.streamingUrl).toBe('127.0.0.1:2700');
   });
 
   it('parsea listas, booleanos y numeros', () => {
@@ -44,6 +45,9 @@ describe('config', () => {
     expect(
       loadConfig({ KARAKORD_STT_STREAMING_PROVIDER: 'vosk' }).stt.streamingProvider,
     ).toBe('vosk');
+    expect(
+      loadConfig({ KARAKORD_STT_STREAMING_PROVIDER: 'sherpa' }).stt.streamingProvider,
+    ).toBe('sherpa');
   });
 
   it('rechaza parámetros fuera de rango', () => {

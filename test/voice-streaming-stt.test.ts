@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createServer, type Server, type Socket } from 'node:net';
-import { Pcm48StereoDownsampler, VoskStreamSession } from '../src/voice/streamingStt.js';
+import { Pcm48StereoDownsampler, StreamingSttSession } from '../src/voice/streamingStt.js';
 
 function stereoFrame(left: number, right: number): Buffer {
   const frame = Buffer.alloc(4);
@@ -55,11 +55,11 @@ async function startFakeVosk(): Promise<{ server: Server; port: number }> {
   return { server, port: address.port };
 }
 
-describe('VoskStreamSession', () => {
+describe('StreamingSttSession', () => {
   it('recibe el final por TCP y calcula confianza', async () => {
     const { server, port } = await startFakeVosk();
     try {
-      const session = new VoskStreamSession({ url: `127.0.0.1:${port}`, timeoutMs: 2_000 });
+      const session = new StreamingSttSession({ url: `127.0.0.1:${port}`, timeoutMs: 2_000 });
       session.write(Buffer.concat([stereoFrame(1000, 1000), stereoFrame(1000, 1000), stereoFrame(1000, 1000)]));
       const result = await session.finish();
       expect(result?.text).toBe('hola mundo');
@@ -76,7 +76,7 @@ describe('VoskStreamSession', () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('sin puerto');
     try {
-      const session = new VoskStreamSession({ url: `127.0.0.1:${address.port}`, timeoutMs: 300 });
+      const session = new StreamingSttSession({ url: `127.0.0.1:${address.port}`, timeoutMs: 300 });
       const result = await session.finish();
       expect(result).toBeNull();
     } finally {
