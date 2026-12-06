@@ -47,7 +47,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '2';
+const TTS_PIPELINE_VERSION = '4';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 
@@ -151,11 +151,13 @@ export class TtsService {
           '-c:a',
           'libopus',
           '-b:a',
-          '48k',
+          '64k',
           '-ar',
           '48000',
           '-ac',
           '1',
+          '-application',
+          'voip',
         ];
         if (filters) convertArgs.push('-af', filters);
         convertArgs.push(target);
@@ -384,18 +386,36 @@ export class TtsService {
    * vez de un normalizador dinámico) mantiene el mismo nivel entre frases.
    */
   private async supertonicFilters(inputPath: string, config: TtsConfig): Promise<string> {
+    // Supertonic deja ~0.4 s al inicio y ~0.7 s al final de cada frase. Ese
+    // silencio hacía que el ritmo se sintiera lento e irregular; se recorta
+    // solo en los bordes, sin tocar las pausas internas.
+    const trim =
+      'silenceremove=start_periods=1:start_duration=0.02:start_threshold=-50dB';
+    const trimmed = `${trim},highpass=f=70,areverse,${trim},areverse`;
     const probe = await this.runner(
       config.ffmpeg,
-      ['-hide_banner', '-nostats', '-i', inputPath, '-af', 'volumedetect', '-f', 'null', '-'],
+      [
+        '-hide_banner',
+        '-nostats',
+        '-i',
+        inputPath,
+        '-af',
+        `${trimmed},volumedetect`,
+        '-f',
+        'null',
+        '-',
+      ],
       { timeoutMs: 30_000 },
     );
-    if (probe.code !== 0) return 'alimiter=limit=0.75:level=false';
+    if (probe.code !== 0) return 'highpass=f=70,alimiter=limit=0.75:level=false';
     const match = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(probe.stderr);
-    if (!match) return 'alimiter=limit=0.75:level=false';
+    if (!match) return 'highpass=f=70,alimiter=limit=0.75:level=false';
     const mean = Number(match[1]);
-    if (!Number.isFinite(mean)) return 'alimiter=limit=0.75:level=false';
+    if (!Number.isFinite(mean)) return 'highpass=f=70,alimiter=limit=0.75:level=false';
     const gain = Math.max(-12, Math.min(18, -21 - mean));
-    return `volume=${gain.toFixed(2)}dB,alimiter=limit=0.75:level=false`;
+    // Fades cortos para que los bordes de cada trozo no hagan clic al
+    // encadenarse en Discord.
+    return `${trimmed},volume=${gain.toFixed(2)}dB,alimiter=limit=0.75:level=false,afade=t=in:st=0:d=0.012,areverse,afade=t=in:st=0:d=0.012,areverse`;
   }
 
   /**
@@ -409,17 +429,7 @@ export class TtsService {
     speedOverride?: number,
   ): Promise<Buffer> {
     const base = (config.supertonicUrl ?? 'http://127.0.0.1:2710').replace(/\/+$/, '');
-    const speed =
-      speedOverride ??
-      (speechStyle === 'excited'
-        ? 1.15
-        : speechStyle === 'tired'
-          ? 0.9
-          : speechStyle === 'serious'
-            ? 0.95
-            : speechStyle === 'warm'
-              ? 0.98
-              : 1.0);
+    const speed = speedOverride ?? 1.0;
     // Un suspiro ocasional ayuda a que "cansada" no suene solo más lento.
     const expressive =
       speechStyle === 'tired' && !/<sigh>/i.test(text) ? `<sigh> ${text}` : text;

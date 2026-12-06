@@ -9,23 +9,23 @@ describe('plan de voz por turno', () => {
     });
   });
 
-  it('cambia a excitada con una risa o una exclamación fuerte', () => {
+  it('cambia de tono pero mantiene la velocidad constante', () => {
     const plan = planVoiceDelivery({ transcript: '¡Qué bueno! Jaja' });
     expect(plan.style).toBe('excited');
-    expect(plan.speed).toBe(1.06);
+    expect(plan.speed).toBe(1);
   });
 
   it('conserva el tono anterior en turnos sin señal fuerte', () => {
-    const previous = { style: 'excited' as const, speed: 1.06 };
+    const previous = { style: 'excited' as const, speed: 1 };
     const plan = planVoiceDelivery({ transcript: 'Contame más' }, previous);
     expect(plan.style).toBe('excited');
-    expect(plan.speed).toBe(previous.speed);
+    expect(plan.speed).toBe(1);
   });
 
-  it('cambia a serio ante una queja y suaviza la velocidad', () => {
-    const previous = { style: 'excited' as const, speed: 1.06 };
+  it('cambia a serio ante una queja sin tocar la velocidad', () => {
+    const previous = { style: 'excited' as const, speed: 1 };
     const plan = planVoiceDelivery({ transcript: 'Estoy mal, tuve un día de mierda' }, previous);
     expect(plan.style).toBe('serious');
-    expect(plan.speed).toBeLessThan(previous.speed);
+    expect(plan.speed).toBe(1);
   });
 });

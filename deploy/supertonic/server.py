@@ -26,6 +26,7 @@ class SupertonicState:
     lock: threading.Lock
     styles: dict[str, Any]
     steps: int
+    silence_duration: float
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -69,6 +70,7 @@ class Handler(BaseHTTPRequestHandler):
                     lang=lang,
                     speed=speed,
                     total_steps=state.steps,
+                    silence_duration=state.silence_duration,
                 )
             samples = np.asarray(wav).reshape(-1)
             buffer = io.BytesIO()
@@ -110,7 +112,8 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2710)
     parser.add_argument("--threads", type=int, default=2)
-    parser.add_argument("--steps", type=int, default=4)
+    parser.add_argument("--steps", type=int, default=6)
+    parser.add_argument("--silence-duration", type=float, default=0.05)
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args()
 
@@ -137,7 +140,14 @@ def main() -> int:
     server.state.lock = threading.Lock()  # type: ignore[attr-defined]
     server.state.styles = {}  # type: ignore[attr-defined]
     server.state.steps = max(1, min(16, args.steps))  # type: ignore[attr-defined]
-    logging.info("Supertonic escuchando en %s:%s (steps=%d)", args.host, args.port, server.state.steps)
+    server.state.silence_duration = max(0.0, min(1.0, args.silence_duration))  # type: ignore[attr-defined]
+    logging.info(
+        "Supertonic escuchando en %s:%s (steps=%d, silence=%.2fs)",
+        args.host,
+        args.port,
+        server.state.steps,
+        server.state.silence_duration,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -57,7 +57,7 @@ es multihablante, define `KARAKORD_TTS_PIPER_SPEAKER`.
 Supertonic 3 es un TTS local de ~99M parámetros con 31 idiomas, 10 voces
 (`F1`–`F5`, `M1`–`M5`) y etiquetas de expresión como `<laugh>`, `<breath>` y
 `<sigh>`. En el VPS usa ~520 MB de RAM y genera una frase corta en ~1 s
-(steps=4). Es una alternativa local a Edge cuando importa la privacidad o la
+(steps=6). Es una alternativa local a Edge cuando importa la privacidad o la
 expresión, no solo la latencia.
 
 ```bash
@@ -83,9 +83,14 @@ KARAKORD_TTS_SUPERTONIC_VOICE=F1
 KARAKORD_TTS_SUPERTONIC_LANG=es
 ```
 
-El servidor usa `--steps 4` por defecto. Más pasos mejoran levemente el detalle
-a cambio de latencia. El modelo de Supertonic 3 se distribuye con licencia
-OpenRAIL-M; el código del server es MIT.
+El servidor usa `--steps 6` por defecto. Más pasos mejoran levemente el detalle
+a cambio de latencia. La velocidad de habla queda fija en `1.0` y no se deriva
+del estilo: el tono puede cambiar entre turnos, pero el ritmo no. Antes de
+convertir a Opus se recortan los silencios de los bordes, se nivela el RMS y se
+aplican fades cortos para evitar clics entre frases.
+
+El modelo de Supertonic 3 se distribuye con licencia OpenRAIL-M; el código del
+server es MIT.
 
 ## 2. whisper.cpp (STT local)
 

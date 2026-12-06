@@ -102,7 +102,7 @@ describe('TtsService', () => {
     expect(result.provider).toBe('openai');
   });
 
-  it('sintetiza con Supertonic local y mapea emoción a velocidad', async () => {
+  it('sintetiza con Supertonic local a velocidad constante', async () => {
     const config = ttsConfig({
       provider: 'supertonic',
       supertonicUrl: 'http://tts.local',
@@ -122,7 +122,7 @@ describe('TtsService', () => {
       runner: async (_bin, args) => {
         calls.push([...args]);
         if (args.includes('-show_entries')) return { stdout: '1.25\n', stderr: '', code: 0 };
-        if (args.includes('volumedetect')) {
+        if (args.some((arg) => arg.includes('volumedetect'))) {
           return { stdout: '', stderr: 'mean_volume: -26.0 dB\n', code: 0 };
         }
         return { stdout: '', stderr: '', code: 0 };
@@ -131,10 +131,10 @@ describe('TtsService', () => {
     const result = await service.synthesize('Hola, ¿cómo estás?', undefined, {
       style: 'excited',
     });
-    expect(body).toMatchObject({ voice: 'F1', lang: 'es', speed: 1.15 });
+    expect(body).toMatchObject({ voice: 'F1', lang: 'es', speed: 1 });
     expect(String(body.text)).toContain('Hola');
     expect(result.provider).toBe('supertonic');
-    expect(calls.some((args) => args.includes('volumedetect'))).toBe(true);
+    expect(calls.some((args) => args.some((arg) => arg.includes('volumedetect')))).toBe(true);
     expect(calls.some((args) => args.includes('-af') && args.join(' ').includes('volume=5.00dB'))).toBe(true);
 
     await service.synthesize('Otra frase', undefined, { style: 'excited', speed: 0.94 });

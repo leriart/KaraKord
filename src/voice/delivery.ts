@@ -18,20 +18,11 @@ export interface VoicePlan {
   speed: number;
 }
 
-const SPEED_BY_STYLE: Record<SpeechStyle, number> = {
-  neutral: 1.0,
-  warm: 0.99,
-  excited: 1.06,
-  tired: 0.94,
-  serious: 0.97,
-};
-
-const MIN_SPEED = 0.92;
-const MAX_SPEED = 1.06;
-
-function clampSpeed(value: number): number {
-  return Math.max(MIN_SPEED, Math.min(MAX_SPEED, value));
-}
+/**
+ * Velocidad única de Supertonic. No se deriva del estilo: el tono puede
+ * cambiar entre turnos, pero el ritmo se mantiene estable.
+ */
+const CONSTANT_SPEED = 1.0;
 
 /**
  * Una risa, un insulto, una queja o una muestra de cariño justifican cambiar
@@ -67,10 +58,5 @@ export function planVoiceDelivery(
     style = previous.style;
   }
 
-  const target = SPEED_BY_STYLE[style];
-  const speed = previous
-    ? clampSpeed(previous.speed + (target - previous.speed) * 0.35)
-    : target;
-
-  return { style, speed: Number(speed.toFixed(3)) };
+  return { style, speed: CONSTANT_SPEED };
 }
