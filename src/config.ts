@@ -143,7 +143,7 @@ export const envSchema = z.object({
 
   // --- Voz: TTS ---
   KARAKORD_TTS_PROVIDER: z
-    .enum(['none', 'edge', 'piper', 'elevenlabs', 'http', 'openai', 'abacus'])
+    .enum(['none', 'edge', 'piper', 'elevenlabs', 'http', 'openai', 'abacus', 'supertonic'])
     .default('none'),
   KARAKORD_TTS_VOICE: z.string().default('es-MX-DaliaNeural'),
   KARAKORD_TTS_EDGE_PITCH: z.string().default('+8Hz'),
@@ -160,6 +160,9 @@ export const envSchema = z.object({
   KARAKORD_TTS_HTTP_TOKEN: z.string().optional(),
   KARAKORD_TTS_HTTP_MODEL: z.string().default('tts-1'),
   KARAKORD_TTS_ABACUS_STYLE: z.string().optional(),
+  KARAKORD_TTS_SUPERTONIC_URL: z.string().url().default('http://127.0.0.1:2710'),
+  KARAKORD_TTS_SUPERTONIC_VOICE: z.string().default('F1'),
+  KARAKORD_TTS_SUPERTONIC_LANG: z.string().default('es'),
 
   // --- Voz: STT ---
   KARAKORD_STT_PROVIDER: z.enum(['none', 'whisper', 'http', 'abacus']).default('none'),
@@ -232,7 +235,7 @@ export interface VoiceConfig {
 }
 
 export interface TtsConfig {
-  readonly provider: 'none' | 'edge' | 'piper' | 'elevenlabs' | 'http' | 'openai' | 'abacus';
+  readonly provider: 'none' | 'edge' | 'piper' | 'elevenlabs' | 'http' | 'openai' | 'abacus' | 'supertonic';
   readonly voice: string;
   readonly maxChars: number;
   readonly cacheDir: string;
@@ -248,6 +251,9 @@ export interface TtsConfig {
   readonly httpToken?: string;
   readonly httpModel: string;
   readonly abacusStyle?: string;
+  readonly supertonicUrl?: string;
+  readonly supertonicVoice?: string;
+  readonly supertonicLang?: string;
   readonly ffmpeg: string;
   readonly ffprobe: string;
 }
@@ -536,6 +542,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       httpToken: raw.KARAKORD_TTS_HTTP_TOKEN,
       httpModel: raw.KARAKORD_TTS_HTTP_MODEL,
       abacusStyle: raw.KARAKORD_TTS_ABACUS_STYLE,
+      supertonicUrl: raw.KARAKORD_TTS_SUPERTONIC_URL,
+      supertonicVoice: raw.KARAKORD_TTS_SUPERTONIC_VOICE,
+      supertonicLang: raw.KARAKORD_TTS_SUPERTONIC_LANG,
       ffmpeg: raw.KARAKORD_VOICE_FFMPEG,
       ffprobe: raw.KARAKORD_VOICE_FFPROBE,
     },

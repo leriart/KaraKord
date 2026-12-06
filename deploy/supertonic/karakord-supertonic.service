@@ -1,0 +1,21 @@
+[Unit]
+Description=KaraKord - TTS local (Supertonic 3)
+After=network.target
+
+[Service]
+Type=simple
+User=karakord
+Group=karakord
+WorkingDirectory=/opt/supertonic
+ExecStart=/opt/supertonic/bin/python /opt/supertonic/server.py --model /opt/supertonic/model --host 127.0.0.1 --port 2710 --steps 4
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadOnlyPaths=/opt/supertonic /opt/sherpa
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

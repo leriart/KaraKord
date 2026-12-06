@@ -102,6 +102,35 @@ describe('TtsService', () => {
     expect(result.provider).toBe('openai');
   });
 
+  it('sintetiza con Supertonic local y mapea emoción a velocidad', async () => {
+    const config = ttsConfig({
+      provider: 'supertonic',
+      supertonicUrl: 'http://tts.local',
+      supertonicVoice: 'F1',
+      supertonicLang: 'es',
+    });
+    let body: Record<string, unknown> = {};
+    const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(64, 1)]);
+    const service = new TtsService({
+      getConfig: () => config,
+      logger,
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return new Response(wav, { status: 200, headers: { 'content-type': 'audio/wav' } });
+      }) as typeof fetch,
+      runner: async (_bin, args) => {
+        if (args.includes('-show_entries')) return { stdout: '1.25\n', stderr: '', code: 0 };
+        return { stdout: '', stderr: '', code: 0 };
+      },
+    });
+    const result = await service.synthesize('Hola, ¿cómo estás?', undefined, {
+      style: 'excited',
+    });
+    expect(body).toMatchObject({ voice: 'F1', lang: 'es', speed: 1.15 });
+    expect(String(body.text)).toContain('Hola');
+    expect(result.provider).toBe('supertonic');
+  });
+
   it('sintetiza con Abacus RouteLLM (audio en chat completions)', async () => {
     const config = ttsConfig({
       provider: 'abacus',

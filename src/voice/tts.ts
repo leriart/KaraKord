@@ -79,7 +79,7 @@ export class TtsService {
     const voice = overrideVoice ?? config.voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${config.provider}|${voice}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
+      `${config.provider}|${voice}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -119,6 +119,10 @@ export class TtsService {
           break;
         case 'abacus':
           audio = await this.abacus(clean, config, voice, options.style);
+          format = sniffFormat(audio);
+          break;
+        case 'supertonic':
+          audio = await this.supertonic(clean, config, options.style);
           format = sniffFormat(audio);
           break;
         default:
@@ -364,6 +368,44 @@ export class TtsService {
       return pcmToWav(bytes, 24_000, 1);
     }
     return bytes;
+  }
+
+  /**
+   * TTS local Supertonic 3. El servidor mantiene el modelo cargado y devuelve
+   * WAV; acá se mapea el estilo de Asistente a velocidad y etiquetas de expresión.
+   */
+  private async supertonic(
+    text: string,
+    config: TtsConfig,
+    speechStyle?: SpeechStyle,
+  ): Promise<Buffer> {
+    const base = (config.supertonicUrl ?? 'http://127.0.0.1:2710').replace(/\/+$/, '');
+    const speed =
+      speechStyle === 'excited'
+        ? 1.15
+        : speechStyle === 'tired'
+          ? 0.9
+          : speechStyle === 'serious'
+            ? 0.95
+            : speechStyle === 'warm'
+              ? 0.98
+              : 1.0;
+    // Un suspiro ocasional ayuda a que "cansada" no suene solo más lento.
+    const expressive =
+      speechStyle === 'tired' && !/<sigh>/i.test(text) ? `<sigh> ${text}` : text;
+    const response = await this.fetchImpl(`${base}/synthesize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: expressive,
+        voice: config.supertonicVoice ?? 'F1',
+        lang: config.supertonicLang ?? 'es',
+        speed,
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) throw new Error(`Supertonic HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
   }
 
   private async waveform(path: string, ffmpeg: string): Promise<string | undefined> {

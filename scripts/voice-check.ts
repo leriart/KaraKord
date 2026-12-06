@@ -144,6 +144,25 @@ async function main(): Promise<void> {
     }
   }
 
+  if (config.tts.provider === 'supertonic') {
+    const url = config.tts.supertonicUrl ?? 'http://127.0.0.1:2710';
+    let ok = false;
+    try {
+      const response = await fetch(`${url.replace(/\/+$/, '')}/health`, {
+        signal: AbortSignal.timeout(2_000),
+      });
+      ok = response.ok;
+    } catch {
+      ok = false;
+    }
+    checks.push({
+      label: 'Supertonic TTS local',
+      ok,
+      detail: url,
+      required: voiceEnabled,
+    });
+  }
+
   if (config.tts.provider === 'piper') {
     const bin = await binaryExists(config.tts.piperBin);
     checks.push({

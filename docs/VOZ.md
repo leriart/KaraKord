@@ -52,6 +52,41 @@ Puedes usar otra voz de
 [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices). Si el modelo
 es multihablante, define `KARAKORD_TTS_PIPER_SPEAKER`.
 
+## 1.1. Supertonic 3 (TTS local expresivo)
+
+Supertonic 3 es un TTS local de ~99M parámetros con 31 idiomas, 10 voces
+(`F1`–`F5`, `M1`–`M5`) y etiquetas de expresión como `<laugh>`, `<breath>` y
+`<sigh>`. En el VPS usa ~520 MB de RAM y genera una frase corta en ~1 s
+(steps=4). Es una alternativa local a Edge cuando importa la privacidad o la
+expresión, no solo la latencia.
+
+```bash
+sudo python3 -m venv /opt/supertonic
+sudo /opt/supertonic/bin/pip install supertonic numpy soundfile
+sudo mkdir -p /opt/supertonic/model
+# Primera descarga (se guarda en la caché del usuario que ejecute):
+sudo /opt/supertonic/bin/python -c \
+  "from supertonic import TTS; print(TTS(model='supertonic-3', auto_download=True).model_dir)"
+# Copiá onnx/ y voice_styles/ desde ese directorio a /opt/supertonic/model/
+sudo install -m 755 deploy/supertonic/server.py /opt/supertonic/server.py
+sudo cp deploy/supertonic/karakord-supertonic.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now karakord-supertonic
+```
+
+En `.env`:
+
+```env
+KARAKORD_TTS_PROVIDER=supertonic
+KARAKORD_TTS_SUPERTONIC_URL=http://127.0.0.1:2710
+KARAKORD_TTS_SUPERTONIC_VOICE=F1
+KARAKORD_TTS_SUPERTONIC_LANG=es
+```
+
+El servidor usa `--steps 4` por defecto. Más pasos mejoran levemente el detalle
+a cambio de latencia. El modelo de Supertonic 3 se distribuye con licencia
+OpenRAIL-M; el código del server es MIT.
+
 ## 2. whisper.cpp (STT local)
 
 Compila `whisper-cli`:
