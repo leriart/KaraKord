@@ -106,7 +106,7 @@ export function detectSpeech(
   const durationMs = accumulator.durationMs;
   const rms = accumulator.rms;
   const minRms = options.minRms ?? 0.012;
-  // 300 ms permite frases cortas como "Asistente, ¿me escuchas?"; el RMS sigue
+  // 300 ms permite frases cortas como "KaraKord, ¿me escuchas?"; el RMS sigue
   // filtrando ruido de fondo.
   const minDurationMs = options.minDurationMs ?? 300;
   const minSpeechRatio = options.minSpeechRatio ?? 0.12;

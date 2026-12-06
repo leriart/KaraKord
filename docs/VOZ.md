@@ -97,9 +97,9 @@ sudo curl -L -o model.tar.bz2 \
 sudo tar -xjf model.tar.bz2
 sudo rm model.tar.bz2
 sudo install -m 755 deploy/sherpa/server.py /opt/sherpa/server.py
-sudo cp deploy/sherpa/neisa-sherpa.service /etc/systemd/system/
+sudo cp deploy/sherpa/karakord-sherpa.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now neisa-sherpa
+sudo systemctl enable --now karakord-sherpa
 ```
 
 En `.env`:
@@ -118,7 +118,7 @@ nombre viejo `KARAKORD_STT_VOSK_URL` sigue aceptándose como fallback de
 
 Con streaming activo, el fin de turno baja a ~450 ms (en vez de 600 ms) y la
 respuesta no espera la llamada de STT por lotes. Si el motor falla, tarda más de
-lo configurado o devuelve baja confianza, Asistente cae automáticamente al STT
+lo configurado o devuelve baja confianza, KaraKord cae automáticamente al STT
 configurado en `KARAKORD_STT_PROVIDER`.
 
 > El modelo grande de Vosk para español (`vosk-model-es-0.42`, 1.4 GB) **no
@@ -190,7 +190,7 @@ La voz no usa solo el texto: también mira el clima de la conversación, el
 ánimo persistente del bot, la relación con quien habla, su estilo, el horario y
 los temas abiertos. Eso se traduce en reglas concretas:
 
-- **Turnos 1:1.** En una llamada con una sola persona, Asistente responde aunque
+- **Turnos 1:1.** En una llamada con una sola persona, KaraKord responde aunque
   no la nombre; en grupo sigue esperando que la llamen por su nombre (o
   `KARAKORD_VOICE_RESPOND_TO_ALL=true`).
 - **Muletillas.** No contesta cada "mmm", "ajá", "ok" o "ya": son señales de
@@ -214,7 +214,7 @@ los temas abiertos. Eso se traduce en reglas concretas:
 ## 3.3. Llamadas multi-hablante, turnos y MD
 
 Cada persona que habla en el canal se decodifica por separado y sus palabras
-entran a una línea de tiempo con hora de inicio y fin. Asistente no responde al
+entran a una línea de tiempo con hora de inicio y fin. KaraKord no responde al
 instante: espera a que la llamada quede en silencio (`KARAKORD_VOICE_TURN_QUIET_MS`,
 900 ms por defecto), comprueba que nadie más esté hablando o transcribiendo y
 recién ahí toma la palabra. Si otra persona empieza un turno sustantivo, la
@@ -233,7 +233,7 @@ KARAKORD_VOICE_DM_ANNOUNCE=true
 - **Grupo vs 1:1:** en 1:1 responde sin que la nombren; en grupo espera mención
   o `KARAKORD_VOICE_RESPOND_TO_ALL=true`. Las muletillas ("mmm", "ajá") no
   cuentan como turno.
-- **MD → VC:** si alguien dice "te lo mando por privado", Asistente marca la
+- **MD → VC:** si alguien dice "te lo mando por privado", KaraKord marca la
   expectativa. Cuando el MD llega mientras esa persona está en el canal, el
   mensaje entra al panorama y, si hay silencio, hace un aviso corto y genérico
   ("Ya me llegó tu mensaje"). Nunca lee el contenido privado en voz alta.

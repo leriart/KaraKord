@@ -65,7 +65,7 @@ export const VOICE_FOLLOW_COOLDOWN_MS = 10_000;
 export const VOICE_GREET_COOLDOWN_MS = 60_000;
 /** Tiempo que se tolera un solapamiento antes de ceder el turno (barge-in). */
 export const VOICE_BARGE_IN_GRACE_MS = 450;
-/** Silencio mínimo por defecto antes de que Asistente tome la palabra. */
+/** Silencio mínimo por defecto antes de que KaraKord tome la palabra. */
 export const VOICE_TURN_QUIET_MS = 900;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
@@ -378,7 +378,7 @@ export class VoiceManager {
 
   /**
    * Avisa a las sesiones de voz donde está conectado el autor de un MD. Se
-   * usa desde `messageCreate` para que Asistente pueda verlo mientras habla.
+   * usa desde `messageCreate` para que KaraKord pueda verlo mientras habla.
    */
   async observeDirectMessage(input: {
     messageId?: string;
@@ -1215,7 +1215,7 @@ export class VoiceManager {
       const authorName = member?.displayName ?? member?.user?.username ?? userId;
 
       // Todo turno válido entra a la línea de tiempo, incluso si no va dirigido
-      // a Asistente: así puede entender conversaciones de varias personas.
+      // a KaraKord: así puede entender conversaciones de varias personas.
       const turn = session.timeline.recordTurn({
         id: `voice_user_${userId}_${timing.endedAt}`,
         speakerId: userId,
@@ -1311,7 +1311,14 @@ export class VoiceManager {
       }
       // Cada turno sustantivo invalida respuestas pendientes de turnos viejos.
       const epoch = ++session.turnEpoch;
-      const ready = await this.waitForQuiet(session, epoch, quietMs);
+      // Con STT en streaming el cierre de 450 ms ya es el silencio de turno.
+      // Si es una llamada dirigida y no hay otro hablante, no se agrega espera.
+      const alreadyQuiet =
+        Boolean(streamingTranscript) &&
+        (addressed || soloCall) &&
+        session.timeline.activeSpeakers().length === 0 &&
+        session.transcribing === 0;
+      const ready = alreadyQuiet ? true : await this.waitForQuiet(session, epoch, quietMs);
       if (!ready) {
         this.deps.logger.debug(
           { userId, reason: floor.reason },
@@ -1331,7 +1338,7 @@ export class VoiceManager {
         null;
       const recall = await this.deps.memory.recall({
         query,
-        topK: this.deps.settings.get().memory.recallTopK,
+        topK: Math.min(4, this.deps.settings.get().memory.recallTopK),
         minConfidence: this.deps.settings.get().memory.minConfidence,
         scope: 'guild',
         channelId: session.channelId,
@@ -1342,8 +1349,8 @@ export class VoiceManager {
       const voiceChannel = guild?.channels.cache.get(session.channelId) as
         | { name?: string }
         | undefined;
-      const recentVoiceHistory = this.deps.memory.recentMessages(session.channelId, 20);
-      const recentGuildHistory = this.deps.memory.recentGuildMessages(session.guildId, 20);
+      const recentVoiceHistory = this.deps.memory.recentMessages(session.channelId, 12);
+      const recentGuildHistory = this.deps.memory.recentGuildMessages(session.guildId, 12);
       const historyById = new Map<string, (typeof recentVoiceHistory)[number]>();
       for (const entry of [...recentGuildHistory, ...recentVoiceHistory]) {
         if (entry.id === turn.id) continue;
@@ -1351,7 +1358,7 @@ export class VoiceManager {
       }
       const history = [...historyById.values()]
         .sort((a, b) => a.createdAt - b.createdAt)
-        .slice(-30)
+        .slice(-16)
         .map((entry) => ({
           ...entry,
           authorName:
@@ -1401,9 +1408,10 @@ export class VoiceManager {
       const panorama = session.timeline.describePanorama({
         now,
         timeZone,
-        maxTurns: 20,
-        maxDirectMessages: 8,
-        maxChars: 3_000,
+        botName: runtime.identity.name,
+        maxTurns: 12,
+        maxDirectMessages: 6,
+        maxChars: 2_200,
       });
       const situation = [callContext, panorama].filter(Boolean).join('\n\n');
       const guildContext = buildGuildContext(guild, {
@@ -1422,9 +1430,9 @@ export class VoiceManager {
           ? []
           : this.deps.memory.recentDmMessages(userId, 10);
       const dmContext = dmHistory
-        .map((entry) => `${entry.role === 'assistant' ? 'Asistente' : authorName}: ${entry.content}`)
+        .map((entry) => `${entry.role === 'assistant' ? runtime.identity.name : authorName}: ${entry.content}`)
         .join('\n')
-        .slice(0, 1_500);
+        .slice(0, 1_000);
       const messages = buildDiscordMessages({
         authorId: userId,
         authorName,
@@ -1438,7 +1446,7 @@ export class VoiceManager {
         isMentioned: true,
         replyToBot: false,
         history,
-        historyWindow: 20,
+        historyWindow: 12,
         situation,
         guildContext,
         recallContext: recall.context,
@@ -1517,7 +1525,7 @@ export class VoiceManager {
       const request = {
         sessionKey: `karakord:voice:${session.guildId}:${session.channelId}`,
         messages,
-        maxTokens: 600,
+        maxTokens: 320,
         temperature: 0.8,
       };
       const prosody = this.deps.settings.get().humanity.voice.prosody;
@@ -1533,6 +1541,7 @@ export class VoiceManager {
         : undefined;
       let reply: BrainReply | undefined;
       let firstAudioMs: number | null = null;
+      let turnLatencyMs: number | null = null;
       let streamingHandled = false;
       let streamPlayback: Promise<IncrementalSpeechResult> | null = null;
       let botSpeechStartedAtRef: number | null = null;
@@ -1577,7 +1586,7 @@ export class VoiceManager {
               // DeepSeek puede gastar el presupuesto en razonamiento y devolver vacío.
               reply = await this.deps.brain.chat({
                 ...request,
-                maxTokens: 1_200,
+                maxTokens: 900,
                 temperature: 0.6,
               });
               for (const chunk of chunker.push(reply.text)) queue.push(chunk);
@@ -1609,7 +1618,7 @@ export class VoiceManager {
         } catch (error) {
           if (!(error instanceof BrainError) || !/sin contenido/i.test(error.message)) throw error;
           // DeepSeek puede gastar el presupuesto en razonamiento y devolver vacío.
-          reply = await this.deps.brain.chat({ ...request, maxTokens: 1_200, temperature: 0.6 });
+          reply = await this.deps.brain.chat({ ...request, maxTokens: 900, temperature: 0.6 });
         }
       }
       if (!reply) return;
@@ -1659,7 +1668,15 @@ export class VoiceManager {
           return null;
         });
         session.timeline.noteBotSpeech(botSpeechStartedAtRef ?? Date.now(), Date.now());
-        if (result) firstAudioMs = result.firstAudioMs;
+        if (result) {
+          firstAudioMs = result.firstAudioMs;
+          turnLatencyMs = result.firstAudioAt
+            ? Math.max(0, result.firstAudioAt - timing.endedAt)
+            : null;
+          if (turnLatencyMs !== null) {
+            this.deps.metrics.observe('karakord_voice_turn_latency_ms', turnLatencyMs);
+          }
+        }
       }
       if (leaveRequested) {
         await this.leave(session.guildId);
@@ -1674,6 +1691,7 @@ export class VoiceManager {
           ms: reply.latencyMs,
           streamed: streamingHandled,
           firstAudioMs,
+          turnLatencyMs,
         },
         'El bot respondio por voz',
       );

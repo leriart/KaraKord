@@ -18,7 +18,7 @@ import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
 import { jaccard, splitMessage, splitParagraphs, truncate } from '../util/text.js';
-import { channelLanguage } from '../util/language.js';
+import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import { buildAuthorContext } from '../memory/authorContext.js';
 import { collectPresence, formatPresenceContext } from './presence.js';
@@ -679,8 +679,9 @@ export class ResponseService {
     let voiceWaveform: string | undefined;
     if (canVoice) {
       try {
-        const ttsVoice =
-          language === 'en' && config.tts.provider === 'edge' ? 'en-US-AriaNeural' : undefined;
+        // La voz se elige por el texto que se va a leer, no por el idioma
+        // dominante del canal: un canal mixto no debe leer español con voz inglesa.
+        const ttsVoice = ttsVoiceForText(text, language, config.tts.provider);
         const audio = await this.deps.tts?.synthesize(humanizeMentions(text, message), ttsVoice);
         if (audio) {
           voicePath = audio.path;

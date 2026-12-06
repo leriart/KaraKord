@@ -1,7 +1,7 @@
 /**
  * Puente entre los mensajes directos y la voz.
  *
- * Asistente puede estar en un canal de voz y, al mismo tiempo, recibir un MD.
+ * KaraKord puede estar en un canal de voz y, al mismo tiempo, recibir un MD.
  * Estos helpers son puros (no tocan Discord, SQLite ni el reproductor) y
  * resuelven tres preguntas pequeñas:
  *
@@ -41,7 +41,7 @@ export interface DmAckInput {
   activeSpeakers: number;
   /** Milisegundos desde que habló por última vez una persona. */
   msSinceHumanSpeech: number;
-  /** Milisegundos desde que Asistente terminó de hablar. */
+  /** Milisegundos desde que KaraKord terminó de hablar. */
   msSinceBotSpeech: number;
   /** Silencio mínimo exigido; por defecto `DM_ACK_DEFAULT_QUIET_MS`. */
   quietMs?: number;
@@ -177,7 +177,7 @@ export function summarizeDirectMessage(input: DirectMessageSummaryInput): string
  *  - el MD se estaba esperando,
  *  - no hay ninguna persona hablando,
  *  - la última voz humana quedó atrás hace al menos `quietMs`,
- *  - y Asistente tampoco acaba de terminar su propia frase.
+ *  - y KaraKord tampoco acaba de terminar su propia frase.
  *
  * Valores no finitos se tratan como "acaba de ocurrir" (silencio 0), para
  * pecar de conservadores y no encimar audios.

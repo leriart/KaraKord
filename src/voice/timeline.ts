@@ -74,6 +74,8 @@ export interface VoicePanoramaOptions {
   maxDirectMessages?: number;
   /** Tope de caracteres del panorama completo (por defecto 1800). */
   maxChars?: number;
+  /** Nombre visible del bot; por defecto `KaraKord`. */
+  botName?: string;
 }
 
 const DEFAULT_MAX_TURNS = 80;
@@ -216,7 +218,7 @@ export class VoiceTimeline {
     return Math.max(0, now - this.lastHumanActivityAt);
   }
 
-  /** Ms desde que Asistente terminó de hablar por última vez; `Infinity` si nunca. */
+  /** Ms desde que KaraKord terminó de hablar por última vez; `Infinity` si nunca. */
   botSilenceMs(now = this.now()): number {
     if (!this.lastBotSpeech) return Number.POSITIVE_INFINITY;
     return Math.max(0, now - this.lastBotSpeech.endedAt);
@@ -266,6 +268,7 @@ export class VoiceTimeline {
       options.timeZone && options.timeZone.trim()
         ? `${clock(now)} (${options.timeZone})`
         : clock(now);
+    const botName = options.botName?.trim() || 'KaraKord';
     const lines: string[] = [`Panorama de la llamada de voz — hora local ${timeLabel}:`];
 
     const speakers = this.activeSpeakers(now);
@@ -289,9 +292,9 @@ export class VoiceTimeline {
 
     const botSilence = this.botSilenceMs(now);
     if (!Number.isFinite(botSilence)) {
-      lines.push('Asistente todavía no habló en esta llamada.');
+      lines.push(`${botName} todavía no habló en esta llamada.`);
     } else {
-      lines.push(`Asistente habló por última vez hace ${formatSeconds(botSilence)}.`);
+      lines.push(`${botName} habló por última vez hace ${formatSeconds(botSilence)}.`);
     }
 
     const turns = this.recentTurns(options.maxTurns ?? PANORAMA_TURNS);

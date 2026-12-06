@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Servidor TCP de STT en streaming con Sherpa-ONNX.
 
-Habla el mismo protocolo que el servidor Vosk de Asistente:
+Habla el mismo protocolo que el servidor Vosk de KaraKord:
 - el cliente manda PCM 16 kHz mono s16le por TCP;
 - el servidor responde líneas JSON partial/final/done.
 
@@ -84,7 +84,7 @@ class SherpaServer(socketserver.ThreadingTCPServer):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sherpa-ONNX streaming STT para Asistente")
+    parser = argparse.ArgumentParser(description="Sherpa-ONNX streaming STT para KaraKord")
     parser.add_argument("--model", required=True, help="Directorio del modelo Sherpa")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2700)

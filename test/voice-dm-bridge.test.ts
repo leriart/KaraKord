@@ -153,7 +153,7 @@ describe('shouldAcknowledgeDmInVoice', () => {
     expect(shouldAcknowledgeDmInVoice({ ...base, msSinceHumanSpeech: 900 })).toBe(false);
   });
 
-  it('rechaza si Asistente acaba de terminar de hablar', () => {
+  it('rechaza si KaraKord acaba de terminar de hablar', () => {
     expect(shouldAcknowledgeDmInVoice({ ...base, msSinceBotSpeech: 300 })).toBe(false);
     expect(shouldAcknowledgeDmInVoice({ ...base, msSinceBotSpeech: 2_000 })).toBe(false);
   });

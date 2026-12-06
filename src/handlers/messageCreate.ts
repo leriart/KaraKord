@@ -464,7 +464,7 @@ export async function handleMessageCreate(
     return;
   }
 
-  // Puente MD ↔ VC: si el autor está en una llamada con Asistente, el mensaje
+  // Puente MD ↔ VC: si el autor está en una llamada con KaraKord, el mensaje
   // entra al panorama de la llamada aunque la respuesta de texto no se envíe.
   if (isDM && deps.voice) {
     void deps.voice

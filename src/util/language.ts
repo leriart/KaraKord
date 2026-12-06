@@ -79,3 +79,17 @@ export function channelLanguage(
   if (score < -2) return 'es';
   return fallback;
 }
+
+/**
+ * Voz TTS para una respuesta. Solo cambia a la voz inglesa cuando el propio
+ * texto es claramente inglés; el idioma dominante del canal no basta.
+ */
+export function ttsVoiceForText(
+  text: string,
+  fallback: Language,
+  provider: string,
+): string | undefined {
+  return detectLanguage(text, fallback) === 'en' && provider === 'edge'
+    ? 'en-US-AriaNeural'
+    : undefined;
+}

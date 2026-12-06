@@ -1,11 +1,11 @@
 [Unit]
-Description=Asistente - STT streaming local (Sherpa-ONNX)
+Description=KaraKord - STT streaming local (Sherpa-ONNX)
 After=network.target
 
 [Service]
 Type=simple
-User=neisa
-Group=neisa
+User=karakord
+Group=karakord
 WorkingDirectory=/opt/sherpa
 ExecStart=/opt/sherpa/bin/python /opt/sherpa/server.py --model /opt/sherpa/models/sherpa-onnx-streaming-zipformer-es-kroko-2025-08-06 --host 127.0.0.1 --port 2700
 Restart=always

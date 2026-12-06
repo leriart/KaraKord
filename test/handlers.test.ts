@@ -330,7 +330,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     const { deps } = await buildDeps(['Hola.'], {}, {
       decision: { action: 'silent', reason: 'falló el evaluador contextual; se mantiene silencio', score: 0 },
     });
-    const fake = createFakeMessage({ mentioned: true, content: 'Asistente, ¿estás ahí?' });
+    const fake = createFakeMessage({ mentioned: true, content: 'KaraKord, ¿estás ahí?' });
     await handleMessageCreate(fake.message, deps);
     expect(fake.sent).toHaveLength(1);
   });
@@ -353,7 +353,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
         createdAt: now - 60_000 + index,
       });
     }
-    const fake = createFakeMessage({ mentioned: true, content: 'Asistente, sigues ahi?' });
+    const fake = createFakeMessage({ mentioned: true, content: 'KaraKord, sigues ahi?' });
     await handleMessageCreate(fake.message, deps);
     expect(fake.sent).toHaveLength(1);
   });

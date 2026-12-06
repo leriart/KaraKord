@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Servidor TCP mínimo de Vosk para el STT en streaming de Asistente.
+"""Servidor TCP mínimo de Vosk para el STT en streaming de KaraKord.
 
 Protocolo:
 - el cliente manda PCM 16 kHz mono s16le por TCP;
@@ -77,7 +77,7 @@ class VoskServer(socketserver.ThreadingTCPServer):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Vosk streaming STT para Asistente")
+    parser = argparse.ArgumentParser(description="Vosk streaming STT para KaraKord")
     parser.add_argument("--model", required=True, help="Ruta al modelo Vosk")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2700)

@@ -55,12 +55,12 @@ describe('identidad configurable', () => {
   it('acepta apodo y variantes transcritas por whisper', () => {
     expect(
       shouldRespondToTranscript('oye Neysa, ¿me escuchas?', {
-        botName: 'Asistente',
+        botName: 'KaraKord',
         aliases: ['Neysa'],
       }),
     ).toBe(true);
     expect(
-      shouldRespondToTranscript('hola a todos', { botName: 'Asistente', aliases: ['Nena'] }),
+      shouldRespondToTranscript('hola a todos', { botName: 'KaraKord', aliases: ['Nena'] }),
     ).toBe(false);
   });
 });

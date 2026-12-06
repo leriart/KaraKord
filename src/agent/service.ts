@@ -644,7 +644,7 @@ export class AgentService {
           try {
             await user.send({
               content: truncate(
-                '[Asistente] Necesito tu permiso: ' + question + (event.reason ? '\nMotivo: ' + event.reason : ''),
+                '[KaraKord] Necesito tu permiso: ' + question + (event.reason ? '\nMotivo: ' + event.reason : ''),
                 MAX_AGENT_TEXT,
               ),
               allowedMentions: { parse: [] },

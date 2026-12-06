@@ -237,7 +237,7 @@ export function mentionsBotName(
 }
 
 /**
- * Tolera variantes fonéticas del STT ("Asistente" → "neza", "neissa", "nesa").
+ * Tolera variantes fonéticas del STT ("KaraKord" → "neza", "neissa", "nesa").
  * Exige la misma inicial y una distancia chica; no aplica a nombres cortos.
  */
 function fuzzyNameMatch(text: string, name: string): boolean {
@@ -245,7 +245,7 @@ function fuzzyNameMatch(text: string, name: string): boolean {
   const maxDistance = name.length >= 7 ? 3 : 2;
   for (const token of text.split(/[^\p{L}\p{N}]+/u)) {
     if (!token) continue;
-    // El STT a veces se come el arranque del nombre ("Asistente" → "isa").
+    // El STT a veces se come el arranque del nombre ("KaraKord" → "isa").
     if (
       token.length >= 3 &&
       token.length < name.length &&

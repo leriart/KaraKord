@@ -184,6 +184,14 @@ export class SpeechChunker {
       if (clause > 0) return clause;
     }
 
+    // 3.5) Primer trozo sin puntuación ni coma: cortar en un espacio para que
+    // el TTS empiece antes, aunque la frase todavía no haya terminado.
+    if (!this.emittedAny && text.length >= 26) {
+      const window = text.slice(0, 26);
+      const space = window.lastIndexOf(' ');
+      if (space >= this.firstMinChars) return space + 1;
+    }
+
     // 4) Limite duro: cortar por el ultimo espacio antes de maxChars.
     if (text.length > this.maxChars) {
       const window = text.slice(0, this.maxChars);
@@ -240,6 +248,8 @@ export interface IncrementalSpeechOptions {
 export interface IncrementalSpeechResult {
   /** Tiempo desde el inicio hasta que empezo el primer trozo, o null. */
   firstAudioMs: number | null;
+  /** Instante absoluto en que empezo a sonar el primer trozo. */
+  firstAudioAt: number | null;
   chunksPlayed: number;
   chunksFailed: number;
   /** True si se interrumpio por barge-in, salida del canal o error de audio. */
@@ -305,6 +315,7 @@ export async function speakIncrementally(
   })();
 
   let firstAudioMs: number | null = null;
+  let firstAudioAt: number | null = null;
   let chunksPlayed = 0;
   try {
     while (true) {
@@ -326,7 +337,10 @@ export async function speakIncrementally(
         cancelled = true;
         break;
       }
-      if (firstAudioMs === null) firstAudioMs = Date.now() - startedAt;
+      if (firstAudioMs === null) {
+        firstAudioAt = Date.now();
+        firstAudioMs = firstAudioAt - startedAt;
+      }
       try {
         await options.play(audio);
         chunksPlayed += 1;
@@ -345,5 +359,5 @@ export async function speakIncrementally(
     void producer.catch(() => undefined);
   }
 
-  return { firstAudioMs, chunksPlayed, chunksFailed, cancelled };
+  return { firstAudioMs, firstAudioAt, chunksPlayed, chunksFailed, cancelled };
 }

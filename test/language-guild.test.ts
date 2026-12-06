@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from 'vitest';
-import { channelLanguage, detectLanguage } from '../src/util/language.js';
+import { channelLanguage, detectLanguage, ttsVoiceForText } from '../src/util/language.js';
 import { buildGuildContext, clearGuildContextCache } from '../src/memory/guildContext.js';
 import { buildAuthorContext } from '../src/memory/authorContext.js';
 import { analyzeStyle, formatStyle } from '../src/util/style.js';
@@ -20,6 +20,15 @@ describe('idioma', () => {
 
   it('detecta espanol', () => {
     expect(detectLanguage('Oye, ¿qué estás haciendo hoy? Creo que está muy bien')).toBe('es');
+  });
+
+  it('elige voz española aunque el canal dominante sea inglés', () => {
+    const text = 'Va, Leri. Descansa, que ya fue un día largo. Acá quedo si luego me buscas.';
+    expect(detectLanguage(text, 'en')).toBe('es');
+    expect(ttsVoiceForText(text, 'en', 'edge')).toBeUndefined();
+    expect(ttsVoiceForText('Hey, thanks for everything today', 'es', 'edge')).toBe(
+      'en-US-AriaNeural',
+    );
   });
 
   it('usa el historial del canal cuando el mensaje actual es corto', () => {

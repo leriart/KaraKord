@@ -26,7 +26,7 @@ function fakeManager(): {
     channels: { cache: new Map() },
   };
   const client = {
-    user: { id: 'bot', username: 'Asistente' },
+    user: { id: 'bot', username: 'KaraKord' },
     guilds: { cache: new Map([['g1', guild]]) },
   };
   const manager = new VoiceManager({

@@ -20,7 +20,7 @@ function plan(overrides: Partial<FloorInput> = {}) {
 }
 
 describe('planVoiceFloor: muletillas', () => {
-  it('descarta un backchannel que no va dirigido a Asistente', () => {
+  it('descarta un backchannel que no va dirigido a KaraKord', () => {
     const decision = plan({ backchannel: true, kind: 'backchannel', soloCall: true });
     expect(decision.action).toBe('skip');
     expect(decision.reason).toMatch(/muletilla/i);

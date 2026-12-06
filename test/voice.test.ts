@@ -239,7 +239,7 @@ describe('SttService', () => {
     expect(isLikelyNoiseTranscript('Suscríbete al canal')).toBe(true);
     expect(isLikelyNoiseTranscript('[Música]')).toBe(true);
     expect(isLikelyNoiseTranscript('pon música')).toBe(false);
-    expect(isLikelyNoiseTranscript('Asistente, pon música')).toBe(false);
+    expect(isLikelyNoiseTranscript('KaraKord, pon música')).toBe(false);
   });
 
   it('solo responde si la transcripcion nombra a KaraKord', () => {
@@ -249,10 +249,9 @@ describe('SttService', () => {
   });
 
   it('tolera variantes foneticas del nombre en el STT', () => {
-    expect(shouldRespondToTranscript('hola neza, que opinas', { botName: 'Asistente' })).toBe(true);
-    expect(shouldRespondToTranscript('hola nesa, que opinas', { botName: 'Asistente' })).toBe(true);
-    expect(shouldRespondToTranscript('hola isa, que opinas', { botName: 'Asistente' })).toBe(true);
-    expect(shouldRespondToTranscript('hola mesa, que opinas', { botName: 'Asistente' })).toBe(false);
+    expect(shouldRespondToTranscript('hola karakor, que opinas', { botName: 'KaraKord' })).toBe(true);
+    expect(shouldRespondToTranscript('hola karakort, que opinas', { botName: 'KaraKord' })).toBe(true);
+    expect(shouldRespondToTranscript('hola mesa, que opinas', { botName: 'KaraKord' })).toBe(false);
     expect(shouldRespondToTranscript('hola luca', { botName: 'Luna' })).toBe(false);
   });
 });

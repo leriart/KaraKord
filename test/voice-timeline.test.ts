@@ -262,7 +262,7 @@ describe('VoiceTimeline', () => {
         'Hablan ahora (1):',
         '- Ana: desde hace 10s',
         'Silencio actual: 0s (hay alguien hablando).',
-        'Asistente habló por última vez hace 85s.',
+        'KaraKord habló por última vez hace 85s.',
         'Últimos turnos:',
         '[20:15:00] Ana: hola a todos (hace 30s)',
         '[20:15:10] Luis: hola (hace 20s)',
@@ -328,7 +328,7 @@ describe('VoiceTimeline', () => {
     const emptyPanorama = empty.describePanorama({ now, timeZone: 'UTC' });
     expect(emptyPanorama).toContain('Nadie está hablando ahora.');
     expect(emptyPanorama).toContain('Silencio actual: sin actividad humana registrada.');
-    expect(emptyPanorama).toContain('Asistente todavía no habló en esta llamada.');
+    expect(emptyPanorama).toContain('KaraKord todavía no habló en esta llamada.');
     expect(emptyPanorama).toContain('Sin turnos registrados todavía.');
     expect(emptyPanorama).not.toContain('te escribió por privado');
   });

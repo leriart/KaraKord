@@ -1,5 +1,5 @@
 /**
- * Política de turnos para la voz de Asistente.
+ * Política de turnos para la voz de KaraKord.
  *
  * Decide si conviene hablar, esperar o callarse en una llamada. Es lógica pura:
  * no programa timers ni conoce Discord. El llamador vuelve a evaluar cuando
@@ -11,7 +11,7 @@ export type FloorAction = 'speak' | 'wait' | 'skip';
 export interface FloorInput {
   /** Instante de la evaluación (epoch ms); sirve para correlacionar logs. */
   now: number;
-  /** La última frase menciona a Asistente por nombre o alias. */
+  /** La última frase menciona a KaraKord por nombre o alias. */
   addressed: boolean;
   /** Configuración: responder a cualquier frase de la llamada. */
   respondToAll: boolean;
@@ -25,7 +25,7 @@ export interface FloorInput {
   activeSpeakers: number;
   /** ms desde la última actividad de voz humana. */
   msSinceHumanSpeech: number;
-  /** ms desde que Asistente terminó de hablar. */
+  /** ms desde que KaraKord terminó de hablar. */
   msSinceBotSpeech: number;
   /** Turnos humanos en los últimos ~15 s. */
   recentHumanTurns: number;
@@ -47,7 +47,7 @@ export interface FloorDecision {
 const DEFAULT_QUIET_MS = 900;
 /** Rechequeo corto mientras otro humano está hablando. */
 const ACTIVE_SPEAKER_WAIT_MS = 300;
-/** Margen para no encadenar una respuesta con la frase anterior de Asistente. */
+/** Margen para no encadenar una respuesta con la frase anterior de KaraKord. */
 const MIN_BOT_GAP_MS = 600;
 /** Turnos humanos recientes que indican una conversación grupal ajena activa. */
 const BUSY_GROUP_TURNS = 4;
@@ -114,7 +114,7 @@ function kindLabel(kind: string): string {
  * 1. Muletilla no dirigida: se descarta.
  * 2. Alguien hablando: espera corta.
  * 3. Falta silencio: espera el remanente.
- * 4. Asistente acaba de hablar y no la nombran: espera el margen.
+ * 4. KaraKord acaba de hablar y no la nombran: espera el margen.
  * 5. Con silencio: decide por mención, llamada 1:1 o `respondToAll`.
  */
 export function planVoiceFloor(input: FloorInput): FloorDecision {
@@ -126,9 +126,9 @@ export function planVoiceFloor(input: FloorInput): FloorDecision {
   const sinceBot = asElapsed(input.msSinceBotSpeech);
   const label = kindLabel(input.kind);
 
-  // 1. Una muletilla que no va dirigida a Asistente no merece un turno.
+  // 1. Una muletilla que no va dirigida a KaraKord no merece un turno.
   if (input.backchannel && !input.addressed) {
-    return skip('muletilla de escucha sin dirigirse a Asistente');
+    return skip('muletilla de escucha sin dirigirse a KaraKord');
   }
 
   // 2. Si alguien está hablando, no se pisa: espera corta y reevalúa.
@@ -143,17 +143,17 @@ export function planVoiceFloor(input: FloorInput): FloorDecision {
     return wait(remaining, `faltan ${Math.ceil(remaining)} ms de silencio (quietMs ${quietMs})`);
   }
 
-  // 4. Asistente acaba de hablar: no se contesta a sí misma.
+  // 4. KaraKord acaba de hablar: no se contesta a sí misma.
   if (!input.addressed && sinceBot < MIN_BOT_GAP_MS) {
     return wait(
       MIN_BOT_GAP_MS - sinceBot,
-      'Asistente acaba de hablar; conviene no encadenar otra respuesta',
+      'KaraKord acaba de hablar; conviene no encadenar otra respuesta',
     );
   }
 
   // 5. La nombraron y ya hay silencio.
   if (input.addressed) {
-    return speak(`${label} dirigida a Asistente con silencio suficiente`);
+    return speak(`${label} dirigida a KaraKord con silencio suficiente`);
   }
 
   // 6. En 1:1 puede responder aunque no la nombre.
@@ -172,5 +172,5 @@ export function planVoiceFloor(input: FloorInput): FloorDecision {
   }
 
   // 8. Grupo sin mención ni respondToAll: no corresponde intervenir.
-  return skip('grupo sin mención a Asistente y sin respondToAll');
+  return skip('grupo sin mención a KaraKord y sin respondToAll');
 }
