@@ -16,6 +16,7 @@ import {
   PcmAccumulator,
   computeRms,
   detectSpeech,
+  preprocessPcm,
   pcmToWav,
   shouldBargeIn,
   writeWav,
@@ -315,6 +316,39 @@ describe('audio', () => {
     const quiet = new PcmAccumulator();
     quiet.add(Buffer.alloc(48_000 * 2 * 2));
     expect(detectSpeech(quiet).speech).toBe(false);
+  });
+
+  it('detecta voz suave usando un umbral adaptativo al ruido de fondo', () => {
+    const quietSpeech = Buffer.alloc(48_000 * 2 * 2);
+    // Mitad silencio, mitad tono suave (~0.008 RMS): antes caía bajo minRms.
+    for (let i = 48_000 * 2; i < quietSpeech.length; i += 2) quietSpeech.writeInt16LE(260, i);
+    const quiet = new PcmAccumulator();
+    quiet.add(quietSpeech);
+    const detected = detectSpeech(quiet, { minRms: 0.015, minSpeechRatio: 0.12 });
+    expect(detected.speech).toBe(true);
+    expect(detected.threshold).toBeLessThan(0.015);
+  });
+
+  it('no confunde un ruido constante con voz', () => {
+    const noise = Buffer.alloc(48_000 * 2 * 2);
+    for (let i = 0; i < noise.length; i += 2) noise.writeInt16LE(200, i);
+    const accumulator = new PcmAccumulator();
+    accumulator.add(noise);
+    expect(detectSpeech(accumulator, { minRms: 0.015 }).speech).toBe(false);
+  });
+
+  it('preprocesa audio suave y elimina retumbo grave', () => {
+    const samples = 48_000;
+    const quiet = Buffer.alloc(samples * 2 * 2);
+    for (let i = 0; i < samples; i += 1) {
+      const value = Math.round(400 * Math.sin((2 * Math.PI * 300 * i) / 48_000));
+      quiet.writeInt16LE(value, i * 4);
+      quiet.writeInt16LE(value, i * 4 + 2);
+    }
+    const processed = preprocessPcm(quiet, { targetRms: 0.08, maxGain: 5 });
+    const accumulator = new PcmAccumulator(Math.max(processed.length, 2));
+    accumulator.add(processed);
+    expect(accumulator.rms).toBeGreaterThan(0.02);
   });
 
   it('genera un WAV valido', () => {

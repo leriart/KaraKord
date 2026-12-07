@@ -33,7 +33,7 @@ import { detectConversationMood, formatMood } from '../util/mood.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
 import { sha256 } from '../util/text.js';
 import { sleep, withTimeout } from '../util/async.js';
-import { PcmAccumulator, detectSpeech, shouldBargeIn, writeWav } from './audio.js';
+import { PcmAccumulator, detectSpeech, preprocessPcm, shouldBargeIn, writeWav } from './audio.js';
 import { MusicLibrary } from './music.js';
 import { runCommand } from './process.js';
 import { detectStyle, type SpeechStyle } from './prosody.js';
@@ -1115,7 +1115,14 @@ export class VoiceManager {
   ): { count: number; addressed: boolean } {
     const turns = session.timeline.recentTurns(20);
     const index = turns.findIndex((entry) => entry.id === turnId);
-    const newer = index >= 0 ? turns.slice(index + 1) : turns.slice(-3);
+    // Un ruidito, una risa o una muletilla no es un turno que deba cancelar
+    // una respuesta. Solo cuentan los turnos con texto sustantivo o dirigidos.
+    const newer = (index >= 0 ? turns.slice(index + 1) : turns.slice(-3)).filter((entry) => {
+      if (entry.addressed) return true;
+      if (entry.kind === 'backchannel') return false;
+      const text = entry.text.replace(/\s+/g, ' ').trim();
+      return text.length >= 2 && !isLikelyNoiseTranscript(text);
+    });
     return {
       count: newer.length,
       addressed: newer.some((entry) => entry.addressed === true),
@@ -1367,6 +1374,8 @@ export class VoiceManager {
   ): Promise<void> {
     const runtime = this.deps.settings.get();
     const voiceSettings = runtime.voice;
+    // El VAD trabaja sobre el audio crudo para no amplificar ruido de fondo.
+    // El STT por lotes sí recibe el audio limpio y normalizado.
     const speech = detectSpeech(accumulator, {
       minRms: voiceSettings.minRms,
       minSpeechRatio: voiceSettings.minSpeechRatio,
@@ -1399,7 +1408,12 @@ export class VoiceManager {
     session.processing += 1;
     const wavPath = join(this.mediaDir, `${session.guildId}-${userId}-${Date.now()}.wav`);
     try {
-      await writeWav(wavPath, accumulator.toBuffer());
+      const pcm = preprocessPcm(accumulator.toBuffer(), {
+        highPassHz: 90,
+        targetRms: 0.08,
+        maxGain: 5,
+      });
+      await writeWav(wavPath, pcm);
       const live =
         liveTranscript ??
         (streamingTranscript

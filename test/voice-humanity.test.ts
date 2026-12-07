@@ -21,6 +21,8 @@ describe('señales humanas de voz', () => {
     expect(isBackchannelTranscript('ajá')).toBe(true);
     expect(isBackchannelTranscript('ya')).toBe(true);
     expect(isBackchannelTranscript('ok')).toBe(true);
+    expect(isBackchannelTranscript('eh')).toBe(true);
+    expect(isBackchannelTranscript('uh')).toBe(true);
     expect(isBackchannelTranscript('sí')).toBe(false);
     expect(isBackchannelTranscript('no')).toBe(false);
     expect(isBackchannelTranscript('¿en serio?')).toBe(false);

@@ -77,6 +77,55 @@ export function computeRms(pcm: Buffer): number {
   return accumulator.rms;
 }
 
+/**
+ * Prepara PCM s16le estéreo para VAD/STT: elimina ruido grave (retumbo,
+ * ventiladores) y sube el volumen de micrófonos bajos sin distortar.
+ */
+export function preprocessPcm(
+  pcm: Buffer,
+  options: { highPassHz?: number; targetRms?: number; maxGain?: number } = {},
+): Buffer {
+  if (pcm.length < 4) return Buffer.from(pcm);
+  const highPassHz = Math.max(20, Math.min(300, options.highPassHz ?? 90));
+  const targetRms = Math.max(0.01, Math.min(0.2, options.targetRms ?? 0.08));
+  const maxGain = Math.max(1, Math.min(8, options.maxGain ?? 5));
+  const alpha = Math.exp((-2 * Math.PI * highPassHz) / DISCORD_SAMPLE_RATE);
+  const filtered = Buffer.alloc(pcm.length);
+  const previousInput = [0, 0];
+  const previousOutput = [0, 0];
+  let sumSquares = 0;
+  let samples = 0;
+
+  for (let offset = 0; offset + 3 < pcm.length; offset += 4) {
+    for (let channel = 0; channel < 2; channel += 1) {
+      const index = offset + channel * 2;
+      const input = pcm.readInt16LE(index) / 32768;
+      const output = input - previousInput[channel] + alpha * previousOutput[channel];
+      previousInput[channel] = input;
+      previousOutput[channel] = output;
+      const clipped = Math.max(-1, Math.min(1, output));
+      filtered.writeInt16LE(Math.round(clipped * 32767), index);
+      sumSquares += clipped * clipped;
+      samples += 1;
+    }
+  }
+
+  if (samples === 0) return filtered;
+  const rms = Math.sqrt(sumSquares / samples);
+  const gain = rms > 0 ? Math.max(1, Math.min(maxGain, targetRms / rms)) : 1;
+  if (gain === 1) return filtered;
+
+  for (let offset = 0; offset + 3 < filtered.length; offset += 4) {
+    for (let channel = 0; channel < 2; channel += 1) {
+      const index = offset + channel * 2;
+      const value = (filtered.readInt16LE(index) / 32768) * gain;
+      const clipped = Math.max(-1, Math.min(1, value));
+      filtered.writeInt16LE(Math.round(clipped * 32767), index);
+    }
+  }
+  return filtered;
+}
+
 export async function writeWav(
   path: string,
   pcm: Buffer,
@@ -93,6 +142,10 @@ export interface SpeechDetection {
   rms: number;
   activeRatio: number;
   reason?: string;
+  /** Estimación del ruido de fondo del clip. */
+  noiseFloor?: number;
+  /** Umbral adaptativo usado para separar voz de ruido. */
+  threshold?: number;
 }
 
 export function detectSpeech(
@@ -112,7 +165,7 @@ export function detectSpeech(
   const minSpeechRatio = options.minSpeechRatio ?? 0.12;
   const pcm = accumulator.toBuffer();
   const frameBytes = Math.max(2, Math.round((DISCORD_SAMPLE_RATE * DISCORD_CHANNELS * 2 * 20) / 1_000));
-  let activeFrames = 0;
+  const frameEnergies: number[] = [];
   let totalFrames = 0;
   for (let offset = 0; offset + 2 <= pcm.length; offset += frameBytes) {
     const end = Math.min(offset + frameBytes, pcm.length);
@@ -125,21 +178,31 @@ export function detectSpeech(
     }
     if (samples === 0) continue;
     totalFrames += 1;
-    if (Math.sqrt(sum / samples) >= minRms) activeFrames += 1;
+    frameEnergies.push(Math.sqrt(sum / samples));
+  }
+  // Puerta de ruido adaptativa: el percentil bajo estima el fondo de la
+  // habitación. Así un micrófono bajo no se confunde con silencio, pero un
+  // ventilador o un golpe no se convierten en una frase.
+  const sorted = [...frameEnergies].sort((a, b) => a - b);
+  const noiseFloor = sorted[Math.floor(Math.max(0, sorted.length - 1) * 0.1)] ?? 0;
+  const threshold = Math.max(0.004, Math.min(minRms, noiseFloor * 2 + 0.002));
+  let activeFrames = 0;
+  for (const energy of frameEnergies) {
+    if (energy >= threshold) activeFrames += 1;
   }
   const activeRatio = totalFrames > 0 ? activeFrames / totalFrames : 0;
   if (durationMs < minDurationMs) {
-    return { speech: false, durationMs, rms, activeRatio, reason: 'muy corto' };
+    return { speech: false, durationMs, rms, activeRatio, reason: 'muy corto', noiseFloor, threshold };
   }
-  if (rms < minRms) {
-    return { speech: false, durationMs, rms, activeRatio, reason: 'silencio' };
+  if (rms < threshold) {
+    return { speech: false, durationMs, rms, activeRatio, reason: 'silencio', noiseFloor, threshold };
   }
   // Un pico corto de ruido no debe parecer una frase: exigimos que una parte
   // razonable del audio tenga energía de voz, no solo el promedio global.
   if (activeRatio < minSpeechRatio) {
-    return { speech: false, durationMs, rms, activeRatio, reason: 'ruido' };
+    return { speech: false, durationMs, rms, activeRatio, reason: 'ruido', noiseFloor, threshold };
   }
-  return { speech: true, durationMs, rms, activeRatio };
+  return { speech: true, durationMs, rms, activeRatio, noiseFloor, threshold };
 }
 
 export function shouldBargeIn(options: {
