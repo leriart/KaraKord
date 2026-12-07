@@ -1210,12 +1210,17 @@ export class ResponseService {
 }
 
 export function splitConsecutiveMessages(text: string): string[] {
-  if (!/\[\[\s*split\s*\]\]/i.test(text)) return [];
-  const parts = text
-    .split(/\[\[\s*split\s*\]\]/gi)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const explicit = /\[\[\s*split\s*\]\]/i.test(text);
+  const raw = explicit
+    ? text.split(/\[\[\s*split\s*\]\]/gi)
+    : text.split(/\n[ \t]*\n/);
+  const parts = raw.map((part) => part.trim()).filter(Boolean);
   if (parts.length <= 1) return [];
+  if (!explicit) {
+    if (text.includes('\u0060\u0060\u0060')) return [];
+    if (parts.some((part) => /(^|\n)\s*(?:[-*•]|\d+[.)])\s/.test(part))) return [];
+    if (text.length > 1_200) return [];
+  }
   if (parts.length <= 3) return parts;
   return [...parts.slice(0, 2), parts.slice(2).join('\n')];
 }

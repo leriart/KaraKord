@@ -28,6 +28,7 @@ import { listGuildStickers } from '../actions/stickers.js';
 import type { VoiceManager } from '../voice/manager.js';
 import type { SttService } from '../voice/stt.js';
 import { isQuietNow } from '../util/ids.js';
+import { sleep } from '../util/async.js';
 import { truncate } from '../util/text.js';
 import {
   extractFacts,
@@ -635,7 +636,11 @@ export async function handleMessageCreate(
     mentionsPersona(message.content, quickAliases);
   let turns: Message[] = [message];
   if (deps.bursts && !options.force) {
-    const grouped = await deps.bursts.join(message, { quietMs: quickAddressed ? 900 : 1_800 });
+    const grouped = await deps.bursts.join(message, {
+      quietMs: quickAddressed ? 1_200 : 2_200,
+      typingGraceMs: 2_500,
+      maxWaitMs: 10_000,
+    });
     if (!grouped) return;
     turns = grouped;
   }
@@ -1249,6 +1254,17 @@ export async function handleMessageCreate(
 
   const turnAbort = new AbortController();
   if (deps.bursts) deps.bursts.activate(burstKey, turnAbort);
+
+  // Si el autor sigue escribiendo, espera un poco a que termine para que Asistente
+  // pueda leer el mensaje completo. Si no termina en 3 s, responde igual.
+  if (deps.typingTracker) {
+    const typingDeadline = Date.now() + 3_000;
+    while (Date.now() < typingDeadline && !turnAbort.signal.aborted) {
+      if (!deps.typingTracker.isTyping(message.author.id, message.channelId)) break;
+      await sleep(200);
+    }
+  }
+
   try {
     const outcome = await deps.responder.respond(lastTurn, 'reply', {
       isMentioned: mentioned,

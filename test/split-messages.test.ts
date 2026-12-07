@@ -10,5 +10,10 @@ describe('mensajes consecutivos', () => {
       'dos',
       'tres\ncuatro',
     ]);
+    expect(splitConsecutiveMessages('Hola, ¿qué tal?\n\nYo bien, aquí ando.')).toEqual([
+      'Hola, ¿qué tal?',
+      'Yo bien, aquí ando.',
+    ]);
+    expect(splitConsecutiveMessages('Una lista:\n\n- uno\n- dos')).toEqual([]);
   });
 });
