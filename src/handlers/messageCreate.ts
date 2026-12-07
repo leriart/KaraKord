@@ -1324,6 +1324,51 @@ const LLM_EXTRACT_PREDICATES = new Set<FactPredicate>([
   'note',
   'memory',
 ]);
+const FACT_PREDICATE_ALIASES: Record<string, FactPredicate> = {
+  name: 'name',
+  nombre: 'name',
+  birthday: 'birthday',
+  cumple: 'birthday',
+  cumpleanos: 'birthday',
+  age: 'age',
+  edad: 'age',
+  like: 'likes',
+  likes: 'likes',
+  gusta: 'likes',
+  gustos: 'likes',
+  dislike: 'dislikes',
+  dislikes: 'dislikes',
+  hate: 'dislikes',
+  odia: 'dislikes',
+  city: 'lives_in',
+  location: 'lives_in',
+  lives: 'lives_in',
+  lives_in: 'lives_in',
+  ciudad: 'lives_in',
+  from: 'from',
+  origin: 'from',
+  work: 'works_as',
+  job: 'works_as',
+  occupation: 'works_as',
+  works_as: 'works_as',
+  trabajo: 'works_as',
+  workplace: 'works_at',
+  works_at: 'works_at',
+  company: 'works_at',
+  studies: 'studies',
+  study: 'studies',
+  estudia: 'studies',
+  pet: 'pet_name',
+  pet_name: 'pet_name',
+  mascota: 'pet_name',
+  owns: 'owns',
+  tiene: 'owns',
+  favorite: 'favorite',
+  favorito: 'favorite',
+  note: 'note',
+  nota: 'note',
+  memory: 'memory',
+};
 const llmExtractAt = new Map<string, number>();
 
 function shouldLlmExtract(content: string): boolean {
@@ -1350,12 +1395,15 @@ function parseLlmFacts(raw: string): ExtractedFact[] {
   const facts: ExtractedFact[] = [];
   for (const item of parsed.slice(0, 6)) {
     if (!item || typeof item !== 'object') continue;
-    const predicate = String((item as { predicate?: unknown }).predicate ?? '') as FactPredicate;
+    const rawPredicate = String((item as { predicate?: unknown }).predicate ?? '')
+      .trim()
+      .toLowerCase();
+    const predicate = FACT_PREDICATE_ALIASES[rawPredicate];
     const object = String((item as { object?: unknown }).object ?? '')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 200);
-    if (!LLM_EXTRACT_PREDICATES.has(predicate) || object.length < 2) continue;
+    if (!predicate || !LLM_EXTRACT_PREDICATES.has(predicate) || object.length < 2) continue;
     facts.push({ predicate, object, confidence: 0.72, raw: object });
   }
   return facts;
