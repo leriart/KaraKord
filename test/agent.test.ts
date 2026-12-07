@@ -101,6 +101,7 @@ function build(
 ) {
   env = createTestEnv();
   const reactions: Array<{ messageId: string; emoji: string }> = [];
+  const replies: Array<Record<string, unknown>> = [];
   const channel = {
     id: 'channel-1',
     name: 'general',
@@ -114,9 +115,14 @@ function build(
     messages: {
       fetch: async (messageId: string) => ({
         id: messageId,
+        author: { id: 'user-1', username: 'Alex', globalName: 'Alex' },
         react: async (emoji: string) => {
           reactions.push({ messageId, emoji });
           return { emoji };
+        },
+        reply: async (payload: Record<string, unknown>) => {
+          replies.push({ messageId, ...payload });
+          return { id: `reply-${replies.length}`, channelId: 'channel-1' };
         },
       }),
     },
@@ -196,7 +202,7 @@ function build(
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
   });
-  return { agent, brain, reactions, dms };
+  return { agent, brain, reactions, dms, replies };
 }
 
 describe('agente autónomo', () => {
@@ -241,6 +247,26 @@ describe('agente autónomo', () => {
     });
     expect(result.sent).toBe(true);
     expect(sent.map((payload) => payload.content)).toEqual(['Uno', 'Dos', 'Tres']);
+  });
+
+  it('cita un mensaje concreto con reply_message', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, replies } = build(
+      sent,
+      '{"thought":"le contesto a eso","actions":[{"tool":"reply_message","args":{"messageId":"otro-msg","text":"Eso mismo pienso","ping":false}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.messageId).toBe('otro-msg');
+    expect(String(replies[0]?.content)).toContain('Eso mismo');
+    expect((replies[0]?.allowedMentions as { repliedUser?: boolean })?.repliedUser).toBe(false);
   });
 
   it('escribe por MD a alguien autorizado sin pedir aprobación', async () => {

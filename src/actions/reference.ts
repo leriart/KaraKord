@@ -24,12 +24,31 @@ export async function referenceContext(message: Message, deps: ReferenceDeps): P
     return undefined;
   }
 
-  const lines: string[] = [
-    'Mensaje citado de ' + referenced.author.username + ' (' + referenced.author.id + '):',
+  const botId = message.client.user?.id;
+  const citedIsBot = Boolean(botId && referenced.author.id === botId);
+  const citedName = referenced.author.globalName ?? referenced.author.username;
+  const lines: string[] = citedIsBot
+    ? [`Cita: ${message.author.username} te responde a ti (cita un mensaje tuyo).`]
+    : [
+        `Cita: ${message.author.username} responde a ${citedName} (${referenced.author.id}). ` +
+          `El mensaje va dirigido a ${citedName}, no a ti; si tu nombre aparece, puede ser solo el tema de la pregunta.`,
+      ];
+  lines.push(
+    'Contenido citado de ' + referenced.author.username + ' (' + referenced.author.id + '):',
     referenced.content?.trim() || '[sin texto]',
-  ];
+  );
 
   const attachments = [...referenced.attachments.values()];
+  const images = attachments.filter((attachment) =>
+    (attachment.contentType ?? '').startsWith('image/'),
+  );
+  if (images.length > 0) {
+    lines.push(`[Cita con ${images.length} imagen(es) adjunta(s)]`);
+  }
+  const stickers = [...referenced.stickers.values()];
+  if (stickers.length > 0) {
+    lines.push('[Sticker citado: ' + stickers.map((sticker) => sticker.name).join(', ') + ']');
+  }
   for (const attachment of attachments.slice(0, 2)) {
     const looksAudio =
       (attachment.contentType ?? '').startsWith('audio/') ||

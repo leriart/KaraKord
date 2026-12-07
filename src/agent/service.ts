@@ -184,6 +184,11 @@ const TOOLS: ToolDefinition[] = [
       'Enviar 2-3 mensajes seguidos en un canal, como una persona. Args: texts (array de 2-3 strings), channelId opcional, reason opcional. Úsalo para separar ideas, continuar una conversación o probar mensajes seguidos; no para spam.',
   },
   {
+    name: 'reply_message',
+    description:
+      'Responder a un mensaje citándolo (reply de Discord). Args: messageId, text, ping opcional (mencionar al autor), channelId opcional. Úsalo cuando quieras dejar claro a qué mensaje contestas; tú decides si citar o no.',
+  },
+  {
     name: 'request_dm',
     description:
       'Escribir por MD a otra persona. Si ya está autorizada por el owner, se envía directo; si no, pide permiso y queda pendiente hasta que el owner lo apruebe. Args: userId, text, reason.',
@@ -293,6 +298,7 @@ Reglas:
 - Una acción de escritura por turno como máximo. Sé breve.
 - Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, planifícala ahora; no uses no_action solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
 - Si quieres seguir hablando con alguien, hazlo por el canal donde estaban o por MD si con esa persona ya hay confianza y está autorizada. Decide tú el momento con schedule_intent; no esperes un temporizador fijo. En un MD también puedes iniciar tú la conversación cuando tengas algo que decir.
+- Si el contexto trae el campo quoted, el mensaje citado marca a quién va dirigido: tu nombre puede ser solo el tema de la pregunta, no el destinatario. Decide si aportar, quedarte callada o responder de otra forma. Para citar un mensaje usa reply_message con messageId (y ping:true solo si de verdad quieres mencionar al autor).
 - Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, no_action. No repitas ni interrumpas.
 - Si te preguntan si eres un bot, responde con honestidad según disclosure.
@@ -464,6 +470,7 @@ export class AgentService {
       year: 'numeric',
       timeZone,
     }).format(new Date(now));
+    const quoted = await this.quotedContext(event).catch(() => null);
 
     return {
       event,
@@ -517,6 +524,8 @@ export class AgentService {
         text: truncate(entry.content, 300),
         at: new Date(entry.createdAt).toISOString(),
       })),
+      triggerMessageId: event.messageId ?? null,
+      quoted,
       personalContext,
       availableChannels: guild
         ? [...guild.channels.cache.values()]
@@ -1126,6 +1135,69 @@ export class AgentService {
           detail: { count: messageIds.length, reason: event.reason ?? event.goal },
         });
         return { kind: 'write', sent: true, ok: true, result: { messageIds } };
+      }
+      case 'reply_message': {
+        const targetMessageId = stringArg(args.messageId);
+        const replyText = stringArg(args.text);
+        if (!targetMessageId || !replyText) {
+          return { kind: 'write', sent: false, ok: false, error: 'faltan messageId y text' };
+        }
+        const channel = await this.resolveTextChannel(
+          stringArg(args.channelId) ?? event.channelId,
+          event,
+        );
+        if (!channel || typeof channel.messages?.fetch !== 'function') {
+          return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+        }
+        const target = await channel.messages.fetch(targetMessageId).catch(() => null);
+        if (!target) {
+          return { kind: 'write', sent: false, ok: false, error: 'mensaje no encontrado' };
+        }
+        const ping = args.ping === true;
+        try {
+          const sent = await target.reply({
+            content: truncate(replyText, MAX_AGENT_TEXT),
+            allowedMentions: {
+              parse: [],
+              repliedUser: ping,
+              users: ping ? [target.author.id] : [],
+            },
+          });
+          this.deps.memory.recordMessage({
+            id: sent.id,
+            channelId: channel.id,
+            guildId: event.guildId,
+            userId: this.deps.client.user?.id ?? 'bot',
+            authorName: settings.identity.name,
+            role: 'assistant',
+            content: truncate(replyText, MAX_AGENT_TEXT),
+            isDm: !event.guildId,
+          });
+          this.deps.memory.audit({
+            actor: settings.identity.name,
+            action: 'agent.reply_message',
+            target: sent.id,
+            detail: {
+              quotedMessageId: targetMessageId,
+              quotedAuthor: target.author.id,
+              ping,
+              reason: event.reason ?? event.goal,
+            },
+          });
+          return {
+            kind: 'write',
+            sent: true,
+            ok: true,
+            result: { messageId: sent.id, quotedMessageId: targetMessageId },
+          };
+        } catch (error) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: error instanceof Error ? error.message : 'no se pudo citar',
+          };
+        }
       }
       case 'request_dm': {
         const targetId = stringArg(args.userId);
@@ -2023,6 +2095,38 @@ export class AgentService {
     } catch {
       // Un fallo de memoria no debe convertir un envío exitoso en error.
     }
+  }
+
+  /** Mensaje al que responde el turno actual, para que sepa a quién van dirigidos. */
+  private async quotedContext(event: AgentEvent): Promise<{
+    messageId: string;
+    author: string;
+    authorId: string;
+    isBot: boolean;
+    addressedTo: string;
+    text: string;
+  } | null> {
+    if (!event.channelId || !event.messageId) return null;
+    const channel = await this.deps.client.channels.fetch(event.channelId).catch(() => null);
+    if (!channel || !('messages' in channel)) return null;
+    const message = await (channel as unknown as {
+      messages: { fetch: (id: string) => Promise<Message> };
+    }).messages
+      .fetch(event.messageId)
+      .catch(() => null);
+    if (!message?.reference?.messageId) return null;
+    const ref = await message.fetchReference().catch(() => null);
+    if (!ref) return null;
+    const botId = this.deps.client.user?.id;
+    const isBot = Boolean(botId && ref.author.id === botId);
+    return {
+      messageId: ref.id,
+      author: ref.author.globalName ?? ref.author.username,
+      authorId: ref.author.id,
+      isBot,
+      addressedTo: isBot ? 'ti' : (ref.author.globalName ?? ref.author.username),
+      text: truncate(ref.content ?? '[sin texto]', 500),
+    };
   }
 
   /** MD directo (sin aprobación) a alguien ya autorizado por el owner. */
