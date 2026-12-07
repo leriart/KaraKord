@@ -717,9 +717,9 @@ export class MemoryStore {
     const rows = this.db
       .prepare(
         `SELECT * FROM (
-           SELECT * FROM messages WHERE channel_id = ? AND is_dm = 1
-           ORDER BY created_at DESC LIMIT ?
-         ) ORDER BY created_at ASC`,
+           SELECT *, rowid AS _rowid FROM messages WHERE channel_id = ? AND is_dm = 1
+           ORDER BY created_at DESC, rowid DESC LIMIT ?
+         ) ORDER BY created_at ASC, _rowid ASC`,
       )
       .all(channelId, Math.max(1, Math.min(1_000, limit))) as MessageRow[];
     return rows.map(mapMessage);

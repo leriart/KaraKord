@@ -146,6 +146,7 @@ describe('MemoryStore', () => {
       role: 'user',
       content: 'hola en privado',
       isDm: true,
+      createdAt: 1_000,
     });
     env.memory.recordMessage({
       id: 'dm2',
@@ -155,6 +156,7 @@ describe('MemoryStore', () => {
       role: 'assistant',
       content: 'hola Alex',
       isDm: true,
+      createdAt: 1_001,
     });
     env.memory.recordMessage({
       id: 'dm3',
@@ -164,6 +166,7 @@ describe('MemoryStore', () => {
       role: 'user',
       content: 'otra conversación',
       isDm: true,
+      createdAt: 2_000,
     });
 
     const conversations = env.memory.listDmConversations('bot');
@@ -176,7 +179,7 @@ describe('MemoryStore', () => {
       lastRole: 'assistant',
     });
     expect(first?.lastPreview).toContain('hola Alex');
-    expect(env.memory.listDmConversations('bot')[1]?.channelId).toBe('d2');
+    expect(conversations[0]?.channelId).toBe('d2');
 
     const transcript = env.memory.dmTranscript('d1');
     expect(transcript.map((message) => message.content)).toEqual(['hola en privado', 'hola Alex']);

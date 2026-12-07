@@ -5,6 +5,7 @@ const state = {
   tab: 'overview',
   timer: null,
   dmChannelId: '',
+  dmSignature: '',
   chat: [],
   lastOverview: null,
   guildId: '',
@@ -1135,7 +1136,7 @@ async function renderDms(main) {
       </div>
     </div>`;
   if (selected) {
-    await loadDmThread(selected).catch((error) => {
+    await loadDmThread(selected, { force: true }).catch((error) => {
       const box = document.getElementById('dm-thread');
       if (box) box.innerHTML = `<div class="notice error">${esc(error.message || String(error))}</div>`;
     });
@@ -1148,7 +1149,7 @@ async function renderDms(main) {
   }, 8000);
 }
 
-async function loadDmThread(channelId) {
+async function loadDmThread(channelId, options = {}) {
   const box = document.getElementById('dm-thread');
   if (!box) return;
   const [thread, data] = await Promise.all([
@@ -1156,6 +1157,24 @@ async function loadDmThread(channelId) {
     api('/api/dms'),
   ]);
   const conversation = (data.conversations ?? []).find((entry) => entry.channelId === channelId);
+  const messages = thread.messages ?? [];
+  const signature = [
+    channelId,
+    conversation?.allowedSource ?? '',
+    messages.length,
+    messages[messages.length - 1]?.id ?? '',
+  ].join('|');
+  if (!options.force && state.dmSignature === signature && box.dataset.channel === channelId) {
+    return;
+  }
+  state.dmSignature = signature;
+  const previous = box.querySelector('.dm-messages');
+  const previousScroll = previous
+    ? {
+        top: previous.scrollTop,
+        nearBottom: previous.scrollHeight - previous.scrollTop - previous.clientHeight < 48,
+      }
+    : null;
   const name =
     conversation?.partnerDisplayName ||
     conversation?.partnerUsername ||
@@ -1163,6 +1182,7 @@ async function loadDmThread(channelId) {
     conversation?.partnerId ||
     channelId;
   const partnerId = conversation?.partnerId ?? '';
+  box.dataset.channel = channelId;
   box.innerHTML = `
     <div class="dm-thread-head">
       <div>
@@ -1178,11 +1198,19 @@ async function loadDmThread(channelId) {
             : ''}
     </div>
     <div class="dm-messages">
-      ${(thread.messages ?? []).map((message) => `<div class="dm-msg ${message.role === 'assistant' ? 'bot' : 'human'}">
+      ${messages.map((message) => `<div class="dm-msg ${message.role === 'assistant' ? 'bot' : 'human'}">
         <div class="dm-msg-meta">${esc(message.role === 'assistant' ? 'Asistente' : message.authorName || 'Persona')} · ${fmtTime(message.createdAt)}</div>
         <div class="dm-msg-text">${esc(message.content)}</div>
       </div>`).join('') || '<div class="empty">Sin mensajes guardados.</div>'}
     </div>`;
+  const messagesBox = box.querySelector('.dm-messages');
+  if (messagesBox) {
+    if (options.force || !previousScroll || previousScroll.nearBottom) {
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+    } else {
+      messagesBox.scrollTop = previousScroll.top;
+    }
+  }
 }
 
 async function renderSecurity(main) {
@@ -1729,7 +1757,10 @@ app.addEventListener('click', async (event) => {
     }
     if (action === 'dm-open') {
       state.dmChannelId = id;
-      await loadTab();
+      document.querySelectorAll('.dm-row').forEach((row) => {
+        row.classList.toggle('active', row.dataset.id === id);
+      });
+      await loadDmThread(id, { force: true });
       return;
     }
     if (action === 'dm-allow' || action === 'dm-revoke') {
