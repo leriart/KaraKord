@@ -1117,6 +1117,10 @@ async function renderDms(main) {
     <div class="panel">
       <h2>Mensajes directos</h2>
       <p class="hint">Supervisión de solo lectura. Política actual: <strong>${esc(data.dmPolicy ?? '—')}</strong>. Puedes autorizar a una persona o quitarle el permiso sin salir de aquí.</p>
+      <form data-form="dm-allow" class="inline" style="margin-bottom:12px">
+        <label class="field"><span>Autorizar MD por ID de usuario</span><input name="userId" inputmode="numeric" pattern="\d{10,25}" placeholder="930199690027364462" required /></label>
+        <button class="btn small primary" type="submit">Permitir MD</button>
+      </form>
       ${unapproved.length ? `<div class="notice warn">Hay ${unapproved.length} conversación(es) con personas que ya no tienen permiso de DM. Revisa que nada raro haya pasado.</div>` : ''}
       <div class="dm-layout">
         <div class="dm-list">
@@ -1814,6 +1818,13 @@ app.addEventListener('submit', async (event) => {
     if (kind === 'access') {
       await saveSettings(form);
       flash('Whitelists y administradores guardados.');
+      return;
+    }
+    if (kind === 'dm-allow') {
+      const userId = form.userId.value.trim();
+      await api('/api/dms/allow', { method: 'POST', body: { userId } });
+      flash('Permiso de MD activado.');
+      await loadTab();
       return;
     }
     if (kind === 'guild-persona') {
