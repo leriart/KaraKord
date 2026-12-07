@@ -390,6 +390,7 @@ async function main(): Promise<void> {
         logger,
         health,
         capabilities,
+        summaries,
         tts,
         voice,
         secrets,

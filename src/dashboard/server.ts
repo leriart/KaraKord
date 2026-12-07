@@ -25,6 +25,7 @@ import { aiConnectionSettingsSchema, type SettingsService } from '../settings/se
 import { collectPresence } from '../actions/presence.js';
 import type { VoiceManager } from '../voice/manager.js';
 import type { TtsService } from '../voice/tts.js';
+import type { SummaryService } from '../memory/summaries.js';
 import { DashboardAuth, type DashboardSession } from './auth.js';
 
 export const SESSION_COOKIE = 'karakord_session';
@@ -43,6 +44,7 @@ export interface DashboardDeps {
   logger: Logger;
   health: HealthService;
   capabilities: CapabilityRegistry;
+  summaries?: SummaryService;
   tts?: TtsService;
   voice?: VoiceManager;
   secrets: SecretStore;
@@ -877,6 +879,21 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
       .safeParse(request.query);
     if (!query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
     return { episodes: deps.memory.listEpisodes({ guildId: query.data.guildId, limit: 100 }) };
+  });
+
+  app.post('/api/memory/summarize', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    if (!deps.summaries) {
+      return reply.code(503).send({ error: 'Servicio de resúmenes no disponible' });
+    }
+    try {
+      const episodes = await deps.summaries.runDaily();
+      return { ok: true, count: episodes.length, episodes };
+    } catch (error) {
+      deps.logger.warn({ err: error }, 'Fallo el resumen manual de memoria');
+      return reply.code(502).send({ error: 'No se pudieron generar los resúmenes' });
+    }
   });
 
   app.get('/api/memory/users', async (request, reply) => {
