@@ -163,6 +163,7 @@ export const envSchema = z.object({
   KARAKORD_TTS_SUPERTONIC_URL: z.string().url().default('http://127.0.0.1:2710'),
   KARAKORD_TTS_SUPERTONIC_VOICE: z.string().default('F1'),
   KARAKORD_TTS_SUPERTONIC_LANG: z.string().default('es'),
+  KARAKORD_TTS_SUPERTONIC_SPEED: numberFromEnv(1.2).pipe(z.number().min(0.7).max(2)),
 
   // --- Voz: STT ---
   KARAKORD_STT_PROVIDER: z.enum(['none', 'whisper', 'http', 'abacus']).default('none'),
@@ -263,6 +264,7 @@ export interface TtsConfig {
   readonly supertonicUrl?: string;
   readonly supertonicVoice?: string;
   readonly supertonicLang?: string;
+  readonly supertonicSpeed: number;
   readonly ffmpeg: string;
   readonly ffprobe: string;
 }
@@ -559,6 +561,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       supertonicUrl: raw.KARAKORD_TTS_SUPERTONIC_URL,
       supertonicVoice: raw.KARAKORD_TTS_SUPERTONIC_VOICE,
       supertonicLang: raw.KARAKORD_TTS_SUPERTONIC_LANG,
+      supertonicSpeed: raw.KARAKORD_TTS_SUPERTONIC_SPEED,
       ffmpeg: raw.KARAKORD_VOICE_FFMPEG,
       ffprobe: raw.KARAKORD_VOICE_FFPROBE,
     },

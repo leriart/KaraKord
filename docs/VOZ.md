@@ -57,7 +57,7 @@ es multihablante, define `KARAKORD_TTS_PIPER_SPEAKER`.
 Supertonic 3 es un TTS local de ~99M parámetros con 31 idiomas, 10 voces
 (`F1`–`F5`, `M1`–`M5`) y etiquetas de expresión como `<laugh>`, `<breath>` y
 `<sigh>`. En el VPS usa ~520 MB de RAM y genera una frase corta en ~1 s
-(steps=5). Es una alternativa local a Edge cuando importa la privacidad o la
+(steps=4 en esta instalación). Es una alternativa local a Edge cuando importa la privacidad o la
 expresión, no solo la latencia.
 
 ```bash
@@ -79,14 +79,14 @@ En `.env`:
 ```env
 KARAKORD_TTS_PROVIDER=supertonic
 KARAKORD_TTS_SUPERTONIC_URL=http://127.0.0.1:2710
-KARAKORD_TTS_SUPERTONIC_VOICE=F1
+KARAKORD_TTS_SUPERTONIC_VOICE=F2
 KARAKORD_TTS_SUPERTONIC_LANG=es
+KARAKORD_TTS_SUPERTONIC_SPEED=1.2
 ```
 
-El servidor usa `--steps 5` y `--max-chunk-length 100` por defecto: los bloques
+El servidor usa `--steps 4` y `--max-chunk-length 100` en esta instalación: los bloques
 cortos evitan que el modelo repita palabras ("me me", "yo yo") en frases largas.
-Más pasos mejoran levemente el detalle a cambio de latencia. La velocidad de habla queda fija en `0.8` y no se deriva del estilo: el tono puede cambiar entre turnos, pero el ritmo no. Supertonic no acepta menos de `0.7`; `0.8` sigue siendo un ritmo pausado y
-natural, sin estiramiento artificial. Antes de convertir a Opus se recortan
+Más pasos mejoran levemente el detalle a cambio de latencia. La velocidad de habla se configura con `KARAKORD_TTS_SUPERTONIC_SPEED` y no se deriva del estilo: el tono puede cambiar entre turnos, pero el ritmo no. El valor por defecto es `1.2`; Supertonic acepta de `0.7` a `2.0`. Antes de convertir a Opus se recortan
 los silencios de los bordes, se nivela el RMS y se aplican fades cortos para
 evitar clics entre frases.
 

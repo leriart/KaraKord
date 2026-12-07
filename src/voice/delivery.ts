@@ -19,10 +19,13 @@ export interface VoicePlan {
 }
 
 /**
- * Velocidad única de Supertonic. No se deriva del estilo: el tono puede
- * cambiar entre turnos, pero el ritmo se mantiene estable.
+ * Velocidad base de Supertonic. No se deriva del estilo: el tono puede
+ * cambiar entre turnos, pero el ritmo se mantiene estable. Se puede ajustar
+ * con KARAKORD_TTS_SUPERTONIC_SPEED (0.7–2.0); 1.2 prioriza respuestas ágiles.
  */
-const CONSTANT_SPEED = 0.8;
+export const DEFAULT_VOICE_SPEED = 1.2;
+const MIN_VOICE_SPEED = 0.7;
+const MAX_VOICE_SPEED = 2.0;
 
 /**
  * Una risa, un insulto, una queja o una muestra de cariño justifican cambiar
@@ -43,6 +46,7 @@ function hasStrongSignal(input: VoiceStyleInput): boolean {
 export function planVoiceDelivery(
   input: VoiceStyleInput,
   previous?: VoicePlan,
+  speed = DEFAULT_VOICE_SPEED,
 ): VoicePlan {
   const candidate = pickVoiceStyle(input);
   let style = candidate;
@@ -58,5 +62,9 @@ export function planVoiceDelivery(
     style = previous.style;
   }
 
-  return { style, speed: CONSTANT_SPEED };
+  const normalized = Number.isFinite(speed) ? speed : DEFAULT_VOICE_SPEED;
+  return {
+    style,
+    speed: Math.max(MIN_VOICE_SPEED, Math.min(MAX_VOICE_SPEED, normalized)),
+  };
 }
