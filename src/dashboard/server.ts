@@ -1200,25 +1200,42 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     if (!session) return;
     const botId = deps.client?.user?.id ?? '';
     const access = deps.settings.get().access;
-    const conversations = deps.memory.listDmConversations(botId, 200).map((conversation) => {
-      const user = conversation.partnerId
-        ? deps.client?.users.cache.get(conversation.partnerId)
-        : undefined;
-      const allowedSource = access.ownerUsers.includes(conversation.partnerId)
-        ? 'owner'
-        : access.adminUsers.includes(conversation.partnerId)
-          ? 'admin'
-          : access.dmPolicy !== 'off' && access.dmWhitelist.includes(conversation.partnerId)
-            ? 'whitelist'
-            : null;
-      return {
-        ...conversation,
-        partnerUsername: user?.username ?? null,
-        partnerDisplayName: user?.displayName ?? null,
-        allowed: allowedSource !== null,
-        allowedSource,
-      };
-    });
+    const conversations = await Promise.all(
+      deps.memory.listDmConversations(botId, 200).map(async (conversation) => {
+        let partnerId = conversation.partnerId;
+        let user: { username?: string; displayName?: string } | undefined = partnerId
+          ? deps.client?.users.cache.get(partnerId)
+          : undefined;
+        if (!partnerId && deps.client) {
+          const channel =
+            deps.client.channels.cache.get(conversation.channelId) ??
+            (await deps.client.channels.fetch(conversation.channelId).catch(() => null));
+          const dm = channel as
+            | {
+                recipient?: { id: string; username: string; displayName?: string };
+                recipientId?: string;
+              }
+            | null;
+          partnerId = dm?.recipient?.id ?? dm?.recipientId ?? '';
+          user = dm?.recipient ?? (partnerId ? deps.client.users.cache.get(partnerId) : undefined);
+        }
+        const allowedSource = access.ownerUsers.includes(partnerId)
+          ? 'owner'
+          : access.adminUsers.includes(partnerId)
+            ? 'admin'
+            : access.dmPolicy !== 'off' && access.dmWhitelist.includes(partnerId)
+              ? 'whitelist'
+              : null;
+        return {
+          ...conversation,
+          partnerId,
+          partnerUsername: user?.username ?? null,
+          partnerDisplayName: user?.displayName ?? null,
+          allowed: allowedSource !== null,
+          allowedSource,
+        };
+      }),
+    );
     return { conversations, dmPolicy: access.dmPolicy };
   });
 
