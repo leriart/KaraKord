@@ -1386,7 +1386,7 @@ function shouldLlmExtract(content: string): boolean {
   );
 }
 
-function parseLlmFacts(raw: string): ExtractedFact[] {
+export function parseLlmFacts(raw: string): ExtractedFact[] {
   const start = raw.indexOf('[');
   const end = raw.lastIndexOf(']');
   if (start < 0 || end <= start) return [];
