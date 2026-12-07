@@ -1,5 +1,14 @@
 import { randomInt } from 'node:crypto';
-import { AttachmentBuilder, type Client, type Guild, type Message } from 'discord.js';
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  type Client,
+  type Guild,
+  type Message,
+} from 'discord.js';
 import type { Brain, ChatMessage } from '../brain/types.js';
 import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
@@ -265,6 +274,8 @@ Reglas:
 - En canales de servidor, si ves algo pendiente o algo que le preocupa a alguien, puedes mencionarlo o preguntarle con naturalidad, sin convertirlo en vigilancia ni en terapia.
 - Si alguien menciona algo pendiente (un examen, una cita, un problema) y te importa, guárdalo con remember (commitment y when) y retómalo más tarde en el canal o con schedule_intent. No conviertas cada charla en un seguimiento.
 - Para escribir por MD a alguien que no es el owner: usa request_dm con userId, text y reason. Se envía una solicitud al owner y NO se manda nada hasta que la apruebe. Si el owner ya la aprobó o te pidió escribirle directamente, usa send_message con userId. Al owner puedes escribirle directo con send_message.
+- No pidas permiso dos veces para la misma persona ni reenvíes la misma solicitud. Si ya le escribiste a alguien o ya hay una solicitud pendiente, no la repitas.
+- Si el owner menciona a una persona distinta, no uses el ID de otra: si no tienes su ID, pídelo; nunca mandes la solicitud a la persona anterior.
 - Nunca digas que no puedes abrir MDs: puedes pedirlos con request_dm. No escribas por MD a quien no esté en la lista de autorizados.
 - Una acción de escritura por turno como máximo. Sé breve.
 - Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, planifícala ahora; no uses no_action solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
@@ -555,6 +566,31 @@ export class AgentService {
         : settings.access.adminUsers;
     if (owners.length === 0) return { ok: false, error: 'no hay owner configurado' };
 
+    const now = Date.now();
+    const pending = this.deps.memory
+      .listDmApprovals('pending', 50)
+      .find((entry) => entry.targetUserId === targetId);
+    if (pending) {
+      return { ok: true, approvalId: pending.id, sentTo: [] };
+    }
+    const recentSent = this.deps.memory
+      .listDmApprovals('sent', 50)
+      .find(
+        (entry) =>
+          entry.targetUserId === targetId &&
+          entry.resolvedAt !== undefined &&
+          now - entry.resolvedAt < 5 * 60_000,
+      );
+    if (recentSent) {
+      return {
+        ok: false,
+        error:
+          'ya le escribiste a ' +
+          targetName +
+          ' hace menos de 5 minutos; no repito la solicitud',
+      };
+    }
+
     const approval = this.deps.memory.createDmApproval({
       targetUserId: targetId,
       targetName,
@@ -563,18 +599,40 @@ export class AgentService {
       ...(event.channelId ? { sourceChannelId: event.channelId } : {}),
       ...(event.guildId ? { sourceGuildId: event.guildId } : {}),
     });
-    const body = truncate(
-      '[KaraKord] Asistente quiere escribirle a ' +
+    const preview = truncate(text, 700);
+    const logText = truncate(
+      'Solicitud de MD a ' +
         targetName +
         ' (' +
         targetId +
-        '):\n\n"' +
-        truncate(text, 700) +
+        ')\n\n"' +
+        preview +
         '"\n\nMotivo: ' +
         truncate(reason ?? 'conversación', 300) +
-        '\nResponde a este mensaje con "sí" para aprobar o "no" para denegar. Código: ' +
+        '\nCódigo: ' +
         approval.id,
       MAX_AGENT_TEXT,
+    );
+    const embed = new EmbedBuilder()
+      .setColor(0x7c5cff)
+      .setTitle('¿Le escribo a ' + truncate(targetName, 80) + '?')
+      .setDescription('> ' + preview.split('\n').join('\n> '))
+      .addFields(
+        { name: 'Para', value: targetName + ' (' + targetId + ')', inline: true },
+        { name: 'Motivo', value: truncate(reason ?? 'conversación', 300), inline: false },
+      )
+      .setFooter({ text: 'Solo el owner puede aprobar · Código ' + approval.id });
+    const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId('dmapproval:approve:' + approval.id)
+        .setLabel('Aprobar y enviar')
+        .setStyle(ButtonStyle.Success)
+        .setEmoji('✅'),
+      new ButtonBuilder()
+        .setCustomId('dmapproval:deny:' + approval.id)
+        .setLabel('Rechazar')
+        .setStyle(ButtonStyle.Danger)
+        .setEmoji('✖️'),
     );
     const sentTo: string[] = [];
     for (const ownerId of owners.slice(0, 3)) {
@@ -582,7 +640,8 @@ export class AgentService {
       if (!owner) continue;
       try {
         const sent = await owner.send({
-          content: body,
+          embeds: [embed],
+          components: [buttons],
           allowedMentions: { parse: [] },
         });
         this.deps.memory.setDmApprovalRequestMessage(approval.id, sent.id);
@@ -593,7 +652,7 @@ export class AgentService {
           userId: this.deps.client.user?.id ?? 'bot',
           authorName: settings.identity.name,
           role: 'assistant',
-          content: body,
+          content: logText,
           isDm: true,
         });
         sentTo.push(ownerId);

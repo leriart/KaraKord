@@ -1,4 +1,4 @@
-import type { Client, Message } from 'discord.js';
+import { EmbedBuilder, MessageFlags, type ButtonInteraction, type Client, type Message } from 'discord.js';
 import type { Logger } from '../logger.js';
 import type { MemoryStore } from '../memory/store.js';
 
@@ -118,6 +118,115 @@ export async function handleDmApprovalReply(
         content: 'No pude enviarle el MD; revisa que siga compartiendo un servidor conmigo.',
         allowedMentions: { parse: [] },
       })
+      .catch(() => undefined);
+  }
+  return true;
+}
+
+function resolvedEmbed(
+  approval: { id: string; targetUserId: string; targetName?: string; content: string; reason?: string },
+  status: 'sent' | 'denied' | 'failed',
+): EmbedBuilder {
+  const name = approval.targetName ?? approval.targetUserId;
+  const title =
+    status === 'sent'
+      ? '✅ Enviado a ' + name
+      : status === 'denied'
+        ? '✖️ Solicitud rechazada'
+        : '⚠️ No se pudo enviar';
+  const color = status === 'sent' ? 0x34d399 : status === 'denied' ? 0xfb7185 : 0xfbbf24;
+  return new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .setDescription('> ' + approval.content.slice(0, 700).split('\n').join('\n> '))
+    .addFields(
+      { name: 'Para', value: name + ' (' + approval.targetUserId + ')', inline: true },
+      { name: 'Motivo', value: (approval.reason ?? 'conversación').slice(0, 300), inline: false },
+    )
+    .setFooter({ text: 'Solicitud ' + approval.id });
+}
+
+/** Procesa los botones Aprobar/Rechazar del embed de solicitud de MD. */
+export async function handleDmApprovalButton(
+  interaction: ButtonInteraction,
+  deps: DmApprovalDeps,
+  ownerIds: readonly string[],
+): Promise<boolean> {
+  const [prefix, action, approvalId] = interaction.customId.split(':');
+  if (prefix !== 'dmapproval') return false;
+  if (action !== 'approve' && action !== 'deny') return false;
+  if (!ownerIds.includes(interaction.user.id)) {
+    await interaction
+      .reply({ content: 'Solo el owner puede aprobar esto.', flags: MessageFlags.Ephemeral })
+      .catch(() => undefined);
+    return true;
+  }
+  const approval = approvalId ? deps.memory.getDmApproval(approvalId) : null;
+  if (!approval) {
+    await interaction
+      .reply({ content: 'No encontré esa solicitud.', flags: MessageFlags.Ephemeral })
+      .catch(() => undefined);
+    return true;
+  }
+  if (approval.status !== 'pending') {
+    await interaction
+      .reply({ content: 'Esta solicitud ya fue resuelta.', flags: MessageFlags.Ephemeral })
+      .catch(() => undefined);
+    return true;
+  }
+
+  if (action === 'deny') {
+    deps.memory.resolveDmApproval(approval.id, 'denied', interaction.user.id);
+    await interaction
+      .update({ embeds: [resolvedEmbed(approval, 'denied')], components: [] })
+      .catch(() => undefined);
+    return true;
+  }
+
+  const target = await deps.client.users.fetch(approval.targetUserId).catch(() => null);
+  if (!target) {
+    deps.memory.resolveDmApproval(approval.id, 'failed', interaction.user.id, 'usuario no encontrado');
+    await interaction
+      .update({ embeds: [resolvedEmbed(approval, 'failed')], components: [] })
+      .catch(() => undefined);
+    return true;
+  }
+
+  try {
+    const sent = await target.send({
+      content: approval.content,
+      allowedMentions: { parse: [] },
+    });
+    deps.memory.recordMessage({
+      id: sent.id,
+      channelId: sent.channelId,
+      guildId: undefined,
+      userId: deps.client.user?.id ?? 'bot',
+      authorName: 'Asistente',
+      role: 'assistant',
+      content: approval.content,
+      isDm: true,
+    });
+    deps.memory.resolveDmApproval(approval.id, 'sent', interaction.user.id);
+    deps.memory.audit({
+      actor: 'Asistente',
+      action: 'agent.send_dm',
+      target: sent.id,
+      detail: {
+        userId: approval.targetUserId,
+        approvalId: approval.id,
+        approvedBy: interaction.user.id,
+        via: 'button',
+      },
+    });
+    await interaction
+      .update({ embeds: [resolvedEmbed(approval, 'sent')], components: [] })
+      .catch(() => undefined);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 300) : 'error de Discord';
+    deps.memory.resolveDmApproval(approval.id, 'failed', interaction.user.id, detail);
+    await interaction
+      .update({ embeds: [resolvedEmbed(approval, 'failed')], components: [] })
       .catch(() => undefined);
   }
   return true;

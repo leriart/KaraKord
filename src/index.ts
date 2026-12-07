@@ -18,6 +18,7 @@ import { MemeService } from './actions/memes.js';
 import { WebSearchService } from './actions/webSearch.js';
 import { AgentService } from './agent/service.js';
 import { handleMessageCreate, type HandlerDeps } from './handlers/messageCreate.js';
+import { handleDmApprovalButton } from './handlers/dmApproval.js';
 import { BurstCoordinator } from './handlers/burst.js';
 import { createSocialRuntime } from './handlers/socialRuntime.js';
 import { CatchUpService } from './human/catchUp.js';
@@ -505,6 +506,16 @@ async function main(): Promise<void> {
   client.on('messageCreate', (message) => {
     void handleMessageCreate(message, deps).catch((error) => {
       logger.error({ err: error, messageId: message.id }, 'Error no controlado en messageCreate');
+    });
+  });
+  client.on('interactionCreate', (interaction) => {
+    if (!interaction.isButton()) return;
+    void handleDmApprovalButton(
+      interaction,
+      { client, memory, logger },
+      settings.get().access.ownerUsers,
+    ).catch((error) => {
+      logger.warn({ err: error }, 'Error en interacción de aprobación de MD');
     });
   });
   client.on('messageUpdate', (oldMessage, newMessage) => {
