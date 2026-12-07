@@ -66,14 +66,14 @@ import type { TtsService } from './tts.js';
 export const VOICE_FOLLOW_COOLDOWN_MS = 10_000;
 export const VOICE_GREET_COOLDOWN_MS = 60_000;
 /** Tiempo que se tolera un solapamiento antes de ceder el turno (barge-in). */
-export const VOICE_BARGE_IN_GRACE_MS = 450;
+export const VOICE_BARGE_IN_GRACE_MS = 250;
 /** Silencio mínimo por defecto antes de que KaraKord tome la palabra. */
 export const VOICE_TURN_QUIET_MS = 900;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
 /** Con STT en streaming el turno se cierra antes: el texto ya está listo. */
-const VOICE_STREAMING_END_SILENCE_MS = 450;
-/** Silencio extra tras el cierre del stream: el endpoint ya esperó 450 ms. */
+const VOICE_STREAMING_END_SILENCE_MS = 400;
+/** Silencio extra tras el cierre del stream: el endpoint ya esperó 400 ms. */
 const VOICE_STREAMING_TURN_QUIET_MS = 250;
 /** Cuánto vale un aviso de "te lo mando por privado". */
 const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
@@ -997,8 +997,18 @@ export class VoiceManager {
       speakingStartedAt,
     );
 
+    const voiceIdentity = this.deps.settings.get().identity;
+    const hotwords = [
+      voiceIdentity.name,
+      voiceIdentity.nickname,
+      this.deps.client.user?.username,
+      this.deps.client.user?.globalName,
+    ]
+      .filter((value): value is string => typeof value === 'string' && value.trim().length >= 2)
+      .join(' ');
     const liveStt = this.deps.stt.streamingEnabled
       ? this.deps.stt.openStream({
+          ...(hotwords ? { hotwords } : {}),
           onPartial: (text: string) => {
             session.bargePartial?.set(userId, text);
             this.deps.logger.debug(
@@ -1084,6 +1094,32 @@ export class VoiceManager {
    * Barge-in con margen humano: no corta ante un "mmm", una risa o una tos.
    * Si la persona sigue hablando pasado el margen, se le cede el turno.
    */
+  private confirmBargeIn(session: VoiceSession, userId: string, partial: string): boolean {
+    if (session.player.state.status !== AudioPlayerStatus.Playing) return false;
+    const clean = partial.replace(/\s+/g, ' ').trim();
+    // "No", "oye", "espera" ya son una interrupción; los ruidos y muletillas no.
+    const substantive =
+      clean.length >= 2 &&
+      !/^(?:eh|uh|ah|oh|hm|hmm|mmm|aja|ajam|jaja(?:ja)*)$/i.test(clean);
+    const echo = isLikelyEcho(
+      clean,
+      session.lastSpokenText,
+      Date.now() - (session.lastSpokenAt ?? 0),
+    );
+    if (!substantive || echo) return false;
+    session.bargeTimers.get(userId) && clearTimeout(session.bargeTimers.get(userId));
+    session.bargeTimers.delete(userId);
+    this.deps.logger.debug(
+      { guildId: session.guildId, userId, partial: clean.slice(0, 80) },
+      'Barge-in confirmado: el bot se calla',
+    );
+    session.speechEpoch += 1;
+    session.turnEpoch += 1;
+    session.player.stop(true);
+    this.deps.metrics.counter('karakord_voice_barge_in_total');
+    return true;
+  }
+
   private scheduleBargeIn(session: VoiceSession, userId: string): void {
     if (session.bargeTimers.has(userId)) return;
     if (session.player.state.status !== AudioPlayerStatus.Playing) return;
@@ -1095,26 +1131,9 @@ export class VoiceManager {
         return;
       }
       const partial = session.bargePartial?.get(userId)?.trim() ?? '';
-      const substantive = partial.length >= 3 && !/^(?:eh|uh|ah|oh|hm|hmm|mmm|aja|ajam)$/i.test(partial);
-      const echo = isLikelyEcho(
-        partial,
-        session.lastSpokenText,
-        Date.now() - (session.lastSpokenAt ?? 0),
-      );
-      if (substantive && !echo) {
-        session.bargeTimers.delete(userId);
-        this.deps.logger.debug(
-          { guildId: session.guildId, userId, partial: partial.slice(0, 80) },
-          'Barge-in confirmado: el bot se calla',
-        );
-        session.speechEpoch += 1;
-        session.turnEpoch += 1;
-        session.player.stop(true);
-        this.deps.metrics.counter('karakord_voice_barge_in_total');
-        return;
-      }
+      if (this.confirmBargeIn(session, userId, partial)) return;
       if (Date.now() - startedAt < 900) {
-        session.bargeTimers.set(userId, setTimeout(check, 250));
+        session.bargeTimers.set(userId, setTimeout(check, 100));
       } else {
         session.bargeTimers.delete(userId);
       }
@@ -1125,11 +1144,12 @@ export class VoiceManager {
   }
 
   private onSpeakingEnd(session: VoiceSession, userId: string): void {
-    // Discord avisa el fin del habla antes de que el stream de audio cierre.
-    // Se limpia el altavoz ya mismo para que `waitForQuiet` no vea a alguien
-    // hablando eternamente cuando el micrófono quedó abierto o el stream se
-    // demoró; el turno real se cierra igual con `finish`.
+    // Si la persona alcanzó a decir una palabra con sentido antes de que
+    // Discord cierre el habla, la interrupción se confirma ya mismo; no hay
+    // que esperar el margen completo del timer.
     if (userId !== this.deps.client.user?.id) {
+      const partial = session.bargePartial?.get(userId)?.trim() ?? '';
+      if (partial) this.confirmBargeIn(session, userId, partial);
       session.timeline.stopSpeaking(userId, Date.now());
     }
     session.bargePartial?.delete(userId);
@@ -1213,7 +1233,10 @@ export class VoiceManager {
     if (!this.deps.settings.get().voice.streaming) return;
     if (this.deps.config.stt.streamingProvider !== 'sherpa') return;
     const clean = text.replace(/\s+/g, ' ').trim();
-    if (clean.length < 16 || !/[.!?…]\s*$/.test(clean)) return;
+    // Sherpa suele devolver parciales sin puntuación. Esperar el signo final
+    // hacía que la respuesta especulativa casi nunca arrancara; con 10+ caracteres
+    // ya hay contexto suficiente para adelantar el LLM y descartarlo si cambia.
+    if (clean.length < 10) return;
     const runtime = this.deps.settings.get();
     const identity = runtime.identity;
     const aliases = [
@@ -1389,7 +1412,19 @@ export class VoiceManager {
       this.deps.metrics.counter('karakord_voice_speculation_discarded_total');
       return null;
     }
-    const reply = await speculation.reply;
+    // No bloquear el turno final esperando una especulación que arrancó tarde.
+    // Si en 1.2 s no está lista, se aborta y se responde por el camino normal.
+    const remaining = Math.max(0, 1_200 - (Date.now() - speculation.startedAt));
+    const reply = await Promise.race([
+      speculation.reply,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), remaining)),
+    ]);
+    if (!reply) {
+      speculation.controller.abort();
+      if (session.speculation === speculation) session.speculation = undefined;
+      this.deps.metrics.counter('karakord_voice_speculation_timeout_total');
+      return null;
+    }
     speculation.consumed = true;
     if (session.speculation === speculation) session.speculation = undefined;
     if (!reply || !reply.text.trim()) {

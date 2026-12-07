@@ -65,6 +65,8 @@ describe('estimateTranscriptConfidence', () => {
     expect(estimateTranscriptConfidence('Eh')).toBeLessThan(0.45);
     expect(estimateTranscriptConfidence('jajajajajaja')).toBeLessThan(0.8);
     expect(estimateTranscriptConfidence('Hola, ¿cómo estás?')).toBeGreaterThan(0.9);
+    // No dejar que una alucinación en inglés se use como final rápido.
+    expect(estimateTranscriptConfidence('I what knock')).toBeLessThan(0.9);
   });
 });
 

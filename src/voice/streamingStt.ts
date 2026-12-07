@@ -89,6 +89,22 @@ export function estimateTranscriptConfidence(text: string): number {
   if (clean.length < 8) return 0.55;
   if (/(.)\1{5,}/u.test(clean)) return 0.5;
   if (/[^\p{L}\p{N}\s.,!?¿¡'’"-]/u.test(clean)) return 0.5;
+  // Sherpa puede devolver inglés o basura con una confianza heurística alta.
+  // Eso no debe saltarse el STT por lotes: si hay varias palabras funcionales
+  // inglesas, se manda a Abacus para que transcriba con contexto de español.
+  const englishMarkers = new Set([
+    'the', 'and', 'you', 'your', 'what', 'when', 'where', 'who', 'why',
+    'how', 'this', 'that', 'with', 'from', 'have', 'are', 'was', 'were',
+    'will', 'would', 'could', 'should', 'just', 'know', 'like', 'not',
+    'but', 'can', 'all', 'for', 'too', 'very', 'there', 'their', 'they',
+    'i', 'im', "i'm", 'its', "it's", 'do', 'did', 'does', 'is',
+  ]);
+  const englishHits = words.filter((word) =>
+    englishMarkers.has(word.toLowerCase().replace(/[^a-z']/g, '')),
+  ).length;
+  if (words.length >= 3 && englishHits >= Math.max(2, Math.ceil(words.length * 0.4))) {
+    return 0.4;
+  }
   return 0.95;
 }
 
