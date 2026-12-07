@@ -659,6 +659,49 @@ export class MemoryStore {
     return row ? this.recentMessages(row.channel_id, limit) : [];
   }
 
+  /** Mensajes escritos por una persona en cualquier servidor o DM. */
+  recentUserMessages(
+    userId: string,
+    limit = 30,
+    options: { excludeChannelId?: string; includeDms?: boolean } = {},
+  ): MessageRecord[] {
+    const conditions = ["user_id = ?", "role = 'user'"];
+    const params: unknown[] = [userId];
+    if (options.excludeChannelId) {
+      conditions.push('channel_id <> ?');
+      params.push(options.excludeChannelId);
+    }
+    if (options.includeDms === false) {
+      conditions.push('is_dm = 0');
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages WHERE ${conditions.join(' AND ')}
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(...params, Math.max(0, limit)) as MessageRow[];
+    return rows.reverse().map(mapMessage);
+  }
+
+  /** Busca mensajes escritos por una persona en todos sus canales y servidores. */
+  searchUserMessages(userId: string, query: string, limit = 20): MessageRecord[] {
+    const term = toFtsQuery(query);
+    if (!term) return [];
+    const capped = Math.max(1, Math.min(50, limit));
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT m.* FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+           WHERE messages_fts MATCH ? AND m.user_id = ? AND m.role = 'user'
+           ORDER BY bm25(messages_fts) LIMIT ?`,
+        )
+        .all(term, userId, capped) as MessageRow[];
+      return rows.map(mapMessage);
+    } catch {
+      return [];
+    }
+  }
+
   /** Canales donde el usuario habló recientemente, del más reciente al más viejo. */
   channelsForUser(
     userId: string,
@@ -1510,7 +1553,7 @@ function mapFact(row: FactRow): FactRecord {
     text: row.text,
     confidence: row.confidence,
     source: row.source,
-    scope: row.scope === 'dm' ? 'dm' : 'guild',
+    scope: row.scope === 'dm' ? 'dm' : row.scope === 'user' ? 'user' : 'guild',
     channelId: row.channel_id ?? undefined,
     originMessageId: row.origin_message_id ?? undefined,
     createdAt: row.created_at,

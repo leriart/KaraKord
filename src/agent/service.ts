@@ -5,6 +5,7 @@ import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { Logger } from '../logger.js';
 import type { MemoryStore } from '../memory/store.js';
+import { buildPersonalContext } from '../memory/personalContext.js';
 import type { SocialMemory } from '../memory/social.js';
 import type { SettingsService } from '../settings/service.js';
 import type { GifService } from '../actions/gifs.js';
@@ -391,6 +392,14 @@ export class AgentService {
     const profile = event.userId && memoryAllowed
       ? this.deps.social.getProfileForContext(event.userId, guildKey)
       : null;
+    const personalContext =
+      event.userId && memoryAllowed
+        ? buildPersonalContext(this.deps.memory, event.userId, {
+            query: event.goal ?? event.reason ?? '',
+            ...(event.channelId ? { currentChannelId: event.channelId } : {}),
+            maxChars: 3_000,
+          })
+        : undefined;
     const relationship = event.userId
       ? this.deps.social.getRelationshipForContext(event.userId, guildKey)
       : null;
@@ -465,6 +474,7 @@ export class AgentService {
         text: truncate(entry.content, 300),
         at: new Date(entry.createdAt).toISOString(),
       })),
+      personalContext,
       availableChannels: guild
         ? [...guild.channels.cache.values()]
             .filter((candidate) => 'name' in candidate && candidate.type === 0)

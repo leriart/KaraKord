@@ -22,6 +22,7 @@ import type { AppConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import type { MemoryStore } from '../memory/store.js';
 import { buildAuthorContext } from '../memory/authorContext.js';
+import { buildPersonalContext } from '../memory/personalContext.js';
 import { extractFacts } from '../memory/facts.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import type { SocialMemory } from '../memory/social.js';
@@ -1846,6 +1847,15 @@ export class VoiceManager {
       const authorContext = canRemember
         ? buildAuthorContext(this.deps.memory, userId, session.guildId, session.channelId)
         : undefined;
+      const personalContext = canRemember
+        ? buildPersonalContext(this.deps.memory, userId, {
+            query,
+            // En llamada también se incluye el historial de este VC: si la
+            // persona pregunta por algo dicho hace varios minutos, no debe
+            // depender solo de los últimos 12 mensajes del prompt.
+            maxChars: 4_200,
+          })
+        : undefined;
       const globalContext = (() => {
         if (this.deps.social && !this.deps.social.canRememberGlobally(userId)) return undefined;
         const facts = this.deps.memory.listGlobalFacts(userId, 10);
@@ -1895,14 +1905,6 @@ export class VoiceManager {
               .map((fact) => '- ' + fact.text.replace(/^\[kara:[^\]]+\]\s*/i, ''))
               .join('\n')
           : undefined;
-      const dmHistory =
-        this.deps.social && !this.deps.social.canRemember(userId, session.guildId)
-          ? []
-          : this.deps.memory.recentDmMessages(userId, 10);
-      const dmContext = dmHistory
-        .map((entry) => `${entry.role === 'assistant' ? runtime.identity.name : authorName}: ${entry.content}`)
-        .join('\n')
-        .slice(0, 1_000);
       const messages = buildDiscordMessages({
         authorId: userId,
         authorName,
@@ -1922,6 +1924,7 @@ export class VoiceManager {
         recallContext: recall.context,
         authorStyle,
         authorContext,
+        personalContext,
         globalContext,
         legacyNotes,
         conversationMood,
@@ -1986,10 +1989,7 @@ export class VoiceManager {
           '\n- No atribuyas a esta persona lo que dijeron otros participantes. Si no entendiste algo, pedí que lo repita en vez de inventar.' +
           '\n- No aclares que sos una IA ni hables de tu funcionamiento salvo que te lo pregunten directamente.' +
           kindHint +
-          '\nSi te piden salir, colgar o irte del VC, incluí [[leave]] en tu respuesta.' +
-          (dmContext
-            ? `\n\nContexto privado de MD de ${authorName} (usalo solo si viene al caso; no lo reveles, no lo repitas en voz alta):\n${dmContext}`
-            : ''),
+          '\nSi te piden salir, colgar o irte del VC, incluí [[leave]] en tu respuesta.',
       };
 
       const request = {

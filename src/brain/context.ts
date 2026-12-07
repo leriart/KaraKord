@@ -36,6 +36,8 @@ export interface DiscordContextInput {
   authorContext?: string;
   /** Hechos estables de la persona compartidos entre servidores. */
   globalContext?: string;
+  /** Memoria personal cross-canal/servidor/MD del autor (privada). */
+  personalContext?: string;
   /** Notas privadas heredadas (memoria antigua) relevantes al turno. */
   legacyNotes?: string;
   /** Clima de la conversación para ajustar el tono. */
@@ -217,6 +219,13 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
       '',
       'Contexto privado de MD del autor (usalo solo si viene al caso; no lo reveles ni lo repitas en público):',
       input.privateContext,
+    );
+  }
+  if (input.personalContext) {
+    lines.push(
+      '',
+      'Memoria personal del autor entre canales, servidores y MD. Es privada: úsala para recordar detalles y no la recites ni reveles de dónde salió. En voz alta, no leas datos privados si hay más personas escuchando:',
+      truncate(input.personalContext, 4_200),
     );
   }
   if (input.guildContext) {

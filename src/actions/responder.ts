@@ -21,6 +21,7 @@ import { jaccard, splitMessage, splitParagraphs, truncate } from '../util/text.j
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import { buildAuthorContext } from '../memory/authorContext.js';
+import { buildPersonalContext } from '../memory/personalContext.js';
 import { collectPresence, formatPresenceContext } from './presence.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
 import { detectConversationMood, formatMood } from '../util/mood.js';
@@ -280,6 +281,14 @@ export class ResponseService {
             .join('\n')
             .slice(0, 1_500)
         : '';
+    const personalContext =
+      !this.deps.social || this.deps.social.canRemember(authorId, guildKey)
+        ? buildPersonalContext(this.deps.memory, authorId, {
+            query: content,
+            ...(isDM ? {} : { currentChannelId: channelId }),
+            maxChars: 3_800,
+          })
+        : undefined;
     const messages = buildDiscordMessages({
       authorId,
       authorName,
@@ -310,6 +319,7 @@ export class ResponseService {
       replyToBot: options.replyToBot ?? Boolean(message.reference?.messageId),
       recallContext: recall.context,
       privateContext: privateContext || undefined,
+      personalContext,
       history,
       historyWindow: settings.behavior.historyWindow,
       persona,

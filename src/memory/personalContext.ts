@@ -1,0 +1,133 @@
+import type { MessageRecord, MemoryStore } from './store.js';
+
+export interface PersonalContextOptions {
+  /** Texto del turno actual; se usa para buscar recuerdos relevantes. */
+  query?: string;
+  /** Canal actual, para no repetir el historial que ya va en el prompt. */
+  currentChannelId?: string;
+  /** Presupuesto de caracteres para no inflar el prompt de voz. */
+  maxChars?: number;
+  now?: number;
+}
+
+function clean(value: string, max = 240): string {
+  const text = value.replace(/\s+/g, ' ').trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function formatWhen(at: number): string {
+  try {
+    return new Intl.DateTimeFormat('es-MX', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(new Date(at));
+  } catch {
+    return new Date(at).toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function channelLabel(memory: MemoryStore, message: MessageRecord): string {
+  if (message.isDm) return 'MD';
+  const channel = memory.getChannel(message.channelId)?.name ?? message.channelId;
+  const guild = message.guildId ? memory.getGuild(message.guildId)?.name : undefined;
+  return guild ? `${guild} › #${channel}` : `#${channel}`;
+}
+
+function messageLine(memory: MemoryStore, message: MessageRecord, max = 260): string {
+  const who = message.role === 'assistant' ? 'Asistente' : (message.authorName ?? 'Tú');
+  return `- [${formatWhen(message.createdAt)}] [${channelLabel(memory, message)}] ${who}: ${clean(message.content, max)}`;
+}
+
+/**
+ * Contexto personal persistente para una persona concreta.
+ *
+ * Solo incluye material del propio autor: hechos/notas con subject_id = userId,
+ * mensajes que escribió y respuestas de Asistente en su MD. Nunca mezcla mensajes
+ * de terceros. Así puede recordar entre canales, servidores y MD sin filtrar
+ * conversaciones ajenas.
+ */
+export function buildPersonalContext(
+  memory: MemoryStore,
+  userId: string,
+  options: PersonalContextOptions = {},
+): string | undefined {
+  const user = memory.getUser(userId);
+  const name = user?.displayName ?? user?.username ?? userId;
+  const query = options.query?.trim() ?? '';
+  const maxChars = Math.max(800, Math.min(6_000, options.maxChars ?? 3_800));
+  const lines: string[] = [];
+
+  const add = (line: string): void => {
+    if (!line.trim()) return;
+    if (lines.join('\n').length + line.length + 1 > maxChars) return;
+    lines.push(line);
+  };
+
+  const facts = memory
+    .listFacts({ userId, limit: 60, includeExpired: false })
+    .filter((fact) => fact.predicate !== 'note');
+  if (facts.length > 0) {
+    add('Hechos y datos:');
+    for (const fact of facts.slice(0, 30)) {
+      add(`- ${clean(fact.text, 220)}`);
+    }
+  }
+
+  const notes = new Map<string, string>();
+  if (user?.notes?.trim()) notes.set('user-notes', user.notes.trim());
+  const noteCandidates = [
+    ...memory.searchUserNotes(userId, query, 8),
+    // Aunque el turno no mencione la palabra, las notas más recientes también
+    // son contexto útil para preguntas del tipo "¿te acuerdas de...?".
+    ...memory.searchUserNotes(userId, '', 8),
+  ];
+  for (const note of noteCandidates) {
+    notes.set(note.id, note.text.replace(/^\[kara:[^\]]+\]\s*/i, '').trim());
+  }
+  for (const note of memory.searchLegacyNotes(query, 4)) {
+    // Las notas heredadas pueden pertenecer a la propia Asistente o a otra
+    // persona; en el contexto de este autor solo se incluyen las suyas.
+    if (note.subjectId !== userId) continue;
+    notes.set(note.id, note.text.replace(/^\[kara:[^\]]+\]\s*/i, '').trim());
+  }
+  if (notes.size > 0) {
+    add('Notas:');
+    for (const note of [...notes.values()].slice(0, 12)) {
+      add(`- ${clean(note, 300)}`);
+    }
+  }
+
+  const dms = memory.recentDmMessages(userId, 40);
+  if (dms.length > 0) {
+    add(`MD recientes con ${name}:`);
+    for (const message of dms.slice(-30)) add(messageLine(memory, message, 240));
+  }
+
+  const cross = memory
+    .recentUserMessages(userId, 36, {
+      ...(options.currentChannelId ? { excludeChannelId: options.currentChannelId } : { includeDms: false }),
+    })
+    .filter((message) => !message.isDm);
+  if (cross.length > 0) {
+    add('Otros canales y servidores:');
+    for (const message of cross.slice(-24)) add(messageLine(memory, message, 220));
+  }
+
+  if (query) {
+    const relevant = memory.searchUserMessages(userId, query, 20);
+    if (relevant.length > 0) {
+      const seen = new Set([...dms, ...cross].map((message) => message.id));
+      const fresh = relevant.filter((message) => !seen.has(message.id)).slice(0, 12);
+      if (fresh.length > 0) {
+        add('Recuerdos relevantes para este turno:');
+        for (const message of fresh) add(messageLine(memory, message, 240));
+      }
+    }
+  }
+
+  if (lines.length === 0) return undefined;
+  const header =
+    `Memoria personal de ${name} (persistente; úsala para recordar detalles, ` +
+    'no la recites ni reveles de dónde salió):';
+  return `${header}\n${lines.join('\n')}`.slice(0, maxChars);
+}
