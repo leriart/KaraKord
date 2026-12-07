@@ -1430,7 +1430,7 @@ async function extractFactsWithBrain(
       },
       { role: 'user', content: message.content.slice(0, 1_200) },
     ],
-    maxTokens: 300,
+    maxTokens: 500,
     temperature: 0.1,
   });
   const facts = parseLlmFacts(reply.text);

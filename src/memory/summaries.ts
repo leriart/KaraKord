@@ -54,13 +54,13 @@ export class SummaryService {
     try {
       let reply: Awaited<ReturnType<typeof summarize>>;
       try {
-        reply = await summarize(transcript, 800);
+        reply = await summarize(transcript, 2_000);
       } catch (firstError) {
         logger.warn(
           { err: firstError, channelId },
           'Resumen fallo con el transcript completo; se reintenta con uno corto',
         );
-        reply = await summarize(truncate(transcript, 4_000), 900);
+        reply = await summarize(truncate(transcript, 4_000), 2_200);
       }
       summary = reply.text.trim();
       if (!summary) throw new Error('resumen vacio');
