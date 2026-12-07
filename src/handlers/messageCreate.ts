@@ -29,7 +29,7 @@ import type { VoiceManager } from '../voice/manager.js';
 import type { SttService } from '../voice/stt.js';
 import { isQuietNow } from '../util/ids.js';
 import { truncate } from '../util/text.js';
-import { extractFacts } from '../memory/facts.js';
+import { extractFacts, type ExtractedFact, type FactPredicate } from '../memory/facts.js';
 import { extractCommitments, extractConsentHints, extractProfileHints } from '../human/signals.js';
 import { relationshipDelta } from '../human/feedback.js';
 import { estimateEnergy, moodForEnergy } from '../human/mood.js';
@@ -580,6 +580,18 @@ export async function handleMessageCreate(
     void deps.memory
       .indexText('message', message.id, message.content)
       .catch((error: unknown) => deps.logger.debug({ err: error }, 'No se pudo indexar el mensaje'));
+
+    // Extracción semántica en segundo plano: captura hechos naturales que las
+    // reglas no alcanzan, sin frenar la respuesta ni repetir el mismo usuario
+    // más de una vez cada 10 minutos.
+    const extractionKey = `${message.author.id}:${message.channelId}`;
+    const lastExtraction = llmExtractAt.get(extractionKey) ?? 0;
+    if (shouldLlmExtract(message.content) && Date.now() - lastExtraction > 10 * 60_000) {
+      llmExtractAt.set(extractionKey, Date.now());
+      void extractFactsWithBrain(deps, message, isDM).catch(
+        (error: unknown) => deps.logger.debug({ err: error }, 'No se pudo extraer memoria con IA'),
+      );
+    }
   }
 
   const channelState = deps.memory.ensureChannel(message.channelId, guildId, channelName);
@@ -1293,6 +1305,94 @@ export async function handleMessageCreate(
   } finally {
     if (deps.bursts) deps.bursts.deactivate(burstKey, turnAbort);
   }
+}
+
+const LLM_EXTRACT_PREDICATES = new Set<FactPredicate>([
+  'name',
+  'birthday',
+  'likes',
+  'dislikes',
+  'lives_in',
+  'from',
+  'age',
+  'works_at',
+  'works_as',
+  'studies',
+  'pet_name',
+  'owns',
+  'favorite',
+  'note',
+  'memory',
+]);
+const llmExtractAt = new Map<string, number>();
+
+function shouldLlmExtract(content: string): boolean {
+  const text = content.trim();
+  if (text.length < 20 || text.length > 1_200 || text.startsWith('/') || text.endsWith('?')) {
+    return false;
+  }
+  return /\b(me llamo|mi nombre|tengo|vivo|soy de|trabajo|estudio|me gusta|no me gusta|odio|amo|favorit|mi mascota|mi cumple|recuerda|acu[eé]rdate|anota)\b/i.test(
+    text,
+  );
+}
+
+function parseLlmFacts(raw: string): ExtractedFact[] {
+  const start = raw.indexOf('[');
+  const end = raw.lastIndexOf(']');
+  if (start < 0 || end <= start) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const facts: ExtractedFact[] = [];
+  for (const item of parsed.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const predicate = String((item as { predicate?: unknown }).predicate ?? '') as FactPredicate;
+    const object = String((item as { object?: unknown }).object ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200);
+    if (!LLM_EXTRACT_PREDICATES.has(predicate) || object.length < 2) continue;
+    facts.push({ predicate, object, confidence: 0.72, raw: object });
+  }
+  return facts;
+}
+
+async function extractFactsWithBrain(
+  deps: HandlerDeps,
+  message: Message,
+  isDM: boolean,
+): Promise<void> {
+  const brain = deps.judgeBrain ?? deps.brain;
+  const reply = await brain.chat({
+    sessionKey: `karakord:factextract:${message.author.id}:${message.channelId}`,
+    messages: [
+      {
+        role: 'system',
+        content:
+          'Extrae solo hechos durables y explícitos que la persona dice sobre sí misma: nombre, cumpleaños, gustos, disgustos, ciudad, edad, trabajo, estudios, mascota, pertenencias, favoritos o notas. No inventes. No guardes estados temporales, preguntas, opiniones sobre otras personas ni datos sensibles. Devuelve SOLO un array JSON como [{"predicate":"likes","object":"..."}]. Si no hay nada, devuelve [].',
+      },
+      { role: 'user', content: message.content.slice(0, 1_200) },
+    ],
+    maxTokens: 300,
+    temperature: 0.1,
+  });
+  const facts = parseLlmFacts(reply.text);
+  if (facts.length === 0) return;
+  await deps.memory.saveFacts(message.author.id, facts, {
+    scope: isDM ? 'dm' : 'guild',
+    channelId: message.channelId,
+    messageId: message.id,
+    source: 'llm',
+    subjectName: message.author.username,
+  });
+  deps.logger.debug(
+    { userId: message.author.id, channelId: message.channelId, facts: facts.length },
+    'Memoria extraída con IA',
+  );
 }
 
 function isGifImperative(text: string): boolean {
