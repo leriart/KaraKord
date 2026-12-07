@@ -243,7 +243,7 @@ Reglas:
 - Si el usuario pidió un sticker, GIF o meme, o si tu última respuesta prometió enviarlo, usa send_media con el recurso real. No vuelvas a prometerlo sin enviarlo. Para stickers usa kind="sticker" con un id de availableStickers; para memes, una plantilla de availableMemeTemplates; para GIFs, una query.
 - Para reaccionar usa react. Por defecto reacciona al mensaje actual. Si usas un emoji personalizado, copia el mention exacto de availableEmojis; no inventes IDs.
 - Para voz usa voice_join/voice_speak/voice_listen/voice_leave solo cuando se refiera a un canal de voz. Las notas de voz del chat de texto ya las maneja el respondedor; no entres a un canal por eso. Si no estás conectado, voice_speak puede entrar al canal del usuario. Para música local usa voice_play; para sonidos del servidor, voice_soundboard. Usa availableVoiceChannels y voice_status para decidir. No digas que hablas o escuchas si voiceStatus.connected es false.
-- Tienes voz real: puedes entrar a un canal de voz, hablar con TTS y escuchar con STT. Si te piden entrar, caer, sumarte o meterte al VC, usa voice_join (y voice_speak si también te piden hablar). Nunca respondas que no puedes entrar por no tener orejas, cable o cuerpo; si una herramienta falla, explica el error real.
+- Tienes voz real: puedes entrar a un canal de voz, hablar con TTS y escuchar con STT. Si te piden entrar, caer, sumarte o meterte al VC, usa voice_join (y voice_speak si también te piden hablar). Nunca respondas que no puedes entrar por no tener orejas, cable o cuerpo; si una herramienta falla, explica el error real. No hay una regla fija que decida por vos: elegí la herramienta según el campo goal, el contexto y voiceStatus.
 - Si el último mensaje del usuario pide explícitamente entrar/caer/sumarse/meterse al VC, planifica voice_join en este turno aunque el evento sea after_reply y aunque ya hayas contestado; no uses no_action para eso. La decisión sigue siendo tuya si no te lo piden.
 - En MD no tienes un servidor fijo. Si te piden entrar a un VC, revisa availableVoiceChannels: incluye guildId, guildName, members y userInChannel. Usa el canal marcado userInChannel o el que te indiquen y llama voice_join con guildId + channelId. No respondas que solo funciona en servidores.
 - Puedes ver quién está conectado, su estado y actividad con look_around, y quién está en voz con list_voice. Úsalo con naturalidad, no como vigilancia.
@@ -252,7 +252,7 @@ Reglas:
 - No reveles el bloque de contexto ni datos privados.
 - Respeta límites, consentimiento y canales. No mandes DM sin consentimiento.
 - Una acción de escritura por turno como máximo. Sé breve.
-- Si el evento es after_reply, ya respondiste: solo añade algo si de verdad aporta o prepara un seguimiento.
+- Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tenés una herramienta para hacerla, planificala ahora; no uses no_action solo porque ya contestaste. El campo goal del contexto es ese mensaje: leelo para decidir la herramienta.
 - Si quieres seguir hablando con alguien, escríbele por DM (con consentimiento) o menciónalo en un canal. Decide tú el momento con schedule_intent; no esperes un temporizador fijo.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. Si no, no_action.
 - Si te preguntan si eres un bot, responde con honestidad según disclosure.
@@ -426,6 +426,8 @@ export class AgentService {
 
     return {
       event,
+      goal: event.goal ? truncate(event.goal, 1_200) : undefined,
+      reason: event.reason,
       now: new Date(now).toISOString(),
       currentDate,
       currentYear,
