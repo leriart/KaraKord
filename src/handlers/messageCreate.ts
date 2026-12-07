@@ -703,9 +703,7 @@ export async function handleMessageCreate(
     );
   }
 
-  const profile = social?.getProfile(message.author.id, guildKey) ??
-    social?.getProfile(message.author.id, '') ??
-    null;
+  const profile = social?.getProfileForContext(message.author.id, guildKey) ?? null;
   const timeZone =
     profile?.timezone?.trim() ||
     settings.participation.quietHours.timezone ||
@@ -719,12 +717,13 @@ export async function handleMessageCreate(
       mood: moodForEnergy(energy),
     });
   }
-  const relationship =
-    social?.getRelationship(message.author.id, guildKey) ??
-    social?.getRelationship(message.author.id, '') ??
-    null;
+  const relationship = social?.getRelationshipForContext(message.author.id, guildKey) ?? null;
   const commitments = social
-    ? social.listOpenCommitments({ userId: message.author.id, guildId: guildKey, limit: 5 })
+    ? social.listOpenCommitments({
+        userId: message.author.id,
+        ...(isDM ? { allGuilds: true } : { guildId: guildKey }),
+        limit: 5,
+      })
     : [];
   const insideJokes =
     social && settings.humanity.relationship.insideJokes

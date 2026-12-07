@@ -190,16 +190,14 @@ export class ResponseService {
     const mentionedContext = describeMentions(message, history);
 
     const guildKey = guildId ?? '';
-    const profile =
-      this.deps.social?.getProfile(authorId, guildKey) ??
-      this.deps.social?.getProfile(authorId, '') ??
-      null;
-    const relationship =
-      this.deps.social?.getRelationship(authorId, guildKey) ??
-      this.deps.social?.getRelationship(authorId, '') ??
-      null;
+    const profile = this.deps.social?.getProfileForContext(authorId, guildKey) ?? null;
+    const relationship = this.deps.social?.getRelationshipForContext(authorId, guildKey) ?? null;
     const commitments = this.deps.social
-      ? this.deps.social.listOpenCommitments({ userId: authorId, guildId: guildKey, limit: 5 })
+      ? this.deps.social.listOpenCommitments({
+          userId: authorId,
+          ...(isDM ? { allGuilds: true } : { guildId: guildKey }),
+          limit: 5,
+        })
       : [];
     const insideJokes =
       this.deps.social && settings.humanity.relationship.enabled

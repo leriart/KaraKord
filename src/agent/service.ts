@@ -244,6 +244,7 @@ Reglas:
 - Para voz usa voice_join/voice_speak/voice_listen/voice_leave solo cuando se refiera a un canal de voz. Las notas de voz del chat de texto ya las maneja el respondedor; no entres a un canal por eso. Si no estás conectado, voice_speak puede entrar al canal del usuario. Para música local usa voice_play; para sonidos del servidor, voice_soundboard. Usa availableVoiceChannels y voice_status para decidir. No digas que hablas o escuchas si voiceStatus.connected es false.
 - Tienes voz real: puedes entrar a un canal de voz, hablar con TTS y escuchar con STT. Si te piden entrar, caer, sumarte o meterte al VC, usa voice_join (y voice_speak si también te piden hablar). Nunca respondas que no puedes entrar por no tener orejas, cable o cuerpo; si una herramienta falla, explica el error real.
 - Si el último mensaje del usuario pide explícitamente entrar/caer/sumarse/meterse al VC, planifica voice_join en este turno aunque el evento sea after_reply y aunque ya hayas contestado; no uses no_action para eso. La decisión sigue siendo tuya si no te lo piden.
+- En MD no tienes un servidor fijo. Si te piden entrar a un VC, revisa availableVoiceChannels: incluye guildId, guildName, members y userInChannel. Usa el canal marcado userInChannel o el que te indiquen y llama voice_join con guildId + channelId. No respondas que solo funciona en servidores.
 - Puedes ver quién está conectado, su estado y actividad con look_around, y quién está en voz con list_voice. Úsalo con naturalidad, no como vigilancia.
 - Si necesitas permiso o autorización para algo delicado, pide permiso al dueño por DM con ask_owner y espera su respuesta. No actúes sin autorización.
 - Si un admin te pide cambiar tu nombre, apodo, tono o personalidad en este servidor, usa set_persona. No lo hagas por iniciativa propia ni por pedirlo alguien que no es admin.
@@ -388,13 +389,17 @@ export class AgentService {
       ? this.deps.social.canRemember(event.userId, guildKey)
       : true;
     const profile = event.userId && memoryAllowed
-      ? this.deps.social.getProfile(event.userId, guildKey)
+      ? this.deps.social.getProfileForContext(event.userId, guildKey)
       : null;
     const relationship = event.userId
-      ? this.deps.social.getRelationship(event.userId, guildKey)
+      ? this.deps.social.getRelationshipForContext(event.userId, guildKey)
       : null;
     const commitments = event.userId && memoryAllowed
-      ? this.deps.social.listOpenCommitments({ userId: event.userId, guildId: guildKey, limit: 8 })
+      ? this.deps.social.listOpenCommitments({
+          userId: event.userId,
+          ...(event.guildId ? { guildId: guildKey } : { allGuilds: true }),
+          limit: 8,
+        })
       : [];
     const recent = event.channelId
       ? this.deps.memory.recentMessages(event.channelId, 20)
@@ -473,32 +478,14 @@ export class AgentService {
       availableMemeTemplates: settings.behavior.memesEnabled
         ? [...new Set(MEME_TEMPLATES)]
         : [],
-      availableVoiceChannels: guild
-        ? [...guild.channels.cache.values()]
-            .filter(
-              (candidate) =>
-                typeof candidate.isVoiceBased === 'function' && candidate.isVoiceBased(),
-            )
-            .map((candidate) => ({
-              id: candidate.id,
-              name: candidate.name,
-              members:
-                'members' in candidate && candidate.members
-                  ? ((candidate.members as unknown as { size?: number }).size ?? 0)
-                  : 0,
-            }))
-            .slice(0, 50)
-        : [],
-      voiceStatus: this.deps.voice
-        ? {
-            available: this.deps.voice.available,
-            canSpeak: this.deps.voice.canSpeak,
-            canListen: this.deps.voice.canListen,
-            connected: guild ? this.deps.voice.isConnected(guild.id) : false,
-            session: guild ? this.deps.voice.status(guild.id) : null,
-            allowVoice: settings.agent.allowVoice,
-          }
-        : null,
+      availableVoiceChannels: this.listAvailableVoiceChannels(guild ?? null, event.userId),
+      availableGuilds: guild
+        ? undefined
+        : [...this.deps.client.guilds.cache.values()].map((candidate) => ({
+            id: candidate.id,
+            name: candidate.name,
+          })),
+      voiceStatus: this.voiceStatusContext(guild ?? null, settings.agent.allowVoice),
       limits: {
         autonomy: settings.agent.autonomy,
         maxActionsPerHour: settings.agent.maxActionsPerHour,
@@ -562,8 +549,8 @@ export class AgentService {
         if (!this.deps.social.canRemember(userId, event.guildId ?? '')) {
           return { kind: 'read', value: { error: 'sin consentimiento de memoria' } };
         }
-        const profile = this.deps.social.getProfile(userId, event.guildId ?? '');
-        const relationship = this.deps.social.getRelationship(userId, event.guildId ?? '');
+        const profile = this.deps.social.getProfileForContext(userId, event.guildId ?? '');
+        const relationship = this.deps.social.getRelationshipForContext(userId, event.guildId ?? '');
         const facts = this.deps.memory.listFacts({ userId, limit: 12, includeExpired: false });
         return {
           kind: 'read',
@@ -623,8 +610,14 @@ export class AgentService {
         return { kind: 'read', value: { ...snapshot, summary: formatPresenceContext(snapshot) } };
       }
       case 'list_voice': {
-        const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
-        if (!guild) return { kind: 'read', value: { error: 'solo funciona en servidores' } };
+        if (!event.guildId) {
+          return {
+            kind: 'read',
+            value: { voice: this.listAvailableVoiceChannels(null, event.userId) },
+          };
+        }
+        const guild = this.deps.client.guilds.cache.get(event.guildId) ?? null;
+        if (!guild) return { kind: 'read', value: { error: 'servidor no encontrado' } };
         return { kind: 'read', value: { voice: collectPresence(guild).voice } };
       }
       case 'ask_owner': {
@@ -1172,8 +1165,15 @@ export class AgentService {
             error: 'solo un admin puede pedirme que entre al canal de voz',
           };
         }
-        const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
-        if (!guild) return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        const guild = this.resolveVoiceGuild(event, args);
+        if (!guild) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'no sé en qué servidor; indica guildId o entra a un VC',
+          };
+        }
         const channel = this.resolveVoiceChannel(
           guild,
           stringArg(args.channelId) ?? stringArg(args.channel),
@@ -1214,8 +1214,15 @@ export class AgentService {
         if (!settings.agent.allowVoice || !this.deps.voice) {
           return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
         }
-        const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
-        if (!guild) return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        const guild = this.resolveVoiceGuild(event, args);
+        if (!guild) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'no sé en qué servidor; indica guildId o entra a un VC',
+          };
+        }
         if (!this.deps.voice.isConnected(guild.id)) {
           return { kind: 'write', sent: false, ok: false, error: 'no estás en un canal de voz' };
         }
@@ -1231,8 +1238,15 @@ export class AgentService {
         }
         const text = stringArg(args.text);
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'falta text' };
-        const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
-        if (!guild) return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        const guild = this.resolveVoiceGuild(event, args);
+        if (!guild) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'no sé en qué servidor; indica guildId o entra a un VC',
+          };
+        }
         const ensured = await this.ensureVoiceConnection(guild, args, event.userId, {
           listen: true,
         });
@@ -1260,8 +1274,15 @@ export class AgentService {
         if (!this.deps.voice.canListen) {
           return { kind: 'write', sent: false, ok: false, error: 'STT no configurado' };
         }
-        const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
-        if (!guild) return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        const guild = this.resolveVoiceGuild(event, args);
+        if (!guild) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'no sé en qué servidor; indica guildId o entra a un VC',
+          };
+        }
         if (!this.deps.voice.isConnected(guild.id)) {
           return { kind: 'write', sent: false, ok: false, error: 'no estás en un canal de voz' };
         }
@@ -1278,8 +1299,15 @@ export class AgentService {
         if (!settings.humanity.voice.music) {
           return { kind: 'write', sent: false, ok: false, error: 'música desactivada' };
         }
-        const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
-        if (!guild) return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        const guild = this.resolveVoiceGuild(event, args);
+        if (!guild) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'no sé en qué servidor; indica guildId o entra a un VC',
+          };
+        }
         const ensured = await this.ensureVoiceConnection(guild, args, event.userId, {
           listen: false,
         });
@@ -1311,8 +1339,15 @@ export class AgentService {
         }
         const name = stringArg(args.name) ?? stringArg(args.query);
         if (!name) return { kind: 'write', sent: false, ok: false, error: 'falta name o query' };
-        const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
-        if (!guild) return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        const guild = this.resolveVoiceGuild(event, args);
+        if (!guild) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'no sé en qué servidor; indica guildId o entra a un VC',
+          };
+        }
         const ensured = await this.ensureVoiceConnection(guild, args, event.userId, {
           listen: false,
         });
@@ -1336,22 +1371,173 @@ export class AgentService {
         if (!this.deps.voice) {
           return { kind: 'read', value: { available: false, connected: false } };
         }
-        const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
+        const guild = this.resolveVoiceGuild(event, args);
         return {
           kind: 'read',
-          value: {
-            available: this.deps.voice.available,
-            canSpeak: this.deps.voice.canSpeak,
-            canListen: this.deps.voice.canListen,
-            allowVoice: settings.agent.allowVoice,
-            connected: guild ? this.deps.voice.isConnected(guild.id) : false,
-            session: guild ? this.deps.voice.status(guild.id) : this.deps.voice.status(),
-          },
+          value: this.voiceStatusContext(guild, settings.agent.allowVoice),
         };
       }
       default:
         return { kind: 'write', sent: false, ok: false, error: `herramienta desconocida: ${action.tool}` };
     }
+  }
+
+  private resolveVoiceGuild(event: AgentEvent, args: Record<string, unknown> = {}): Guild | null {
+    const client = this.deps.client;
+    if (event.guildId) return client.guilds.cache.get(event.guildId) ?? null;
+
+    const requestedGuildId = stringArg(args.guildId) ?? stringArg(args.guild);
+    if (requestedGuildId) {
+      const byId = client.guilds.cache.get(requestedGuildId);
+      if (byId) return byId;
+      const byName = [...client.guilds.cache.values()].find(
+        (candidate) => candidate.name.toLowerCase() === requestedGuildId.toLowerCase(),
+      );
+      if (byName) return byName;
+    }
+
+    const requestedChannelId = stringArg(args.channelId);
+    if (requestedChannelId) {
+      for (const candidate of client.guilds.cache.values()) {
+        const channel = candidate.channels.cache.get(requestedChannelId);
+        if (
+          channel &&
+          typeof (channel as { isVoiceBased?: () => boolean }).isVoiceBased === 'function' &&
+          (channel as { isVoiceBased: () => boolean }).isVoiceBased()
+        ) {
+          return candidate;
+        }
+      }
+    }
+
+    const requestedChannelName = stringArg(args.channel);
+    if (requestedChannelName) {
+      const matches: Guild[] = [];
+      for (const candidate of client.guilds.cache.values()) {
+        const channel = [...candidate.channels.cache.values()].find(
+          (entry) =>
+            typeof (entry as { isVoiceBased?: () => boolean }).isVoiceBased === 'function' &&
+            (entry as { isVoiceBased: () => boolean }).isVoiceBased() &&
+            (entry as { name?: string }).name?.toLowerCase() === requestedChannelName.toLowerCase(),
+        );
+        if (channel) matches.push(candidate);
+      }
+      if (matches.length === 1) return matches[0];
+    }
+
+    if (event.userId) {
+      for (const candidate of client.guilds.cache.values()) {
+        if (candidate.voiceStates.cache.get(event.userId)?.channelId) return candidate;
+      }
+    }
+
+    const connected = [...client.guilds.cache.values()].filter((candidate) =>
+      this.deps.voice?.isConnected(candidate.id),
+    );
+    return connected.length === 1 ? connected[0] : null;
+  }
+
+  private listAvailableVoiceChannels(
+    guild: Guild | null,
+    userId?: string,
+  ): Array<{
+    id: string;
+    name: string;
+    guildId: string;
+    guildName: string;
+    members: number;
+    userInChannel: boolean;
+  }> {
+    const summarize = (channel: { id: string; name?: string }, guildRef: Guild) => {
+      const members = (
+        channel as {
+          members?: { size?: number; has?: (id: string) => boolean };
+        }
+      ).members;
+      return {
+        id: channel.id,
+        name: channel.name ?? '',
+        guildId: guildRef.id,
+        guildName: guildRef.name,
+        members: members?.size ?? 0,
+        userInChannel: Boolean(userId && members?.has?.(userId)),
+      };
+    };
+
+    if (guild) {
+      return [...guild.channels.cache.values()]
+        .filter(
+          (candidate) =>
+            typeof (candidate as { isVoiceBased?: () => boolean }).isVoiceBased === 'function' &&
+            (candidate as { isVoiceBased: () => boolean }).isVoiceBased(),
+        )
+        .map((candidate) => summarize(candidate as never, guild))
+        .slice(0, 50);
+    }
+
+    const rows: Array<{
+      id: string;
+      name: string;
+      guildId: string;
+      guildName: string;
+      members: number;
+      userInChannel: boolean;
+    }> = [];
+    for (const candidateGuild of this.deps.client.guilds.cache.values()) {
+      const userChannelId = userId
+        ? candidateGuild.voiceStates.cache.get(userId)?.channelId
+        : undefined;
+      for (const candidate of candidateGuild.channels.cache.values()) {
+        if (
+          typeof (candidate as { isVoiceBased?: () => boolean }).isVoiceBased !== 'function' ||
+          !(candidate as { isVoiceBased: () => boolean }).isVoiceBased()
+        ) {
+          continue;
+        }
+        const summary = summarize(candidate as never, candidateGuild);
+        if (summary.userInChannel || summary.members > 0) rows.push(summary);
+      }
+    }
+    return rows
+      .sort(
+        (a, b) =>
+          Number(b.userInChannel) - Number(a.userInChannel) || b.members - a.members,
+      )
+      .slice(0, 40);
+  }
+
+  private voiceStatusContext(guild: Guild | null, allowVoice: boolean) {
+    const voice = this.deps.voice;
+    if (!voice) {
+      return {
+        available: false,
+        canSpeak: false,
+        canListen: false,
+        connected: false,
+        session: null,
+        sessions: [],
+        allowVoice,
+      };
+    }
+    const sessions = [...this.deps.client.guilds.cache.values()]
+      .filter((candidate) => voice.isConnected(candidate.id))
+      .map((candidate) => ({
+        guildId: candidate.id,
+        guildName: candidate.name,
+        status: voice.status(candidate.id),
+      }));
+    const current = guild
+      ? sessions.find((entry) => entry.guildId === guild.id)
+      : sessions[0];
+    return {
+      available: voice.available,
+      canSpeak: voice.canSpeak,
+      canListen: voice.canListen,
+      connected: Boolean(current),
+      session: current?.status ?? null,
+      sessions,
+      allowVoice,
+    };
   }
 
   private resolveVoiceChannel(
@@ -1377,7 +1563,9 @@ export class AgentService {
       }
     }
     if (userId) {
-      const channelId = guild.members.cache.get(userId)?.voice?.channelId;
+      const channelId =
+        guild.voiceStates.cache.get(userId)?.channelId ??
+        guild.members.cache.get(userId)?.voice?.channelId;
       if (channelId) {
         const channel = guild.channels.cache.get(channelId);
         if (channel && typeof channel.isVoiceBased === 'function' && channel.isVoiceBased()) {

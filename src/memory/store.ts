@@ -1117,11 +1117,16 @@ export class MemoryStore {
    * servidores. En guild se mantiene el comportamiento historico.
    */
   private factInScope(
-    row: Pick<FactRow, 'scope' | 'channel_id'>,
+    row: Pick<FactRow, 'scope' | 'channel_id' | 'subject_id'>,
     options: RecallOptions,
     guildChannelIds: Set<string> | null,
   ): boolean {
     if (options.scope === 'all') return true;
+    // Los hechos globales ('user') son estables y solo se exponen cuando son
+    // del propio autor del turno, nunca los de terceros.
+    if (row.scope === 'user') {
+      return Boolean(options.userId && row.subject_id === options.userId);
+    }
     if (options.scope === 'dm') {
       if (row.scope !== 'dm') return false;
       if (row.channel_id && options.channelId && row.channel_id !== options.channelId) return false;

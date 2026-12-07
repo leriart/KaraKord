@@ -140,6 +140,9 @@ function build(
     members: {
       cache: new Map([['user-1', { voice: { channelId: 'voice-1' } }]]),
     },
+    voiceStates: {
+      cache: new Map([['user-1', { channelId: 'voice-1' }]]),
+    },
     stickers: {
       cache: new Map([
         ['123456789012345678', { id: '123456789012345678', name: 'feliz', available: true }],
@@ -527,6 +530,48 @@ describe('agente autónomo', () => {
       userId: 'user-1',
     });
     expect(voice.soundboard).toEqual(['aplauso']);
+  });
+
+  it('permite voice_join desde un MD indicando guildId y channelId', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    const { agent } = build(
+      sent,
+      '{"thought":"entro al VC","actions":[{"tool":"voice_join","args":{"guildId":"guild-1","channelId":"voice-1"}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
+
+    const result = await agent.run({
+      type: 'after_reply',
+      channelId: 'dm-1',
+      userId: 'user-1',
+    });
+
+    expect(result.executed).toBe(1);
+    expect(voice.calls).toContain('join:voice-1:true');
+  });
+
+  it('en MD entra al VC donde está la persona sin indicar canal', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    const { agent } = build(
+      sent,
+      '{"thought":"entro donde está Lerit","actions":[{"tool":"voice_join","args":{}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
+
+    const result = await agent.run({
+      type: 'after_reply',
+      channelId: 'dm-1',
+      userId: 'user-1',
+    });
+
+    expect(result.executed).toBe(1);
+    expect(voice.calls).toContain('join:voice-1:true');
   });
 
   it('sale del canal de voz con voice_leave', async () => {

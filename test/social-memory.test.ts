@@ -21,6 +21,17 @@ describe('SocialMemory', () => {
     expect(new SocialMemory(env.db, 'America/Mexico_City').timezone).toBe('America/Mexico_City');
   });
 
+  it('usa el perfil, relación y compromisos de otro servidor como contexto', () => {
+    social.upsertProfile({ userId: 'u1', guildId: 'g1', interests: ['anime'], notes: 'del server' });
+    social.upsertRelationship({ userId: 'u1', guildId: 'g1', warmth: 0.8, familiarity: 0.7 });
+    social.addCommitment({ userId: 'u1', guildId: 'g1', description: 'contar el examen' });
+
+    expect(social.getProfileForContext('u1', 'g2')?.interests).toEqual(['anime']);
+    expect(social.getRelationshipForContext('u1', 'g2')?.warmth).toBe(0.8);
+    expect(social.listOpenCommitments({ userId: 'u1', allGuilds: true })).toHaveLength(1);
+    expect(social.listOpenCommitments({ userId: 'u1', guildId: 'g2' })).toHaveLength(0);
+  });
+
   it('guarda, actualiza y lee perfiles con listas JSON robustas', () => {
     const created = social.upsertProfile({
       userId: 'u1',

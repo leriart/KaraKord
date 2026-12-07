@@ -396,6 +396,22 @@ export class SocialMemory {
     return row ? mapProfile(row) : null;
   }
 
+  /**
+   * Perfil para contexto: el del servidor, el global o el más reciente de
+   * cualquier servidor. Permite que DM y servidores compartan lo que la
+   * persona ya contó, sin inventar un perfil nuevo.
+   */
+  getProfileForContext(userId: string, guildId = ''): UserProfile | null {
+    const exact = this.getProfile(userId, guildId);
+    if (exact) return exact;
+    const global = this.getProfile(userId, '');
+    if (global) return global;
+    const row = this.stmt(
+      'SELECT * FROM user_profiles WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1',
+    ).get(requiredId(userId, 'userId')) as ProfileRow | undefined;
+    return row ? mapProfile(row) : null;
+  }
+
   upsertProfile(input: UserProfileInput): UserProfile {
     const userId = requiredId(input.userId, 'userId');
     const guildId = input.guildId ?? '';
@@ -564,6 +580,18 @@ export class SocialMemory {
     const row = this.stmt(
       'SELECT * FROM relationship_state WHERE user_id = ? AND guild_id = ?',
     ).get(requiredId(userId, 'userId'), guildId) as RelationshipRow | undefined;
+    return row ? mapRelationship(row) : null;
+  }
+
+  /** Relación para contexto: exacta, global o la más reciente. */
+  getRelationshipForContext(userId: string, guildId = ''): RelationshipState | null {
+    const exact = this.getRelationship(userId, guildId);
+    if (exact) return exact;
+    const global = this.getRelationship(userId, '');
+    if (global) return global;
+    const row = this.stmt(
+      'SELECT * FROM relationship_state WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1',
+    ).get(requiredId(userId, 'userId')) as RelationshipRow | undefined;
     return row ? mapRelationship(row) : null;
   }
 
@@ -773,7 +801,7 @@ export class SocialMemory {
   }
 
   listOpenCommitments(
-    options: { userId?: string; guildId?: string; limit?: number } = {},
+    options: { userId?: string; guildId?: string; allGuilds?: boolean; limit?: number } = {},
   ): Commitment[] {
     const conditions = ["status = 'open'"];
     const params: unknown[] = [];
@@ -781,7 +809,7 @@ export class SocialMemory {
       conditions.push('user_id = ?');
       params.push(options.userId);
     }
-    if (options.guildId !== undefined) {
+    if (!options.allGuilds && options.guildId !== undefined) {
       conditions.push("ifnull(guild_id, '') = ?");
       params.push(options.guildId);
     }

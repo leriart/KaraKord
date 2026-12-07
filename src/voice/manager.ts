@@ -1231,13 +1231,9 @@ export class VoiceManager {
             : (guild?.members.cache.get(entry.userId)?.displayName ?? entry.authorName),
       }));
     const profile =
-      this.deps.social?.getProfile(userId, session.guildId) ??
-      this.deps.social?.getProfile(userId, '') ??
-      null;
+      this.deps.social?.getProfileForContext(userId, session.guildId) ?? null;
     const relationship =
-      this.deps.social?.getRelationship(userId, session.guildId) ??
-      this.deps.social?.getRelationship(userId, '') ??
-      null;
+      this.deps.social?.getRelationshipForContext(userId, session.guildId) ?? null;
     const timeZone =
       profile?.timezone?.trim() ||
       runtime.participation.quietHours.timezone ||
@@ -1587,13 +1583,9 @@ export class VoiceManager {
 
       const now = Date.now();
       const profile =
-        this.deps.social?.getProfile(userId, session.guildId) ??
-        this.deps.social?.getProfile(userId, '') ??
-        null;
+        this.deps.social?.getProfileForContext(userId, session.guildId) ?? null;
       const relationship =
-        this.deps.social?.getRelationship(userId, session.guildId) ??
-        this.deps.social?.getRelationship(userId, '') ??
-        null;
+        this.deps.social?.getRelationshipForContext(userId, session.guildId) ?? null;
       const recall = await this.deps.memory.recall({
         query,
         topK: Math.min(4, this.deps.settings.get().memory.recallTopK),
@@ -2038,7 +2030,7 @@ export class VoiceManager {
     ];
     const participantLines = people.map((member) => {
       const name = member.displayName ?? member.user?.username ?? member.id;
-      const profile = this.deps.social?.getProfile(member.id, session.guildId);
+      const profile = this.deps.social?.getProfileForContext(member.id, session.guildId);
       const details: string[] = [];
       if (profile?.interests?.length) details.push(`intereses: ${profile.interests.join(', ')}`);
       if (profile?.dislikes?.length) details.push(`no le gusta: ${profile.dislikes.join(', ')}`);

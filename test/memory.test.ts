@@ -79,6 +79,41 @@ describe('MemoryStore', () => {
     expect(dm.hits.some((hit) => hit.text.includes('SecretoDM'))).toBe(true);
   });
 
+  it('comparte hechos globales del autor entre guild y DM sin exponer los de otros', async () => {
+    env = createTestEnv();
+    await seedUser(env);
+    env.memory.ensureUser('u2', 'Bea');
+    await env.memory.saveFacts('u1', extractFacts('me llamo Alex'), {
+      scope: 'user',
+      messageId: 'm1',
+    });
+    await env.memory.saveFacts('u2', extractFacts('me llamo Bea'), {
+      scope: 'user',
+      messageId: 'm2',
+    });
+
+    const dm = await env.memory.recall({
+      query: 'como se llama Alex',
+      topK: 10,
+      scope: 'dm',
+      channelId: 'dm1',
+      userId: 'u1',
+    });
+    expect(dm.hits.some((hit) => hit.text.includes('Alex'))).toBe(true);
+    expect(dm.hits.some((hit) => hit.text.includes('Bea'))).toBe(false);
+
+    const guild = await env.memory.recall({
+      query: 'como se llama Alex',
+      topK: 10,
+      scope: 'guild',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u1',
+    });
+    expect(guild.hits.some((hit) => hit.text.includes('Alex'))).toBe(true);
+    expect(guild.hits.some((hit) => hit.text.includes('Bea'))).toBe(false);
+  });
+
   it('busca mensajes indexados en el canal', async () => {
     env = createTestEnv();
     await seedUser(env);
