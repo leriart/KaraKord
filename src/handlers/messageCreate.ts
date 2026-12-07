@@ -43,6 +43,7 @@ import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
 import type { Logger } from '../logger.js';
 import type { ResponseOptions, ResponseService } from '../actions/responder.js';
+import { handleDmApprovalReply } from './dmApproval.js';
 import type { AgentService } from '../agent/service.js';
 import type { ReminderService } from '../scheduler/reminders.js';
 import { inspectMessage } from '../actions/moderation.js';
@@ -462,6 +463,17 @@ export async function handleMessageCreate(
   if (!isNew && !options.force) {
     deps.logger.debug({ messageId: message.id }, 'Mensaje ya procesado; se ignora duplicado');
     return;
+  }
+
+  // Aprobación de MD: el owner responde "sí"/"no" a una solicitud de Asistente.
+  // Se procesa antes que la conversación normal para no mezclarlo con el chat.
+  if (isDM && settings.access.ownerUsers.includes(message.author.id)) {
+    const handled = await handleDmApprovalReply(
+      message,
+      { client: deps.client, memory: deps.memory, logger: deps.logger },
+      settings.access.ownerUsers,
+    );
+    if (handled) return;
   }
 
   // Puente MD ↔ VC: si el autor está en una llamada con KaraKord, el mensaje

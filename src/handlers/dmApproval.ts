@@ -1,0 +1,124 @@
+import type { Client, Message } from 'discord.js';
+import type { Logger } from '../logger.js';
+import type { MemoryStore } from '../memory/store.js';
+
+export interface DmApprovalDeps {
+  client: Client;
+  memory: MemoryStore;
+  logger: Logger;
+}
+
+function firstWord(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .split(' ')[0]
+    .replace(/[!.,¡¿?]/g, '');
+}
+
+export type DmApprovalVerdict = 'approve' | 'deny' | null;
+
+/** Interpreta "sí", "no", "dale", etc. al inicio de una respuesta del owner. */
+export function parseDmApprovalReply(content: string): DmApprovalVerdict {
+  const word = firstWord(content);
+  if (['si', 'sí', 'dale', 'aprueba', 'aprobado', 'ok', 'va', 'hazlo'].includes(word)) {
+    return 'approve';
+  }
+  if (['no', 'nel', 'deniega', 'rechaza', 'cancela'].includes(word)) {
+    return 'deny';
+  }
+  return null;
+}
+
+/**
+ * Procesa respuestas del owner a una solicitud de MD de Asistente.
+ * Formatos: responder al mensaje con 'sí'/'no', escribir 'sí <código>',
+ * o un 'sí'/'no' cuando solo hay una solicitud pendiente.
+ */
+export async function handleDmApprovalReply(
+  message: Message,
+  deps: DmApprovalDeps,
+  ownerIds: readonly string[],
+): Promise<boolean> {
+  if (message.inGuild()) return false;
+  if (!ownerIds.includes(message.author.id)) return false;
+
+  const normalized = message.content.trim().toLowerCase();
+  const verdict = parseDmApprovalReply(normalized);
+  if (!verdict) return false;
+
+  let approval = null;
+  const referenced = message.reference?.messageId;
+  if (referenced) {
+    approval = deps.memory.findDmApprovalByRequestMessage(referenced);
+  }
+  if (!approval) {
+    const code = normalized.match(/[a-f0-9]{8}/)?.[0];
+    if (code) approval = deps.memory.getDmApproval(code);
+  }
+  if (!approval) {
+    const pending = deps.memory.listDmApprovals('pending', 2);
+    if (pending.length === 1) approval = pending[0] ?? null;
+  }
+  if (!approval || approval.status !== 'pending') return false;
+
+  const name = approval.targetName ?? approval.targetUserId;
+  if (verdict === 'deny') {
+    deps.memory.resolveDmApproval(approval.id, 'denied', message.author.id);
+    await message
+      .reply({ content: 'Ok, no le escribo.', allowedMentions: { parse: [] } })
+      .catch((error: unknown) =>
+        deps.logger.debug({ err: error }, 'No se pudo confirmar la denegación de MD'),
+      );
+    return true;
+  }
+
+  const target = await deps.client.users.fetch(approval.targetUserId).catch(() => null);
+  if (!target) {
+    deps.memory.resolveDmApproval(approval.id, 'failed', message.author.id, 'usuario no encontrado');
+    await message
+      .reply({
+        content: 'No encontré a esa persona en Discord; no pude enviarle el MD.',
+        allowedMentions: { parse: [] },
+      })
+      .catch(() => undefined);
+    return true;
+  }
+
+  try {
+    const sent = await target.send({
+      content: approval.content,
+      allowedMentions: { parse: [] },
+    });
+    deps.memory.recordMessage({
+      id: sent.id,
+      channelId: sent.channelId,
+      guildId: undefined,
+      userId: deps.client.user?.id ?? 'bot',
+      authorName: 'Asistente',
+      role: 'assistant',
+      content: approval.content,
+      isDm: true,
+    });
+    deps.memory.resolveDmApproval(approval.id, 'sent', message.author.id);
+    deps.memory.audit({
+      actor: 'Asistente',
+      action: 'agent.send_dm',
+      target: sent.id,
+      detail: { userId: approval.targetUserId, approvalId: approval.id, approvedBy: message.author.id },
+    });
+    await message
+      .reply({ content: 'Listo, ya le escribí a ' + name + '.', allowedMentions: { parse: [] } })
+      .catch(() => undefined);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 300) : 'error de Discord';
+    deps.memory.resolveDmApproval(approval.id, 'failed', message.author.id, detail);
+    await message
+      .reply({
+        content: 'No pude enviarle el MD; revisa que siga compartiendo un servidor conmigo.',
+        allowedMentions: { parse: [] },
+      })
+      .catch(() => undefined);
+  }
+  return true;
+}

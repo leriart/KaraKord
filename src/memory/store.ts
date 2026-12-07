@@ -176,6 +176,24 @@ export interface DmConversation {
   lastPreview: string;
 }
 
+export type DmApprovalStatus = 'pending' | 'sent' | 'denied' | 'failed';
+
+export interface DmApproval {
+  id: string;
+  targetUserId: string;
+  targetName?: string;
+  content: string;
+  reason?: string;
+  sourceChannelId?: string;
+  sourceGuildId?: string;
+  requestMessageId?: string;
+  status: DmApprovalStatus;
+  createdAt: number;
+  resolvedAt?: number;
+  resolvedBy?: string;
+  error?: string;
+}
+
 export interface MemoryStats {
   users: number;
   channels: number;
@@ -723,6 +741,88 @@ export class MemoryStore {
       )
       .all(channelId, Math.max(1, Math.min(1_000, limit))) as MessageRow[];
     return rows.map(mapMessage);
+  }
+
+  /** Crea una solicitud de MD pendiente de aprobación del owner. */
+  createDmApproval(input: {
+    targetUserId: string;
+    targetName?: string;
+    content: string;
+    reason?: string;
+    sourceChannelId?: string;
+    sourceGuildId?: string;
+  }): DmApproval {
+    const createdAt = Date.now();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const id = newId().replace(/-/g, '').slice(0, 8);
+      try {
+        this.db
+          .prepare(
+            `INSERT INTO dm_approvals
+               (id, target_user_id, target_name, content, reason, source_channel_id, source_guild_id, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          )
+          .run(
+            id,
+            input.targetUserId,
+            input.targetName ?? null,
+            input.content,
+            input.reason ?? null,
+            input.sourceChannelId ?? null,
+            input.sourceGuildId ?? null,
+            createdAt,
+          );
+        return this.getDmApproval(id) as DmApproval;
+      } catch (error) {
+        if (attempt === 4) throw error;
+      }
+    }
+    throw new Error('no se pudo crear la solicitud de DM');
+  }
+
+  getDmApproval(id: string): DmApproval | null {
+    const row = this.db
+      .prepare('SELECT * FROM dm_approvals WHERE id = ? LIMIT 1')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? mapDmApproval(row) : null;
+  }
+
+  findDmApprovalByRequestMessage(messageId: string): DmApproval | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM dm_approvals WHERE request_message_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(messageId) as Record<string, unknown> | undefined;
+    return row ? mapDmApproval(row) : null;
+  }
+
+  listDmApprovals(status: DmApprovalStatus = 'pending', limit = 20): DmApproval[] {
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM dm_approvals WHERE status = ? ORDER BY created_at DESC LIMIT ?',
+      )
+      .all(status, Math.max(1, Math.min(100, limit))) as Array<Record<string, unknown>>;
+    return rows.map(mapDmApproval);
+  }
+
+  setDmApprovalRequestMessage(id: string, messageId: string): void {
+    this.db
+      .prepare('UPDATE dm_approvals SET request_message_id = ? WHERE id = ?')
+      .run(messageId, id);
+  }
+
+  resolveDmApproval(
+    id: string,
+    status: Exclude<DmApprovalStatus, 'pending'>,
+    resolvedBy: string,
+    error?: string,
+  ): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE dm_approvals SET status = ?, resolved_at = ?, resolved_by = ?, error = ? WHERE id = ? AND status = 'pending'",
+      )
+      .run(status, Date.now(), resolvedBy, error ?? null, id);
+    return result.changes > 0;
   }
 
   /** Mensajes escritos por una persona en cualquier servidor o DM. */
@@ -1592,6 +1692,26 @@ function mapChannel(row: ChannelRow): ChannelRecord {
     chimes: row.chimes,
     reactions: row.reactions,
     costCents: row.cost_cents,
+  };
+}
+
+function mapDmApproval(row: Record<string, unknown>): DmApproval {
+  return {
+    id: String(row.id),
+    targetUserId: String(row.target_user_id),
+    targetName: row.target_name ? String(row.target_name) : undefined,
+    content: String(row.content),
+    reason: row.reason ? String(row.reason) : undefined,
+    sourceChannelId: row.source_channel_id ? String(row.source_channel_id) : undefined,
+    sourceGuildId: row.source_guild_id ? String(row.source_guild_id) : undefined,
+    requestMessageId: row.request_message_id ? String(row.request_message_id) : undefined,
+    status: (row.status === 'sent' || row.status === 'denied' || row.status === 'failed'
+      ? row.status
+      : 'pending') as DmApprovalStatus,
+    createdAt: Number(row.created_at),
+    resolvedAt: row.resolved_at ? Number(row.resolved_at) : undefined,
+    resolvedBy: row.resolved_by ? String(row.resolved_by) : undefined,
+    error: row.error ? String(row.error) : undefined,
   };
 }
 

@@ -186,6 +186,25 @@ describe('MemoryStore', () => {
     expect(transcript.every((message) => message.isDm)).toBe(true);
   });
 
+  it('crea y resuelve solicitudes de MD', () => {
+    env = createTestEnv();
+    const approval = env.memory.createDmApproval({
+      targetUserId: 'u1',
+      targetName: 'Alex',
+      content: 'Hola Alex, ¿cómo estás?',
+      reason: 'saludar',
+    });
+    expect(approval.status).toBe('pending');
+    expect(approval.id).toHaveLength(8);
+    env.memory.setDmApprovalRequestMessage(approval.id, 'msg-1');
+    expect(env.memory.findDmApprovalByRequestMessage('msg-1')?.id).toBe(approval.id);
+    expect(env.memory.listDmApprovals('pending')).toHaveLength(1);
+    expect(env.memory.resolveDmApproval(approval.id, 'sent', 'owner-1')).toBe(true);
+    expect(env.memory.getDmApproval(approval.id)?.status).toBe('sent');
+    expect(env.memory.listDmApprovals('pending')).toHaveLength(0);
+    expect(env.memory.resolveDmApproval(approval.id, 'sent', 'owner-1')).toBe(false);
+  });
+
   it('deduplica mensajes y reclamos', async () => {
     env = createTestEnv();
     await seedUser(env);

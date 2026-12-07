@@ -522,6 +522,33 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 11,
+    name: 'solicitudes_dm',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS dm_approvals (
+          id TEXT PRIMARY KEY,
+          target_user_id TEXT NOT NULL,
+          target_name TEXT,
+          content TEXT NOT NULL,
+          reason TEXT,
+          source_channel_id TEXT,
+          source_guild_id TEXT,
+          request_message_id TEXT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at INTEGER NOT NULL,
+          resolved_at INTEGER,
+          resolved_by TEXT,
+          error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_dm_approvals_status
+          ON dm_approvals(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_dm_approvals_request_message
+          ON dm_approvals(request_message_id);
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {
