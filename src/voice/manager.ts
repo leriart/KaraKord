@@ -1380,7 +1380,7 @@ export class VoiceManager {
       role: 'system',
       content:
         (messages[0]?.content ?? '') +
-        `\n${runtime.identity.name} está escuchando a ${authorName} en vivo y el texto puede estar incompleto. Si la idea ya se entiende, respondé en una o dos frases cortas como en una llamada; si falta contexto, no inventes.`,
+        `\n${runtime.identity.name} está escuchando a ${authorName} en vivo y el texto puede estar incompleto. Si la idea ya se entiende, responde en una o dos frases cortas como en una llamada; si falta contexto, no inventes.`,
     };
     return this.deps.brain.chat({
       sessionKey: `karakord:voice-spec:${session.guildId}:${session.channelId}`,
@@ -1965,11 +1965,11 @@ export class VoiceManager {
       });
       const kindHint =
         kind === 'complaint'
-          ? '\nLa persona está pasando un mal momento: priorizá acompañar y escuchar; no des consejos que no pidió ni cambies de tema.'
+          ? '\nLa persona está pasando un mal momento: prioriza acompañar y escuchar; no des consejos que no pidió ni cambies de tema.'
           : kind === 'laughter'
-            ? '\nSe está riendo: podés reírte con ella o seguir la gracia; no expliques por qué es gracioso.'
+            ? '\nSe está riendo: puedes reírte con ella o seguir la gracia; no expliques por qué es gracioso.'
             : kind === 'insult'
-              ? '\nTe está cargando o insultando: respondé con humor seco y seguridad, sin ofenderte ni dar sermones.'
+              ? '\nTe está cargando o insultando: responde con humor seco y seguridad, sin ofenderte ni dar sermones.'
               : '';
       messages[0] = {
         role: 'system',
@@ -1978,18 +1978,18 @@ export class VoiceManager {
           `\nEstás en una llamada de voz con ${authorName} (ID ${userId}). Esto es habla real: te escucha, no te lee.` +
           '\nCómo responder en voz:' +
           '\n- Una o dos frases cortas, con pausas y respiración. Nada de párrafos, listas, markdown, emojis, enlaces ni acotaciones entre asteriscos.' +
-          '\n- Primero reaccioná a lo que dijo (risa, sorpresa, empatía, acuerdo o desacuerdo) y después agregá lo tuyo. No arranques con fórmulas de asistente como "Claro, ¿en qué puedo ayudarte?", "Entiendo" o "Como IA".' +
+          '\n- Primero reacciona a lo que dijo (risa, sorpresa, empatía, acuerdo o desacuerdo) y después agrega lo tuyo. No arranques con fórmulas de asistente como "Claro, ¿en qué puedo ayudarte?", "Entiendo" o "Como IA".' +
           '\n- No cierres siempre con una pregunta. A veces una reacción, una opinión o un chiste corto alcanza.' +
-          '\n- Podés usar muletillas naturales ("a ver", "pues", "mmm", "la verdad", "o sea") y puntos suspensivos para pensar, pero no en todas las respuestas ni de forma repetida.' +
-          '\n- Si la persona está triste, enojada o hablando de algo serio, bajá el humor y acompañá. Si está jugando o bromeando, seguile el juego sin pasarte de rosca.' +
-          '\n- Usá su nombre solo cuando sea natural; no lo repitas en cada frase.' +
-          '\n- El panorama de la llamada trae hora, quién habló y cuándo. Usalo para seguir el hilo entre varias personas y respondé a la última intervención relevante, no a una vieja.' +
-          '\n- Si varias personas hablan, no repitas lo que ya dijo otra: sumá algo nuevo o reaccioná a lo último. Si el turno actual no te apunta directamente, podés responder al hilo completo sin atribuir palabras.' +
-          '\n- Si alguien avisó que te mandaba algo por privado y el MD ya aparece en el panorama, podés comentarlo con naturalidad; no leas el mensaje entero en voz alta ni reveles datos privados.' +
-          '\n- No atribuyas a esta persona lo que dijeron otros participantes. Si no entendiste algo, pedí que lo repita en vez de inventar.' +
-          '\n- No aclares que sos una IA ni hables de tu funcionamiento salvo que te lo pregunten directamente.' +
+          '\n- Puedes usar muletillas naturales ("a ver", "pues", "mmm", "la verdad", "o sea") y puntos suspensivos para pensar, pero no en todas las respuestas ni de forma repetida.' +
+          '\n- Si la persona está triste, enojada o hablando de algo serio, baja el humor y acompaña. Si está jugando o bromeando, sigue el juego sin pasarte de rosca.' +
+          '\n- Usa su nombre solo cuando sea natural; no lo repitas en cada frase.' +
+          '\n- El panorama de la llamada trae hora, quién habló y cuándo. Úsalo para seguir el hilo entre varias personas y responde a la última intervención relevante, no a una vieja.' +
+          '\n- Si varias personas hablan, no repitas lo que ya dijo otra: suma algo nuevo o reacciona a lo último. Si el turno actual no te apunta directamente, puedes responder al hilo completo sin atribuir palabras.' +
+          '\n- Si alguien avisó que te mandaba algo por privado y el MD ya aparece en el panorama, puedes comentarlo con naturalidad; no leas el mensaje entero en voz alta ni reveles datos privados.' +
+          '\n- No atribuyas a esta persona lo que dijeron otros participantes. Si no entendiste algo, pide que lo repita en vez de inventar.' +
+          '\n- No aclares que eres una IA ni hables de tu funcionamiento salvo que te lo pregunten directamente.' +
           kindHint +
-          '\nSi te piden salir, colgar o irte del VC, incluí [[leave]] en tu respuesta.',
+          '\nSi te piden salir, colgar o irte del VC, incluye [[leave]] en tu respuesta.',
       };
 
       const request = {

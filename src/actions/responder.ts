@@ -381,7 +381,7 @@ export class ResponseService {
 
     const systemMessage = messages.find((entry) => entry.role === 'system');
     if (systemMessage) {
-      systemMessage.content += `\nFecha actual: ${currentDate} (año ${currentYear}). Para datos actuales, usá el año ${currentYear} en la búsqueda y no asumas años anteriores.`;
+      systemMessage.content += `\nFecha actual: ${currentDate} (año ${currentYear}). Para datos actuales, usa el año ${currentYear} en la búsqueda y no asumas años anteriores.`;
     }
     if (systemMessage && allImages.length > 0) {
       systemMessage.content +=
@@ -444,7 +444,7 @@ export class ResponseService {
           '\nTienes una nota de voz disponible. Si el usuario pide audio, responde con lo que dirías y el sistema lo enviará como nota de voz; no digas que no puedes mandar audio.';
         if (this.deps.voice) {
           system.content +=
-            '\nTenés acceso real al canal de voz. Si te piden entrar, caer, sumarte o meterte al VC, no respondas que no podés ni que no entrás: respondé que sí y la capa de acciones ejecutará voice_join.';
+            '\nTienes acceso real al canal de voz. Si te piden entrar, caer, sumarte o meterte al VC, no respondas que no puedes ni que no entras: responde que sí y la capa de acciones ejecutará voice_join.';
         }
         if (options.useVoice) {
           system.content +=

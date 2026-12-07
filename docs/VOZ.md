@@ -326,10 +326,10 @@ KARAKORD_STT_LANGUAGE=es
 
 Voces TTS disponibles: `alloy`, `echo`, `fable`, `onyx`, `nova`, `shimmer`.
 Abacus las mapea a voces de OpenAI/Gemini; **no hay una voz `es-AR`** ni está
-garantizado el acento argentino. Para TTS, `gpt-audio-mini` y `gpt-audio-1.5`
+garantizado un acento neutro. Para TTS, `gpt-audio-mini` y `gpt-audio-1.5`
 devuelven WAV; `gemini-2.5-flash-preview-tts` devuelve PCM L16 que KaraKord
 convierte a WAV. `KARAKORD_TTS_ABACUS_STYLE` permite pedir un tono concreto
-(joven, tierno, cercano, acento rioplatense, etc.) sin cambiar el código. Para
+(joven, tierno, cercano, acento neutro, etc.) sin cambiar el código. Para
 STT, usá `gemini-3.5-flash-lite`: `gpt-audio-mini` puede negarse a transcribir. El STT es un modelo multimodal que transcribe por
 prompt, no un ASR dedicado con streaming: para voz en tiempo real suele ser más
 lento que whisper.cpp local. A cambio, no consume CPU/RAM del VPS.

@@ -217,7 +217,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   if (input.privateContext) {
     lines.push(
       '',
-      'Contexto privado de MD del autor (usalo solo si viene al caso; no lo reveles ni lo repitas en público):',
+      'Contexto privado de MD del autor (úsalo solo si viene al caso; no lo reveles ni lo repitas en público):',
       input.privateContext,
     );
   }
@@ -233,7 +233,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   }
   const history = (input.history ?? []).slice(-Math.min(input.historyWindow ?? 12, 40));
   if (history.length > 0) {
-    lines.push('', 'Últimos mensajes del canal (usá el hilo para continuidad y memoria; no los cites literalmente):');
+    lines.push('', 'Últimos mensajes del canal (usa el hilo para continuidad y memoria; no los cites literalmente):');
     for (const message of history) {
       const who = message.role === 'assistant' ? botName : (message.authorName ?? message.userId);
       lines.push(`${who}: ${truncate(message.content, 280)}`);
