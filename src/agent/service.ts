@@ -183,6 +183,11 @@ const TOOLS: ToolDefinition[] = [
       'Pedir permiso al owner para enviar un MD a otra persona. Guarda el mensaje y avisa al owner por DM; NO se envía hasta que lo apruebe. Args: userId, text, reason.',
   },
   {
+    name: 'allow_dm_contact',
+    description:
+      'Autorizar a una persona para recibir tus MD. Solo funciona si el owner te dio su ID y te autorizó en su DM. Args: userId.',
+  },
+  {
     name: 'list_dm_contacts',
     description:
       'Ver las personas con permiso para recibir tus MDs, con nombre, ID y origen del permiso. Úsalo antes de escribirle a alguien.',
@@ -276,6 +281,7 @@ Reglas:
 - Para escribir por MD a alguien que no es el owner: usa request_dm con userId, text y reason. Se envía una solicitud al owner y NO se manda nada hasta que la apruebe. Si el owner ya la aprobó o te pidió escribirle directamente, usa send_message con userId. Al owner puedes escribirle directo con send_message.
 - No pidas permiso dos veces para la misma persona ni reenvíes la misma solicitud. Si ya le escribiste a alguien o ya hay una solicitud pendiente, no la repitas.
 - Si el owner menciona a una persona distinta, no uses el ID de otra: si no tienes su ID, pídelo; nunca mandes la solicitud a la persona anterior.
+- Si el owner te da el ID de alguien y te autoriza a escribirle, primero usa allow_dm_contact con ese userId; después request_dm. Solo funciona en el DM del owner.
 - Nunca digas que no puedes abrir MDs: puedes pedirlos con request_dm. No escribas por MD a quien no esté en la lista de autorizados.
 - Una acción de escritura por turno como máximo. Sé breve.
 - Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, planifícala ahora; no uses no_action solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
@@ -550,10 +556,11 @@ export class AgentService {
     settings: ReturnType<SettingsService['get']>,
     reason?: string,
   ): Promise<{ ok: boolean; error?: string; approvalId?: string; sentTo?: string[] }> {
-    if (
-      settings.access.dmPolicy === 'off' ||
-      !settings.access.dmWhitelist.includes(targetId)
-    ) {
+    const live = this.deps.settings.get();
+    if (!live.access.dmPolicy || live.access.dmPolicy === 'off') {
+      return { ok: false, error: 'los MD están desactivados para el agente' };
+    }
+    if (!live.access.dmWhitelist.includes(targetId)) {
       return { ok: false, error: 'esa persona no está en la lista de MD autorizados del owner' };
     }
     const target = await this.deps.client.users.fetch(targetId).catch(() => null);
@@ -561,9 +568,9 @@ export class AgentService {
     const targetName =
       target.globalName ?? target.displayName ?? target.username ?? targetId;
     const owners =
-      settings.access.ownerUsers.length > 0
-        ? settings.access.ownerUsers
-        : settings.access.adminUsers;
+      live.access.ownerUsers.length > 0
+        ? live.access.ownerUsers
+        : live.access.adminUsers;
     if (owners.length === 0) return { ok: false, error: 'no hay owner configurado' };
 
     const now = Date.now();
@@ -1017,6 +1024,44 @@ export class AgentService {
           });
         }
         return { kind: 'write', sent: false, ok: true, result: { saved: true } };
+      }
+      case 'allow_dm_contact': {
+        const targetId = stringArg(args.userId);
+        if (!targetId || !/^\d{10,25}$/.test(targetId)) {
+          return { kind: 'write', sent: false, ok: false, error: 'userId inválido' };
+        }
+        const ownerDm =
+          !event.guildId &&
+          Boolean(event.userId && settings.access.ownerUsers.includes(event.userId));
+        if (!ownerDm) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'solo el owner puede autorizar contactos por DM',
+          };
+        }
+        const live = this.deps.settings.get();
+        if (live.access.dmPolicy === 'off') {
+          return { kind: 'write', sent: false, ok: false, error: 'los MD están desactivados' };
+        }
+        if (!live.access.dmWhitelist.includes(targetId)) {
+          this.deps.settings.update(
+            { access: { dmWhitelist: [...live.access.dmWhitelist, targetId] } },
+            settings.identity.name,
+          );
+        }
+        const target = await this.deps.client.users.fetch(targetId).catch(() => null);
+        return {
+          kind: 'write',
+          sent: false,
+          ok: true,
+          result: {
+            userId: targetId,
+            username: target?.username ?? null,
+            name: target?.globalName ?? target?.displayName ?? null,
+          },
+        };
       }
       case 'request_dm': {
         if (!settings.agent.allowDm) {
