@@ -1194,6 +1194,80 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     }
   });
 
+  // ------------------------------------------------------------------- dms
+  app.get('/api/dms', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const botId = deps.client?.user?.id ?? '';
+    const access = deps.settings.get().access;
+    const conversations = deps.memory.listDmConversations(botId, 200).map((conversation) => {
+      const user = conversation.partnerId
+        ? deps.client?.users.cache.get(conversation.partnerId)
+        : undefined;
+      const allowedSource = access.ownerUsers.includes(conversation.partnerId)
+        ? 'owner'
+        : access.adminUsers.includes(conversation.partnerId)
+          ? 'admin'
+          : access.dmPolicy !== 'off' && access.dmWhitelist.includes(conversation.partnerId)
+            ? 'whitelist'
+            : null;
+      return {
+        ...conversation,
+        partnerUsername: user?.username ?? null,
+        partnerDisplayName: user?.displayName ?? null,
+        allowed: allowedSource !== null,
+        allowedSource,
+      };
+    });
+    return { conversations, dmPolicy: access.dmPolicy };
+  });
+
+  app.get('/api/dms/:channelId', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = z
+      .object({ channelId: z.string().regex(/^\d{10,25}$/) })
+      .safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: 'channelId invalido' });
+    const messages = deps.memory.dmTranscript(params.data.channelId, 500);
+    return { channelId: params.data.channelId, messages };
+  });
+
+  app.post('/api/dms/allow', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'admin');
+    if (!session) return;
+    const body = z
+      .object({ userId: z.string().regex(/^\d{10,25}$/) })
+      .safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Usuario invalido' });
+    const current = deps.settings.get().access.dmWhitelist;
+    const dmWhitelist = current.includes(body.data.userId)
+      ? current
+      : [...current, body.data.userId];
+    const settings = deps.settings.update(
+      { access: { dmWhitelist } },
+      session.user.username,
+      clientIp(request),
+    );
+    return { ok: true, dmWhitelist: settings.access.dmWhitelist };
+  });
+
+  app.delete('/api/dms/allow/:userId', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    const params = z.object({ userId: z.string().regex(/^\d{10,25}$/) }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: 'Usuario invalido' });
+    const dmWhitelist = deps.settings
+      .get()
+      .access.dmWhitelist.filter((id) => id !== params.data.userId);
+    const settings = deps.settings.update(
+      { access: { dmWhitelist } },
+      session.user.username,
+      clientIp(request),
+    );
+    return { ok: true, dmWhitelist: settings.access.dmWhitelist };
+  });
+
   // --------------------------------------------------------------- static
   const staticFiles: Record<string, { file: string; type: string }> = {
     '/': { file: 'index.html', type: 'text/html; charset=utf-8' },

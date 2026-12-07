@@ -136,6 +136,53 @@ describe('MemoryStore', () => {
     expect(result.hits.some((hit) => hit.kind === 'message' && hit.text.includes('sabado'))).toBe(true);
   });
 
+  it('agrupa y lee conversaciones privadas para supervisión', () => {
+    env = createTestEnv();
+    env.memory.recordMessage({
+      id: 'dm1',
+      channelId: 'd1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'hola en privado',
+      isDm: true,
+    });
+    env.memory.recordMessage({
+      id: 'dm2',
+      channelId: 'd1',
+      userId: 'bot',
+      authorName: 'Asistente',
+      role: 'assistant',
+      content: 'hola Alex',
+      isDm: true,
+    });
+    env.memory.recordMessage({
+      id: 'dm3',
+      channelId: 'd2',
+      userId: 'u2',
+      authorName: 'Bea',
+      role: 'user',
+      content: 'otra conversación',
+      isDm: true,
+    });
+
+    const conversations = env.memory.listDmConversations('bot');
+    expect(conversations).toHaveLength(2);
+    const first = conversations.find((conversation) => conversation.channelId === 'd1');
+    expect(first).toMatchObject({
+      partnerId: 'u1',
+      partnerName: 'Alex',
+      messages: 2,
+      lastRole: 'assistant',
+    });
+    expect(first?.lastPreview).toContain('hola Alex');
+    expect(env.memory.listDmConversations('bot')[1]?.channelId).toBe('d2');
+
+    const transcript = env.memory.dmTranscript('d1');
+    expect(transcript.map((message) => message.content)).toEqual(['hola en privado', 'hola Alex']);
+    expect(transcript.every((message) => message.isDm)).toBe(true);
+  });
+
   it('deduplica mensajes y reclamos', async () => {
     env = createTestEnv();
     await seedUser(env);

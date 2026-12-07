@@ -396,6 +396,39 @@ tbody tr:hover td { background: rgba(255, 255, 255, 0.022); }
 ::-webkit-scrollbar-thumb { background: #24303f; border-radius: 999px; border: 2px solid var(--bg); }
 ::-webkit-scrollbar-track { background: transparent; }
 
+/* ------------------------------------------------------------ mensajes directos */
+.dm-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 340px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.dm-list { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow: auto; padding-right: 4px; }
+.dm-row {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  border: 1px solid var(--border-soft); background: var(--bg-soft); color: var(--text);
+  border-radius: 12px; padding: 10px 12px;
+}
+.dm-row:hover { border-color: var(--border); }
+.dm-row.active { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(124, 92, 255, 0.35) inset; }
+.dm-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dm-meta { color: var(--muted); font-size: 12px; }
+.dm-preview { color: var(--faint); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.dm-thread { border: 1px solid var(--border-soft); border-radius: 12px; background: var(--bg-elev); min-height: 260px; }
+.dm-thread-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border-soft); }
+.dm-thread-head h3 { margin: 0; color: var(--text); text-transform: none; letter-spacing: 0; font-size: 16px; }
+.dm-messages { display: flex; flex-direction: column; gap: 10px; padding: 14px; max-height: 58vh; overflow: auto; }
+.dm-msg { max-width: 86%; border-radius: 12px; padding: 8px 11px; border: 1px solid var(--border-soft); background: var(--panel-2); }
+.dm-msg.human { align-self: flex-start; }
+.dm-msg.bot { align-self: flex-end; border-color: rgba(124, 92, 255, 0.35); background: rgba(124, 92, 255, 0.08); }
+.dm-msg-meta { color: var(--faint); font-size: 11px; margin-bottom: 3px; }
+.dm-msg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pill.ok { color: var(--good); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
+.pill.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.08); }
+@media (max-width: 900px) {
+  .dm-layout { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 900px) {
   .shell { display: block; }
   .sidebar { position: relative; height: auto; border-right: 0; border-bottom: 1px solid var(--border-soft); }

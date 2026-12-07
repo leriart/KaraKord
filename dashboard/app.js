@@ -4,6 +4,7 @@ const state = {
   csrf: null,
   tab: 'overview',
   timer: null,
+  dmChannelId: '',
   chat: [],
   lastOverview: null,
   guildId: '',
@@ -20,6 +21,7 @@ const TABS = [
   ['settings', 'Identidad'],
   ['humanity', 'Humanidad'],
   ['access', 'Acceso'],
+  ['dms', 'MDs'],
   ['channels', 'Canales'],
   ['memory', 'Memoria'],
   ['capabilities', 'Capacidades'],
@@ -35,7 +37,7 @@ const SCOPED_TABS = new Set(['overview', 'servers', 'channels', 'memory', 'voice
 
 const TAB_ICONS = {
   overview: '◈', servers: '▣', connections: '⇄', models: '◈', settings: '◐', humanity: '◉',
-  access: '⛨', channels: '☰', memory: '◫', capabilities: '⧉', voice: '◍', security: '⌘',
+  access: '⛨', dms: '✉', channels: '☰', memory: '◫', capabilities: '⧉', voice: '◍', security: '⌘',
   logs: '▤', playground: '⌕', audit: '▥', users: '☷',
 };
 
@@ -47,6 +49,7 @@ const TAB_META = {
   settings: ['Identidad', 'Nombre, tono, personalidad y comportamiento en el chat.'],
   humanity: ['Humanidad', 'Ritmo, atención, iniciativa, relación, acciones, voz y divulgación.'],
   access: ['Acceso', 'Servidores, DMs y personas con permisos.'],
+  dms: ['Mensajes directos', 'Conversaciones privadas de Asistente, en solo lectura, para supervisión.'],
   channels: ['Canales', 'Política de participación por canal.'],
   memory: ['Memoria', 'Hechos, personas, resúmenes y búsqueda.'],
   capabilities: ['Capacidades', 'Herramientas, propuestas y ejecuciones.'],
@@ -247,6 +250,7 @@ async function loadTab() {
       case 'connections': await renderConnections(main); break;
       case 'models': await renderModels(main); break;
       case 'access': await renderAccess(main); break;
+      case 'dms': await renderDms(main); break;
       case 'channels': await renderChannels(main); break;
       case 'memory': await renderMemory(main); break;
       case 'capabilities': await renderCapabilities(main); break;
@@ -784,7 +788,7 @@ async function renderHumanity(main) {
           <label class="field"><span>Pasos máximos por turno</span><input data-path="agent.maxSteps" data-kind="number" type="number" min="1" max="5" value="${esc(s.agent.maxSteps)}" /></label>
           <label class="field"><span>Acciones máximas por hora</span><input data-path="agent.maxActionsPerHour" data-kind="number" type="number" min="0" max="60" value="${esc(s.agent.maxActionsPerHour)}" /></label>
           <label class="field"><span>Mensajes máximos por turno</span><input data-path="agent.maxMessagesPerRun" data-kind="number" type="number" min="1" max="3" value="${esc(s.agent.maxMessagesPerRun)}" /></label>
-          <label class="check"><input data-path="agent.allowDm" data-kind="bool" type="checkbox" ${s.agent.allowDm ? 'checked' : ''} /> Permitir DM con consentimiento</label>
+          <label class="check"><input data-path="agent.allowDm" data-kind="bool" type="checkbox" ${s.agent.allowDm ? 'checked' : ''} /> Permitir MD con personas autorizadas</label>
           <label class="check"><input data-path="agent.allowMedia" data-kind="bool" type="checkbox" ${s.agent.allowMedia ? 'checked' : ''} /> Permitir GIFs, memes y stickers</label>
           <label class="check"><input data-path="agent.allowVoice" data-kind="bool" type="checkbox" ${s.agent.allowVoice ? 'checked' : ''} /> Permitir herramientas de voz (entrar, hablar, escuchar, música)</label>
           <label class="check"><input data-path="agent.allowWeb" data-kind="bool" type="checkbox" ${s.agent.allowWeb ? 'checked' : ''} /> Permitir leer enlaces y buscar en internet</label>
@@ -1056,7 +1060,7 @@ async function renderAccess(main) {
   main.innerHTML = `
     <div class="panel">
       <h2>Acceso y whitelists</h2>
-      <p class="hint">Solo los servidores y usuarios autorizados pueden interactuar. Los owners/admins siempre pueden usar DM. Un guild fuera de la whitelist se ignora por completo.</p>
+      <p class="hint">Solo los servidores y usuarios autorizados pueden interactuar. Los usuarios de la whitelist de DM pueden recibir y enviar mensajes con Asistente por privado; los owners/admins siempre pueden. Un guild fuera de la whitelist se ignora por completo.</p>
       <form data-form="access" class="stack">
         <div class="grid two">
           <label class="field"><span>Política de servidores</span>
@@ -1095,6 +1099,85 @@ async function renderAccess(main) {
           ${(usersData.users ?? []).slice(0, 100).map((user) => `<tr><td>${esc(user.username)}</td><td class="mono">${esc(user.id)}</td><td class="actions"><button class="btn small" data-action="add-dm-user" data-id="${esc(user.id)}">+ DM</button><button class="btn small" data-action="add-admin-user" data-id="${esc(user.id)}">+ Admin</button></td></tr>`).join('') || '<tr><td colspan="3" class="empty">Sin usuarios todavía</td></tr>'}
         </tbody>
       </table>
+    </div>`;
+}
+
+async function renderDms(main) {
+  const data = await api('/api/dms');
+  const conversations = data.conversations ?? [];
+  const selected =
+    conversations.find((conversation) => conversation.channelId === state.dmChannelId)?.channelId ??
+    conversations[0]?.channelId ??
+    '';
+  state.dmChannelId = selected;
+  const unapproved = conversations.filter(
+    (conversation) => conversation.partnerId && !conversation.allowed,
+  );
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Mensajes directos</h2>
+      <p class="hint">Supervisión de solo lectura. Política actual: <strong>${esc(data.dmPolicy ?? '—')}</strong>. Puedes autorizar a una persona o quitarle el permiso sin salir de aquí.</p>
+      ${unapproved.length ? `<div class="notice warn">Hay ${unapproved.length} conversación(es) con personas que ya no tienen permiso de DM. Revisa que nada raro haya pasado.</div>` : ''}
+      <div class="dm-layout">
+        <div class="dm-list">
+          ${conversations.map((conversation) => `<button class="dm-row ${conversation.channelId === selected ? 'active' : ''}" data-action="dm-open" data-id="${esc(conversation.channelId)}">
+            <div class="dm-row-top"><strong>${esc(conversation.partnerDisplayName || conversation.partnerUsername || conversation.partnerName || conversation.partnerId || 'Desconocido')}</strong><span class="pill ${conversation.allowed ? 'ok' : 'warn'}">${conversation.allowed ? 'permitido' : 'sin permiso'}</span></div>
+            <div class="dm-meta mono">${esc(conversation.partnerId || conversation.channelId)}</div>
+            <div class="dm-meta">${fmtTime(conversation.lastAt)} · ${conversation.messages} mensajes</div>
+            <div class="dm-preview">${conversation.lastRole === 'assistant' ? 'Asistente: ' : ''}${esc(conversation.lastPreview)}</div>
+          </button>`).join('') || '<div class="empty">Todavía no hay mensajes directos.</div>'}
+        </div>
+        <div id="dm-thread" class="dm-thread"><div class="empty">Elige una conversación.</div></div>
+      </div>
+    </div>`;
+  if (selected) {
+    await loadDmThread(selected).catch((error) => {
+      const box = document.getElementById('dm-thread');
+      if (box) box.innerHTML = `<div class="notice error">${esc(error.message || String(error))}</div>`;
+    });
+  }
+  clearInterval(state.timer);
+  state.timer = setInterval(() => {
+    if (state.tab === 'dms' && state.dmChannelId) {
+      void loadDmThread(state.dmChannelId).catch(() => undefined);
+    }
+  }, 8000);
+}
+
+async function loadDmThread(channelId) {
+  const box = document.getElementById('dm-thread');
+  if (!box) return;
+  const [thread, data] = await Promise.all([
+    api('/api/dms/' + encodeURIComponent(channelId)),
+    api('/api/dms'),
+  ]);
+  const conversation = (data.conversations ?? []).find((entry) => entry.channelId === channelId);
+  const name =
+    conversation?.partnerDisplayName ||
+    conversation?.partnerUsername ||
+    conversation?.partnerName ||
+    conversation?.partnerId ||
+    channelId;
+  const partnerId = conversation?.partnerId ?? '';
+  box.innerHTML = `
+    <div class="dm-thread-head">
+      <div>
+        <h3>${esc(name)}</h3>
+        <div class="mono dm-meta">${esc(partnerId)} · ${conversation?.messages ?? 0} mensajes</div>
+      </div>
+      ${conversation?.allowedSource === 'whitelist'
+        ? `<button class="btn small" data-action="dm-revoke" data-id="${esc(partnerId)}">Quitar permiso</button>`
+        : conversation?.allowed
+          ? '<span class="pill ok">acceso permanente</span>'
+          : partnerId
+            ? `<button class="btn small primary" data-action="dm-allow" data-id="${esc(partnerId)}">Permitir MD</button>`
+            : ''}
+    </div>
+    <div class="dm-messages">
+      ${(thread.messages ?? []).map((message) => `<div class="dm-msg ${message.role === 'assistant' ? 'bot' : 'human'}">
+        <div class="dm-msg-meta">${esc(message.role === 'assistant' ? 'Asistente' : message.authorName || 'Persona')} · ${fmtTime(message.createdAt)}</div>
+        <div class="dm-msg-text">${esc(message.content)}</div>
+      </div>`).join('') || '<div class="empty">Sin mensajes guardados.</div>'}
     </div>`;
 }
 
@@ -1638,6 +1721,23 @@ app.addEventListener('click', async (event) => {
       if (!current.includes(id)) current.push(id);
       field.value = current.join('\n');
       flash('Añadido al formulario. Guarda para aplicar.');
+      return;
+    }
+    if (action === 'dm-open') {
+      state.dmChannelId = id;
+      await loadTab();
+      return;
+    }
+    if (action === 'dm-allow' || action === 'dm-revoke') {
+      if (action === 'dm-revoke' && !confirm('¿Quitar el permiso de DM a esta persona?')) return;
+      if (action === 'dm-allow') {
+        await api('/api/dms/allow', { method: 'POST', body: { userId: id } });
+        flash('Permiso de DM activado.');
+      } else {
+        await api('/api/dms/allow/' + encodeURIComponent(id), { method: 'DELETE' });
+        flash('Permiso de DM retirado.');
+      }
+      await loadTab();
       return;
     }
     if (action === 'session-revoke') {

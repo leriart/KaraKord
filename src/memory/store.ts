@@ -8,7 +8,7 @@ import {
 } from './embeddings.js';
 import { factText, type ExtractedFact, type FactPredicate } from './facts.js';
 import { dayKey, newId } from '../util/ids.js';
-import { normalize, tokenize } from '../util/text.js';
+import { normalize, tokenize, truncate } from '../util/text.js';
 
 export type ChannelPolicy = 'social' | 'on-topic' | 'off';
 export type FactScope = 'guild' | 'dm' | 'user';
@@ -164,6 +164,16 @@ export interface CostInput {
   tokensOut?: number;
   costCents: number;
   createdAt?: number;
+}
+
+export interface DmConversation {
+  channelId: string;
+  partnerId: string;
+  partnerName?: string;
+  messages: number;
+  lastAt: number;
+  lastRole: 'user' | 'assistant';
+  lastPreview: string;
 }
 
 export interface MemoryStats {
@@ -657,6 +667,62 @@ export class MemoryStore {
       )
       .get(userId) as { channel_id: string } | undefined;
     return row ? this.recentMessages(row.channel_id, limit) : [];
+  }
+
+  /**
+   * Conversaciones privadas (DM) agrupadas por canal, ordenadas por actividad.
+   * Se usa en el dashboard para supervisar los mensajes directos del bot.
+   */
+  listDmConversations(botUserId: string, limit = 100): DmConversation[] {
+    const rows = this.db
+      .prepare(
+        `SELECT channel_id, COUNT(*) AS messages, MAX(created_at) AS last_at
+         FROM messages WHERE is_dm = 1
+         GROUP BY channel_id ORDER BY last_at DESC LIMIT ?`,
+      )
+      .all(Math.max(1, Math.min(500, limit))) as Array<{
+      channel_id: string;
+      messages: number;
+      last_at: number;
+    }>;
+    return rows.map((row) => {
+      const partner = this.db
+        .prepare(
+          `SELECT user_id, author_name FROM messages
+           WHERE channel_id = ? AND is_dm = 1 AND user_id <> ? AND role = 'user'
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(row.channel_id, botUserId) as
+        | { user_id: string; author_name: string | null }
+        | undefined;
+      const last = this.db
+        .prepare(
+          'SELECT role, content FROM messages WHERE channel_id = ? AND is_dm = 1 ORDER BY created_at DESC LIMIT 1',
+        )
+        .get(row.channel_id) as { role: string; content: string } | undefined;
+      return {
+        channelId: row.channel_id,
+        partnerId: partner?.user_id ?? '',
+        partnerName: partner?.author_name ?? undefined,
+        messages: row.messages,
+        lastAt: row.last_at,
+        lastRole: last?.role === 'assistant' ? 'assistant' : 'user',
+        lastPreview: truncate((last?.content ?? '').replace(/\s+/g, ' ').trim(), 160),
+      };
+    });
+  }
+
+  /** Transcripción de una conversación privada, de la más vieja a la más nueva. */
+  dmTranscript(channelId: string, limit = 200): MessageRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT * FROM messages WHERE channel_id = ? AND is_dm = 1
+           ORDER BY created_at DESC LIMIT ?
+         ) ORDER BY created_at ASC`,
+      )
+      .all(channelId, Math.max(1, Math.min(1_000, limit))) as MessageRow[];
+    return rows.map(mapMessage);
   }
 
   /** Mensajes escritos por una persona en cualquier servidor o DM. */
