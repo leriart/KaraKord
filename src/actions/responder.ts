@@ -1209,7 +1209,7 @@ export class ResponseService {
   }
 }
 
-function splitConsecutiveMessages(text: string): string[] {
+export function splitConsecutiveMessages(text: string): string[] {
   if (!/\[\[\s*split\s*\]\]/i.test(text)) return [];
   const parts = text
     .split(/\[\[\s*split\s*\]\]/gi)
