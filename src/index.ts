@@ -446,10 +446,21 @@ async function main(): Promise<void> {
         (guild) => access.guildPolicy !== 'whitelist' || access.guildWhitelist.includes(guild.id),
       );
       if (guilds.length === 0) return;
-      const guild = guilds[proactiveGuildIndex % guilds.length];
+      // Rota el punto de partida, pero busca en todos los guilds hasta
+      // encontrar uno con actividad humana reciente. No queremos que un
+      // servidor inactivo consuma el turno de iniciativa.
+      let guild: (typeof guilds)[number] | undefined;
+      let candidate: ReturnType<typeof findProactiveChannel> = null;
+      for (let offset = 0; offset < guilds.length; offset += 1) {
+        const current = guilds[(proactiveGuildIndex + offset) % guilds.length];
+        const found = findProactiveChannel(memory, current.id);
+        if (!found) continue;
+        guild = current;
+        candidate = found;
+        break;
+      }
       proactiveGuildIndex += 1;
-      const candidate = findProactiveChannel(memory, guild.id);
-      if (!candidate) return;
+      if (!guild || !candidate) return;
       await agent.run({
         type: 'scheduled',
         guildId: guild.id,
