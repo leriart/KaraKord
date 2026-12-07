@@ -440,10 +440,63 @@ async function main(): Promise<void> {
         if (failed.length > 0) logger.warn({ failed }, 'No se pudo aplicar el apodo en algunos guilds');
       });
     }
+    let lastDmPulseAt = 0;
+    let dmTick = 0;
+
+    /** Pulso de iniciativa en un MD ya abierto con alguien autorizado. */
+    const runDmPulse = async (runtime: ReturnType<typeof settings.get>): Promise<boolean> => {
+      if (!runtime.humanity.initiative.dmEnabled) return false;
+      if (runtime.access.dmWhitelist.length === 0) return false;
+      const nowMs = Date.now();
+      if (nowMs - lastDmPulseAt < 90 * 60_000) return false;
+      const botId = readyClient.user?.id;
+      if (!botId) return false;
+      const whitelist = new Set(runtime.access.dmWhitelist);
+      // No insistas con quien ya recibió una iniciativa en las últimas 12 h.
+      const blocked = new Set(
+        social
+          .initiativesSince(nowMs - 12 * 3_600_000)
+          .filter((entry) => entry.status === 'sent' && entry.userId && entry.kind.startsWith('agent.'))
+          .map((entry) => entry.userId as string),
+      );
+      const candidate = memory.listDmConversations(botId, 25).find((conversation) => {
+        if (!conversation.partnerId) return false;
+        if (!whitelist.has(conversation.partnerId)) return false;
+        const age = nowMs - conversation.lastAt;
+        if (age < 3 * 3_600_000) return false; // charla activa: no interrumpas
+        if (age > 5 * 86_400_000) return false; // demasiado frío para retomar
+        if (blocked.has(conversation.partnerId)) return false;
+        // Si la última palabra fue suya, deja pasar más tiempo antes de insistir.
+        return conversation.lastRole === 'user' || age > 20 * 3_600_000;
+      });
+      if (!candidate) return false;
+      lastDmPulseAt = nowMs;
+      const who = candidate.partnerName
+        ? `${candidate.partnerName} (${candidate.partnerId})`
+        : candidate.partnerId;
+      await agent
+        .run({
+          type: 'scheduled',
+          channelId: candidate.channelId,
+          userId: candidate.partnerId,
+          goal:
+            `Estás en un MD con ${who}. Tenés la oportunidad de retomar o continuar la conversación en privado, como harías en un canal. Mirá el historial reciente y la memoria de esa persona. Podés escribir con send_message (userId o el canal actual), mandar 2-3 mensajes seguidos con send_consecutive, o programar otro momento con schedule_intent. Si no hay nada valioso que aportar, usá no_action; no repitas ni interrumpas.`,
+          reason: 'pulso de iniciativa (MD)',
+        })
+        .catch((error: unknown) => {
+          logger.debug({ err: error, channelId: candidate.channelId }, 'Pulso de iniciativa por MD falló');
+        });
+      return true;
+    };
+
     const runProactiveTick = async (): Promise<void> => {
       const runtime = settings.get();
       if (!runtime.agent.enabled || !runtime.agent.autonomy) return;
       const access = runtime.access;
+      // Cada tres pulsos, dale prioridad a los MD para que no se queden
+      // siempre detrás de los servidores con actividad.
+      dmTick += 1;
+      if (dmTick % 3 === 0 && (await runDmPulse(runtime))) return;
       const guilds = [...readyClient.guilds.cache.values()].filter(
         (guild) => access.guildPolicy !== 'whitelist' || access.guildWhitelist.includes(guild.id),
       );
@@ -462,7 +515,10 @@ async function main(): Promise<void> {
         break;
       }
       proactiveGuildIndex += 1;
-      if (!guild || !candidate) return;
+      if (!guild || !candidate) {
+        await runDmPulse(runtime);
+        return;
+      }
       await agent.run({
         type: 'scheduled',
         guildId: guild.id,

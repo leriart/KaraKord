@@ -186,7 +186,7 @@ const TOOLS: ToolDefinition[] = [
   {
     name: 'request_dm',
     description:
-      'Pedir permiso al owner para enviar un MD a otra persona. Guarda el mensaje y avisa al owner por DM; NO se envía hasta que lo apruebe. Args: userId, text, reason.',
+      'Escribir por MD a otra persona. Si ya está autorizada por el owner, se envía directo; si no, pide permiso y queda pendiente hasta que el owner lo apruebe. Args: userId, text, reason.',
   },
   {
     name: 'allow_dm_contact',
@@ -284,15 +284,15 @@ Reglas:
 - Respeta límites y canales. Antes de actuar, piensa si de verdad aporta: revisa el contexto, lo que quedó pendiente y lo que preocupa a la gente. Si aporta, actúa; si no, no_action.
 - En canales de servidor, si ves algo pendiente o algo que le preocupa a alguien, puedes mencionarlo o preguntarle con naturalidad, sin convertirlo en vigilancia ni en terapia.
 - Si alguien menciona algo pendiente (un examen, una cita, un problema) y te importa, guárdalo con remember (commitment y when) y retómalo más tarde en el canal o con schedule_intent. No conviertas cada charla en un seguimiento.
-- Para escribir por MD a alguien que no es el owner: usa request_dm con userId, text y reason. Se envía una solicitud al owner y NO se manda nada hasta que la apruebe. Si el owner ya la aprobó o te pidió escribirle directamente, usa send_message con userId. Al owner puedes escribirle directo con send_message.
+- Con quien ya está autorizado para MD (whitelist del owner, admin u owner) puedes escribir directo con send_message y userId, sin pedir permiso, y puedes retomar o iniciar la conversación por tu cuenta si el momento lo pide. Con quien NO está autorizado usa request_dm con userId, text y reason: se envía una solicitud al owner y no sale nada hasta que la apruebe.
 - No pidas permiso dos veces para la misma persona ni reenvíes la misma solicitud. Si ya le escribiste a alguien o ya hay una solicitud pendiente, no la repitas.
 - Si el owner menciona a una persona distinta, no uses el ID de otra: si no tienes su ID, pídelo; nunca mandes la solicitud a la persona anterior.
 - Si el owner te da el ID de alguien y te autoriza a escribirle, primero usa allow_dm_contact con ese userId; después request_dm. Solo funciona en el DM del owner.
-- Nunca digas que no puedes abrir MDs: puedes pedirlos con request_dm. No escribas por MD a quien no esté en la lista de autorizados.
+- Nunca digas que no puedes abrir MDs: a los autorizados les escribes directo; a los demás, con request_dm. No escribas por MD a quien no esté en la lista de autorizados.
 - Si request_dm o allow_dm_contact fallan, no afirmes que la solicitud salió: avisa al owner por DM con send_message y explica qué falta (ID, whitelist, etc.).
 - Una acción de escritura por turno como máximo. Sé breve.
 - Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, planifícala ahora; no uses no_action solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
-- Si quieres seguir hablando con alguien en un servidor, menciónalo en un canal o usa request_dm si es por MD. Decide tú el momento con schedule_intent; no esperes un temporizador fijo.
+- Si quieres seguir hablando con alguien, hazlo por el canal donde estaban o por MD si con esa persona ya hay confianza y está autorizada. Decide tú el momento con schedule_intent; no esperes un temporizador fijo. En un MD también puedes iniciar tú la conversación cuando tengas algo que decir.
 - Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, no_action. No repitas ni interrumpas.
 - Si te preguntan si eres un bot, responde con honestidad según disclosure.
@@ -1128,13 +1128,17 @@ export class AgentService {
         return { kind: 'write', sent: true, ok: true, result: { messageIds } };
       }
       case 'request_dm': {
-        if (!settings.agent.allowDm) {
-          return { kind: 'write', sent: false, ok: false, error: 'DMs desactivados para el agente' };
-        }
         const targetId = stringArg(args.userId);
         const dmText = stringArg(args.text);
         if (!targetId || !dmText) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan userId y text' };
+        }
+        const authorized =
+          settings.access.ownerUsers.includes(targetId) ||
+          settings.access.adminUsers.includes(targetId) ||
+          settings.access.dmWhitelist.includes(targetId);
+        if (!settings.agent.allowDm && !authorized) {
+          return { kind: 'write', sent: false, ok: false, error: 'DMs desactivados para el agente' };
         }
         if (
           settings.access.ownerUsers.includes(targetId) ||
@@ -1146,6 +1150,17 @@ export class AgentService {
             ok: false,
             error: 'para el owner usa send_message; request_dm es para otras personas',
           };
+        }
+        if (settings.access.dmWhitelist.includes(targetId)) {
+          const direct = await this.sendDmDirect(targetId, dmText, settings, event);
+          return direct.ok
+            ? {
+                kind: 'write',
+                sent: true,
+                ok: true,
+                result: { ...(direct.result ?? {}), status: 'sent', direct: true },
+              }
+            : direct;
         }
         const request = await this.requestDmApproval(
           targetId,
@@ -1173,9 +1188,12 @@ export class AgentService {
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
         const dmUserId = stringArg(args.userId);
         if (dmUserId) {
+          // El owner ya autorizó a esta persona al meterla en la whitelist de
+          // MD: no tiene sentido volver a pedir permiso por cada mensaje.
           const privilegedDm =
             settings.access.ownerUsers.includes(dmUserId) ||
-            settings.access.adminUsers.includes(dmUserId);
+            settings.access.adminUsers.includes(dmUserId) ||
+            settings.access.dmWhitelist.includes(dmUserId);
           if (!settings.agent.allowDm && !privilegedDm) {
             return { kind: 'write', sent: false, ok: false, error: 'DMs desactivados para el agente' };
           }
@@ -1201,26 +1219,7 @@ export class AgentService {
               },
             };
           }
-          const user = await this.deps.client.users.fetch(dmUserId).catch(() => null);
-          if (!user) return { kind: 'write', sent: false, ok: false, error: 'usuario no encontrado' };
-          const sent = await user.send({ content: truncate(text, MAX_AGENT_TEXT), allowedMentions: { parse: [] } });
-          this.deps.memory.recordMessage({
-            id: sent.id,
-            channelId: sent.channelId,
-            guildId: undefined,
-            userId: this.deps.client.user?.id ?? 'bot',
-            authorName: this.deps.settings.get().identity.name,
-            role: 'assistant',
-            content: truncate(text, MAX_AGENT_TEXT),
-            isDm: true,
-          });
-          this.deps.memory.audit({
-            actor: settings.identity.name,
-            action: 'agent.send_dm',
-            target: sent.id,
-            detail: { userId: dmUserId, reason: event.reason ?? event.goal },
-          });
-          return { kind: 'write', sent: true, ok: true, result: { messageId: sent.id } };
+          return this.sendDmDirect(dmUserId, text, settings, event);
         }
         const channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
         if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
@@ -2023,6 +2022,53 @@ export class AgentService {
       });
     } catch {
       // Un fallo de memoria no debe convertir un envío exitoso en error.
+    }
+  }
+
+  /** MD directo (sin aprobación) a alguien ya autorizado por el owner. */
+  private async sendDmDirect(
+    userId: string,
+    text: string,
+    settings: ReturnType<SettingsService['get']>,
+    event: { reason?: string; goal?: string },
+  ): Promise<{
+    kind: 'write';
+    sent: boolean;
+    ok: boolean;
+    error?: string;
+    result?: { messageId: string };
+  }> {
+    const user = await this.deps.client.users.fetch(userId).catch(() => null);
+    if (!user) return { kind: 'write', sent: false, ok: false, error: 'usuario no encontrado' };
+    try {
+      const sent = await user.send({
+        content: truncate(text, MAX_AGENT_TEXT),
+        allowedMentions: { parse: [] },
+      });
+      this.deps.memory.recordMessage({
+        id: sent.id,
+        channelId: sent.channelId,
+        guildId: undefined,
+        userId: this.deps.client.user?.id ?? 'bot',
+        authorName: settings.identity.name,
+        role: 'assistant',
+        content: truncate(text, MAX_AGENT_TEXT),
+        isDm: true,
+      });
+      this.deps.memory.audit({
+        actor: settings.identity.name,
+        action: 'agent.send_dm',
+        target: sent.id,
+        detail: { userId, reason: event.reason ?? event.goal },
+      });
+      return { kind: 'write', sent: true, ok: true, result: { messageId: sent.id } };
+    } catch (error) {
+      return {
+        kind: 'write',
+        sent: false,
+        ok: false,
+        error: error instanceof Error ? error.message : 'no se pudo enviar el MD',
+      };
     }
   }
 

@@ -157,12 +157,21 @@ function build(
       ]),
     },
   };
+  const dms: Array<{ userId: string; content: unknown }> = [];
   const client = {
     user: { id: 'bot', username: 'KaraKord' },
     guilds: { cache: new Map([['guild-1', guild]]) },
     channels: { fetch: async () => channel },
     users: {
-      fetch: async () => ({ id: 'user-1', username: 'Alex', displayName: 'Alex' }),
+      fetch: async (id: string) => ({
+        id,
+        username: 'Alex',
+        displayName: 'Alex',
+        send: async (payload: Record<string, unknown>) => {
+          dms.push({ userId: id, content: payload.content });
+          return { id: `dm-${dms.length}`, channelId: `dm-channel-${id}` };
+        },
+      }),
     },
   } as unknown as Client;
   env.settings.update({
@@ -187,7 +196,7 @@ function build(
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
   });
-  return { agent, brain, reactions };
+  return { agent, brain, reactions, dms };
 }
 
 describe('agente autónomo', () => {
@@ -232,6 +241,43 @@ describe('agente autónomo', () => {
     });
     expect(result.sent).toBe(true);
     expect(sent.map((payload) => payload.content)).toEqual(['Uno', 'Dos', 'Tres']);
+  });
+
+  it('escribe por MD a alguien autorizado sin pedir aprobación', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, dms } = build(
+      sent,
+      '{"thought":"retomo el MD","actions":[{"tool":"send_message","args":{"userId":"111","text":"Oye, ¿cómo va lo del examen?"}}]}',
+    );
+    env.settings.update({ access: { dmWhitelist: ['111'] } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: '111',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(dms).toHaveLength(1);
+    expect(dms[0]?.userId).toBe('111');
+    expect(String(dms[0]?.content)).toContain('examen');
+  });
+
+  it('también envía directo con request_dm si ya está autorizado', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, dms } = build(
+      sent,
+      '{"thought":"retomo","actions":[{"tool":"request_dm","args":{"userId":"222","text":"¿Seguimos mañana?","reason":"retomar"}}]}',
+    );
+    env.settings.update({ access: { dmWhitelist: ['222'] } });
+    const result = await agent.run({
+      type: 'scheduled',
+      guildId: undefined,
+      channelId: 'dm-channel-222',
+      userId: '222',
+    });
+    expect(result.sent).toBe(true);
+    expect(dms.map((entry) => entry.userId)).toEqual(['222']);
   });
 
   it('respeta no_action y no envía nada', async () => {
