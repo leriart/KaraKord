@@ -12,6 +12,9 @@ function fakeManager(): {
     destroyed: boolean;
     timeline: VoiceTimeline;
     dmExpectations: Map<string, number>;
+    bargeTimers: Map<string, ReturnType<typeof setTimeout>>;
+    transcribing: number;
+    turnEpoch: number;
   };
 } {
   const guild = {
@@ -49,6 +52,9 @@ function fakeManager(): {
     destroyed: false,
     timeline: new VoiceTimeline(),
     dmExpectations: new Map<string, number>(),
+    bargeTimers: new Map(),
+    transcribing: 0,
+    turnEpoch: 0,
   };
   (manager as unknown as { sessions: Map<string, unknown> }).sessions.set('g1', session);
   return { manager, session };
@@ -79,6 +85,78 @@ describe('VoiceManager: puente de MD y expectativa', () => {
       }),
     ).toBe(true);
     expect(session.dmExpectations.get('u1')).toBeGreaterThan(Date.now());
+  });
+
+  it('el fin de habla de Discord limpia el altavoz del timeline', () => {
+    const { manager, session } = fakeManager();
+    session.timeline.startSpeaking('u1', 'Juan', Date.now() - 1_000);
+    expect(session.timeline.activeSpeakers()).toHaveLength(1);
+
+    (manager as unknown as { onSpeakingEnd: (session: unknown, userId: string) => void }).onSpeakingEnd(
+      session,
+      'u1',
+    );
+
+    expect(session.timeline.activeSpeakers()).toHaveLength(0);
+  });
+
+  it('no descarta una respuesta por charla cruzada si el turno nuevo no va dirigido al bot', async () => {
+    const { manager, session } = fakeManager();
+    session.timeline.recordTurn({
+      id: 'turno-propio',
+      speakerId: 'u1',
+      speakerName: 'Juan',
+      text: 'hola',
+      startedAt: Date.now() - 2_000,
+      endedAt: Date.now() - 1_000,
+    });
+    session.timeline.recordTurn({
+      id: 'turno-otro',
+      speakerId: 'u2',
+      speakerName: 'Ana',
+      text: 'sigo hablando',
+      startedAt: Date.now() - 500,
+      endedAt: Date.now() - 400,
+    });
+    session.turnEpoch = 2;
+
+    const ready = await (
+      manager as unknown as {
+        waitForQuiet: (session: unknown, epoch: number, quietMs: number, turnId: string) => Promise<boolean>;
+      }
+    ).waitForQuiet(session, 1, 450, 'turno-propio');
+
+    expect(ready).toBe(true);
+  });
+
+  it('sí descarta una respuesta si un turno nuevo va dirigido al bot', async () => {
+    const { manager, session } = fakeManager();
+    session.timeline.recordTurn({
+      id: 'turno-propio',
+      speakerId: 'u1',
+      speakerName: 'Juan',
+      text: 'hola',
+      startedAt: Date.now() - 2_000,
+      endedAt: Date.now() - 1_000,
+    });
+    session.timeline.recordTurn({
+      id: 'turno-dirigido',
+      speakerId: 'u2',
+      speakerName: 'Ana',
+      text: 'Asistente, responde tú',
+      startedAt: Date.now() - 500,
+      endedAt: Date.now() - 400,
+      addressed: true,
+    });
+    session.turnEpoch = 2;
+
+    const ready = await (
+      manager as unknown as {
+        waitForQuiet: (session: unknown, epoch: number, quietMs: number, turnId: string) => Promise<boolean>;
+      }
+    ).waitForQuiet(session, 1, 450, 'turno-propio');
+
+    expect(ready).toBe(false);
   });
 
   it('no registra un MD de alguien que no está en la llamada', async () => {

@@ -1091,9 +1091,13 @@ export class VoiceManager {
   }
 
   private onSpeakingEnd(session: VoiceSession, userId: string): void {
-    // Este evento de Discord llega tras ~100 ms de silencio y sirve para
-    // cancelar el barge-in, no para cerrar el turno: el borde real es el
-    // `AfterSilence` de 600 ms que dispara `finish`.
+    // Discord avisa el fin del habla antes de que el stream de audio cierre.
+    // Se limpia el altavoz ya mismo para que `waitForQuiet` no vea a alguien
+    // hablando eternamente cuando el micrófono quedó abierto o el stream se
+    // demoró; el turno real se cierra igual con `finish`.
+    if (userId !== this.deps.client.user?.id) {
+      session.timeline.stopSpeaking(userId, Date.now());
+    }
     const timer = session.bargeTimers.get(userId);
     if (!timer) return;
     clearTimeout(timer);
@@ -1105,16 +1109,38 @@ export class VoiceManager {
    * mientras espera, el epoch cambia y esta respuesta se descarta para que no
    * conteste algo viejo.
    */
+  private newerTurnsSince(
+    session: VoiceSession,
+    turnId: string,
+  ): { count: number; addressed: boolean } {
+    const turns = session.timeline.recentTurns(20);
+    const index = turns.findIndex((entry) => entry.id === turnId);
+    const newer = index >= 0 ? turns.slice(index + 1) : turns.slice(-3);
+    return {
+      count: newer.length,
+      addressed: newer.some((entry) => entry.addressed === true),
+    };
+  }
+
   private async waitForQuiet(
     session: VoiceSession,
     epoch: number,
     quietMs: number,
+    turnId?: string,
   ): Promise<boolean> {
     const threshold = Number.isFinite(quietMs)
       ? Math.max(200, Math.min(3_000, quietMs))
       : VOICE_TURN_QUIET_MS;
     while (!session.destroyed) {
-      if (session.turnEpoch !== epoch) return false;
+      if (session.turnEpoch !== epoch) {
+        const newer = turnId
+          ? this.newerTurnsSince(session, turnId)
+          : { count: 1, addressed: true };
+        // Solo se descarta la respuesta si el turno nuevo va dirigido a
+        // KaraKord o si ya se acumularon demasiados turnos. En una charla
+        // cruzada normal se espera el hueco y se responde igual.
+        if (newer.addressed || newer.count > 2) return false;
+      }
       const now = Date.now();
       const active = session.timeline.activeSpeakers(now).length;
       const silence = session.timeline.silenceMs(now);
@@ -1345,20 +1371,43 @@ export class VoiceManager {
       minRms: voiceSettings.minRms,
       minSpeechRatio: voiceSettings.minSpeechRatio,
     });
+    let liveTranscript: StreamingSttResult | null = null;
     if (!speech.speech) {
-      this.deps.logger.debug({ userId, ...speech }, 'Utterance descartado');
-      return;
-    }
-    session.processing += 1;
-    const wavPath = join(this.mediaDir, `${session.guildId}-${userId}-${Date.now()}.wav`);
-    try {
-      await writeWav(wavPath, accumulator.toBuffer());
-      const live = streamingTranscript
+      // El VAD local es conservador y puede descartar micrófonos bajos o con
+      // ruido. Si Sherpa ya detectó texto con confianza, hay voz real.
+      liveTranscript = streamingTranscript
         ? await streamingTranscript.catch((error: unknown) => {
             this.deps.logger.debug({ err: error, userId }, 'Fallo el STT en streaming');
             return null;
           })
         : null;
+      const minConfidence = this.deps.config.stt.streamingMinConfidence ?? 0.45;
+      const streamingUsable = Boolean(
+        liveTranscript &&
+          liveTranscript.text.trim() &&
+          liveTranscript.confidence >= minConfidence,
+      );
+      if (!streamingUsable) {
+        this.deps.logger.debug({ userId, ...speech }, 'Utterance descartado');
+        return;
+      }
+      this.deps.logger.debug(
+        { userId, ...speech, text: liveTranscript!.text.slice(0, 120) },
+        'VAD descartó el audio pero el STT en streaming detectó voz; se procesa',
+      );
+    }
+    session.processing += 1;
+    const wavPath = join(this.mediaDir, `${session.guildId}-${userId}-${Date.now()}.wav`);
+    try {
+      await writeWav(wavPath, accumulator.toBuffer());
+      const live =
+        liveTranscript ??
+        (streamingTranscript
+          ? await streamingTranscript.catch((error: unknown) => {
+              this.deps.logger.debug({ err: error, userId }, 'Fallo el STT en streaming');
+              return null;
+            })
+          : null);
       const minConfidence = this.deps.config.stt.streamingMinConfidence ?? 0.45;
       const streamingUsable = Boolean(
         live && live.text.trim() && live.confidence >= minConfidence,
@@ -1572,7 +1621,9 @@ export class VoiceManager {
         (addressed || soloCall) &&
         session.timeline.activeSpeakers().length === 0 &&
         session.transcribing === 0;
-      const ready = alreadyQuiet ? true : await this.waitForQuiet(session, epoch, quietMs);
+      const ready = alreadyQuiet
+        ? true
+        : await this.waitForQuiet(session, epoch, quietMs, turn.id);
       if (!ready) {
         this.deps.logger.debug(
           { userId, reason: floor.reason },
@@ -1904,11 +1955,14 @@ export class VoiceManager {
         responseText: reply.text,
       });
       if (session.turnEpoch !== epoch) {
-        this.deps.logger.debug(
-          { guildId: session.guildId, userId },
-          'Respuesta de voz descartada: otra persona tomó el turno',
-        );
-        return;
+        const newer = this.newerTurnsSince(session, turn.id);
+        if (newer.addressed || newer.count > 2) {
+          this.deps.logger.debug(
+            { guildId: session.guildId, userId, newerTurns: newer.count, addressed: newer.addressed },
+            'Respuesta de voz descartada: otra persona tomó el turno',
+          );
+          return;
+        }
       }
       const leaveRequested = /\[\[\s*(?:leave|voice_leave|salir)\s*\]\]/i.test(reply.text);
       const spokenReply = cleanVoiceReply(reply.text);
