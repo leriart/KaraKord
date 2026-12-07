@@ -217,6 +217,23 @@ describe('agente autónomo', () => {
     expect(sent[0]?.content).toContain('Se me ocurrió');
   });
 
+  it('envía 2-3 mensajes seguidos con send_consecutive', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"pruebo seguidos","actions":[{"tool":"send_consecutive","args":{"texts":["Uno","Dos","Tres"]}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent.map((payload) => payload.content)).toEqual(['Uno', 'Dos', 'Tres']);
+  });
+
   it('respeta no_action y no envía nada', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const { agent } = build(sent, '{"thought":"no aporta","actions":[{"tool":"no_action"}]}');

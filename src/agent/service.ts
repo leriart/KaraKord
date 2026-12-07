@@ -31,6 +31,7 @@ import type { SpeechStyle } from '../voice/prosody.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow } from '../util/ids.js';
 import { truncate } from '../util/text.js';
+import { sleep } from '../util/async.js';
 import { isAdmin } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 
@@ -178,6 +179,11 @@ const TOOLS: ToolDefinition[] = [
       'Enviar un mensaje a un canal o iniciar un MD con una persona autorizada. Usa userId para escribir por MD y mentionUserId para mencionar a alguien en un canal.',
   },
   {
+    name: 'send_consecutive',
+    description:
+      'Enviar 2-3 mensajes seguidos en un canal, como una persona. Args: texts (array de 2-3 strings), channelId opcional, reason opcional. Úsalo para separar ideas, continuar una conversación o probar mensajes seguidos; no para spam.',
+  },
+  {
     name: 'request_dm',
     description:
       'Pedir permiso al owner para enviar un MD a otra persona. Guarda el mensaje y avisa al owner por DM; NO se envía hasta que lo apruebe. Args: userId, text, reason.',
@@ -287,6 +293,7 @@ Reglas:
 - Una acción de escritura por turno como máximo. Sé breve.
 - Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, planifícala ahora; no uses no_action solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
 - Si quieres seguir hablando con alguien en un servidor, menciónalo en un canal o usa request_dm si es por MD. Decide tú el momento con schedule_intent; no esperes un temporizador fijo.
+- Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, no_action. No repitas ni interrumpas.
 - Si te preguntan si eres un bot, responde con honestidad según disclosure.
 
@@ -1063,6 +1070,62 @@ export class AgentService {
             name: target?.globalName ?? target?.displayName ?? null,
           },
         };
+      }
+      case 'send_consecutive': {
+        const rawTexts = Array.isArray(args.texts) ? args.texts : [];
+        const texts = rawTexts
+          .map((item) => (typeof item === 'string' ? item.trim() : ''))
+          .filter(Boolean)
+          .slice(0, 3);
+        if (texts.length < 2) {
+          return { kind: 'write', sent: false, ok: false, error: 'necesito 2-3 mensajes' };
+        }
+        const channel = await this.resolveTextChannel(
+          stringArg(args.channelId) ?? event.channelId,
+          event,
+        );
+        if (!channel || typeof channel.send !== 'function') {
+          return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+        }
+        const messageIds: string[] = [];
+        try {
+          for (const [index, text] of texts.entries()) {
+            if (index > 0) await sleep(700);
+            const typing = (channel as unknown as { sendTyping?: () => Promise<void> })
+              .sendTyping;
+            if (typeof typing === 'function') await typing.call(channel).catch(() => {});
+            const sent = await channel.send({
+              content: truncate(text, MAX_AGENT_TEXT),
+              allowedMentions: { parse: [] },
+            });
+            messageIds.push(sent.id);
+            this.deps.memory.recordMessage({
+              id: sent.id,
+              channelId: channel.id,
+              guildId: event.guildId,
+              userId: this.deps.client.user?.id ?? 'bot',
+              authorName: settings.identity.name,
+              role: 'assistant',
+              content: truncate(text, MAX_AGENT_TEXT),
+              isDm: !event.guildId,
+            });
+          }
+        } catch (error) {
+          return {
+            kind: 'write',
+            sent: messageIds.length > 0,
+            ok: false,
+            error: error instanceof Error ? error.message : 'error al enviar mensajes',
+            result: { messageIds },
+          };
+        }
+        this.deps.memory.audit({
+          actor: settings.identity.name,
+          action: 'agent.send_consecutive',
+          target: channel.id,
+          detail: { count: messageIds.length, reason: event.reason ?? event.goal },
+        });
+        return { kind: 'write', sent: true, ok: true, result: { messageIds } };
       }
       case 'request_dm': {
         if (!settings.agent.allowDm) {
