@@ -72,8 +72,8 @@ export const VOICE_TURN_QUIET_MS = 900;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
 /** Con STT en streaming el turno se cierra antes: el texto ya está listo. */
-const VOICE_STREAMING_END_SILENCE_MS = 400;
-/** Silencio extra tras el cierre del stream: el endpoint ya esperó 400 ms. */
+const VOICE_STREAMING_END_SILENCE_MS = 700;
+/** Silencio extra tras el cierre del stream: el endpoint ya esperó 700 ms. */
 const VOICE_STREAMING_TURN_QUIET_MS = 250;
 /** Cuánto vale un aviso de "te lo mando por privado". */
 const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
@@ -1402,10 +1402,17 @@ export class VoiceManager {
     if (!speculation || speculation.userId !== userId) return null;
     const before = normalizeSpeculation(speculation.text);
     const after = normalizeSpeculation(query);
+    // La especulación puede haber nacido de un parcial cortado ("No, revisa lo
+    // que te"). Si el texto final agrega una cantidad material de palabras, la
+    // respuesta especulativa contesta a una frase incompleta: se descarta y se
+    // usa el turno completo. Solo se acepta si ambos textos son casi iguales.
+    const shorter = Math.min(before.length, after.length);
+    const lengthDelta = Math.abs(after.length - before.length);
+    const similarLength = lengthDelta <= Math.max(6, Math.round(shorter * 0.25));
     const accepted =
-      after.startsWith(before) ||
-      before.startsWith(after) ||
-      wordOverlap(before, after) >= 0.7;
+      (after.startsWith(before) && similarLength) ||
+      (before.startsWith(after) && similarLength) ||
+      (similarLength && wordOverlap(before, after) >= 0.8);
     if (!accepted) {
       speculation.controller.abort();
       if (session.speculation === speculation) session.speculation = undefined;
