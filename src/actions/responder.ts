@@ -286,7 +286,7 @@ export class ResponseService {
         ? buildPersonalContext(this.deps.memory, authorId, {
             query: content,
             ...(isDM ? {} : { currentChannelId: channelId }),
-            maxChars: 3_800,
+            maxChars: 5_200,
           })
         : undefined;
     const messages = buildDiscordMessages({

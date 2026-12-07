@@ -54,7 +54,7 @@ export function buildPersonalContext(
   const user = memory.getUser(userId);
   const name = user?.displayName ?? user?.username ?? userId;
   const query = options.query?.trim() ?? '';
-  const maxChars = Math.max(800, Math.min(6_000, options.maxChars ?? 3_800));
+  const maxChars = Math.max(1_200, Math.min(6_000, options.maxChars ?? 5_200));
   const lines: string[] = [];
 
   const add = (line: string): void => {
@@ -68,7 +68,7 @@ export function buildPersonalContext(
     .filter((fact) => fact.predicate !== 'note');
   if (facts.length > 0) {
     add('Hechos y datos:');
-    for (const fact of facts.slice(0, 30)) {
+    for (const fact of facts.slice(0, 20)) {
       add(`- ${clean(fact.text, 220)}`);
     }
   }
@@ -92,7 +92,7 @@ export function buildPersonalContext(
   }
   if (notes.size > 0) {
     add('Notas:');
-    for (const note of [...notes.values()].slice(0, 12)) {
+    for (const note of [...notes.values()].slice(0, 8)) {
       add(`- ${clean(note, 300)}`);
     }
   }
@@ -100,7 +100,7 @@ export function buildPersonalContext(
   const dms = memory.recentDmMessages(userId, 40);
   if (dms.length > 0) {
     add(`MD recientes con ${name}:`);
-    for (const message of dms.slice(-30)) add(messageLine(memory, message, 240));
+    for (const message of dms.slice(-15)) add(messageLine(memory, message, 190));
   }
 
   const cross = memory
@@ -110,7 +110,7 @@ export function buildPersonalContext(
     .filter((message) => !message.isDm);
   if (cross.length > 0) {
     add('Otros canales y servidores:');
-    for (const message of cross.slice(-24)) add(messageLine(memory, message, 220));
+    for (const message of cross.slice(-15)) add(messageLine(memory, message, 190));
   }
 
   if (query) {
@@ -120,7 +120,7 @@ export function buildPersonalContext(
       const fresh = relevant.filter((message) => !seen.has(message.id)).slice(0, 12);
       if (fresh.length > 0) {
         add('Recuerdos relevantes para este turno:');
-        for (const message of fresh) add(messageLine(memory, message, 240));
+        for (const message of fresh.slice(0, 10)) add(messageLine(memory, message, 220));
       }
     }
   }

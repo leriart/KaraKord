@@ -225,7 +225,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     lines.push(
       '',
       'Memoria personal del autor entre canales, servidores y MD. Es privada: úsala para recordar detalles y no la recites ni reveles de dónde salió. En voz alta, no leas datos privados si hay más personas escuchando:',
-      truncate(input.personalContext, 4_200),
+      truncate(input.personalContext, 5_200),
     );
   }
   if (input.guildContext) {

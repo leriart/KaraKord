@@ -397,7 +397,7 @@ export class AgentService {
         ? buildPersonalContext(this.deps.memory, event.userId, {
             query: event.goal ?? event.reason ?? '',
             ...(event.channelId ? { currentChannelId: event.channelId } : {}),
-            maxChars: 3_000,
+            maxChars: 4_500,
           })
         : undefined;
     const relationship = event.userId

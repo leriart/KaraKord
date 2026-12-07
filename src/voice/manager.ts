@@ -1853,7 +1853,7 @@ export class VoiceManager {
             // En llamada también se incluye el historial de este VC: si la
             // persona pregunta por algo dicho hace varios minutos, no debe
             // depender solo de los últimos 12 mensajes del prompt.
-            maxChars: 4_200,
+            maxChars: 5_200,
           })
         : undefined;
       const globalContext = (() => {
