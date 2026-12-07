@@ -1169,13 +1169,17 @@ export class AgentService {
         if (!settings.agent.allowVoice || !this.deps.voice) {
           return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
         }
-        if (!event.userId || !isAdmin(settings.access, event.userId)) {
+        const autonomous = event.type === 'scheduled' && settings.agent.autonomy;
+        if (event.userId && !isAdmin(settings.access, event.userId)) {
           return {
             kind: 'write',
             sent: false,
             ok: false,
             error: 'solo un admin puede pedirme que entre al canal de voz',
           };
+        }
+        if (!event.userId && !autonomous) {
+          return { kind: 'write', sent: false, ok: false, error: 'faltan permisos para entrar al canal de voz' };
         }
         const guild = this.resolveVoiceGuild(event, args);
         if (!guild) {

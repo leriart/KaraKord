@@ -408,6 +408,8 @@ async function main(): Promise<void> {
   const presence = new PresenceService(client, settings, logger, metrics);
   const timers: Stoppable[] = [];
 
+  let proactiveGuildIndex = 0;
+
   client.once('ready', (readyClient) => {
     logger.info(
       { user: readyClient.user.tag, guilds: readyClient.guilds.cache.size, version: VERSION },
@@ -436,6 +438,31 @@ async function main(): Promise<void> {
         if (failed.length > 0) logger.warn({ failed }, 'No se pudo aplicar el apodo en algunos guilds');
       });
     }
+    const runProactiveTick = async (): Promise<void> => {
+      const runtime = settings.get();
+      if (!runtime.agent.enabled || !runtime.agent.autonomy) return;
+      const access = runtime.access;
+      const guilds = [...readyClient.guilds.cache.values()].filter(
+        (guild) => access.guildPolicy !== 'whitelist' || access.guildWhitelist.includes(guild.id),
+      );
+      if (guilds.length === 0) return;
+      const guild = guilds[proactiveGuildIndex % guilds.length];
+      proactiveGuildIndex += 1;
+      const candidate = findProactiveChannel(memory, guild.id);
+      if (!candidate) return;
+      await agent.run({
+        type: 'scheduled',
+        guildId: guild.id,
+        channelId: candidate.channelId,
+        userId: candidate.userId,
+        goal:
+          'Tenés la oportunidad de tomar la iniciativa. Revisá la conversación reciente, la memoria y quién está en voz. Decidí con criterio si querés iniciar o continuar una conversación, en texto o en voz. Podés usar send_message, voice_join, voice_speak, voice_listen, list_voice, voice_status o schedule_intent. Si no hay algo valioso que aportar, usá no_action; no interrumpas ni repitas.',
+        reason: 'pulso de iniciativa',
+      }).catch((error: unknown) => {
+        logger.debug({ err: error, guildId: guild.id }, 'Pulso de iniciativa falló');
+      });
+    };
+
     timers.push(
       scheduleDaily(settings.get().summary.hour, memory.timezone, async () => {
         const episodes = await summaries.runDaily();
@@ -455,7 +482,13 @@ async function main(): Promise<void> {
         const snapshot = await health.check();
         if (!snapshot.ok) logger.warn({ checks: snapshot.checks }, 'Healthcheck degradado');
       }),
+      // Pulso de iniciativa: el agente decide si vale la pena iniciar o
+      // continuar una conversación, en texto o voz. No hay guiones ni frases
+      // predefinidas; solo contexto y herramientas.
+      scheduleInterval(15 * 60_000, runProactiveTick),
     );
+    const firstProactiveTick = setTimeout(() => void runProactiveTick(), 60_000);
+    firstProactiveTick.unref?.();
   });
 
   client.on('messageCreate', (message) => {
@@ -565,3 +598,21 @@ main().catch((error) => {
   logger.fatal({ err: error }, 'No se pudo arrancar KaraKord');
   setTimeout(() => process.exit(1), 100).unref?.();
 });
+
+/** Elige un canal con actividad humana reciente para el pulso de iniciativa. */
+function findProactiveChannel(
+  memory: MemoryStore,
+  guildId: string,
+): { channelId: string; userId: string } | null {
+  const now = Date.now();
+  for (const channel of memory.listChannels(40, guildId)) {
+    if (channel.policy === 'off') continue;
+    const recent = memory.recentMessages(channel.id, 12);
+    if (recent.length === 0) continue;
+    const last = recent[recent.length - 1];
+    if (!last || now - last.createdAt > 2 * 60 * 60_000) continue;
+    const user = [...recent].reverse().find((entry) => entry.role === 'user');
+    if (user) return { channelId: channel.id, userId: user.userId };
+  }
+  return null;
+}
