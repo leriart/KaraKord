@@ -760,14 +760,25 @@ export class ResponseService {
           })
         : null;
     const maxRhythmChars = Math.max(1, timing.maxBurstMessages) * 1_900;
+    const splitParts = splitConsecutiveMessages(text);
+    if (splitParts.length > 1) {
+      text = splitParts.join('\n');
+    }
+    const pauseBetweenParts = Math.max(300, Number(timing.segmentPauseMs) || 650);
     const plannedSegments =
-      rhythm && text.length <= maxRhythmChars
-        ? rhythm.segments
-        : splitParagraphs(text, settings.behavior.maxResponseChars).map((segment) => ({
+      splitParts.length > 1
+        ? splitParts.map((segment, index) => ({
             text: segment,
             typingMs: timing.enabled ? computeTypingMs(segment.length, timing) : 0,
-            pauseAfterMs: 0,
-          }));
+            pauseAfterMs: index < splitParts.length - 1 ? pauseBetweenParts : 0,
+          }))
+        : rhythm && text.length <= maxRhythmChars
+          ? rhythm.segments
+          : splitParagraphs(text, settings.behavior.maxResponseChars).map((segment) => ({
+              text: segment,
+              typingMs: timing.enabled ? computeTypingMs(segment.length, timing) : 0,
+              pauseAfterMs: 0,
+            }));
     if (plannedSegments.length > 1) {
       const unique: typeof plannedSegments = [];
       for (const segment of plannedSegments) {
@@ -1196,6 +1207,17 @@ export class ResponseService {
     });
     return { sent: true, text: content, latencyMs: 0, messageIds: [target.id], voiceNote: false, proposals: 0 };
   }
+}
+
+function splitConsecutiveMessages(text: string): string[] {
+  if (!/\[\[\s*split\s*\]\]/i.test(text)) return [];
+  const parts = text
+    .split(/\[\[\s*split\s*\]\]/gi)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) return [];
+  if (parts.length <= 3) return parts;
+  return [...parts.slice(0, 2), parts.slice(2).join('\n')];
 }
 
 function extractWebSearchDirective(text: string): { query: string; text: string } | null {

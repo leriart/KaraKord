@@ -37,8 +37,8 @@ export class SummaryService {
     );
 
     let summary: string;
-    try {
-      const reply = await this.brain.chat({
+    const summarize = (input: string, maxTokens: number) =>
+      this.brain.chat({
         sessionKey: `karakord:summary:${channelId}`,
         messages: [
           {
@@ -46,11 +46,24 @@ export class SummaryService {
             content:
               'Resume la conversacion de Discord en 3 a 6 vinetas cortas en espanol. Incluye temas, decisiones, hechos sobre personas y pendientes. No inventes nada que no aparezca. No incluyas enlaces ni IDs.',
           },
-          { role: 'user', content: transcript },
+          { role: 'user', content: input },
         ],
-        maxTokens: 350,
+        maxTokens,
+        temperature: 0.3,
       });
+    try {
+      let reply: Awaited<ReturnType<typeof summarize>>;
+      try {
+        reply = await summarize(transcript, 800);
+      } catch (firstError) {
+        logger.warn(
+          { err: firstError, channelId },
+          'Resumen fallo con el transcript completo; se reintenta con uno corto',
+        );
+        reply = await summarize(truncate(transcript, 4_000), 900);
+      }
       summary = reply.text.trim();
+      if (!summary) throw new Error('resumen vacio');
       this.cost.record({
         channelId,
         kind: 'summary',
