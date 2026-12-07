@@ -46,7 +46,7 @@ import type { ResponseOptions, ResponseService } from '../actions/responder.js';
 import type { AgentService } from '../agent/service.js';
 import type { ReminderService } from '../scheduler/reminders.js';
 import { inspectMessage } from '../actions/moderation.js';
-import { checkAccess } from '../security/access.js';
+import { checkAccess, isAdmin } from '../security/access.js';
 import type { Brain } from '../brain/types.js';
 import type { AppConfig } from '../config.js';
 
@@ -356,10 +356,81 @@ async function handleReminderRequest(
   return true;
 }
 
+export function isVoiceJoinRequest(content: string): boolean {
+  const text = content.replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+  // Evita frases negativas del tipo "no quiero que entres al VC".
+  if (/\bno\s+(?:quiero|hace falta|te pido|entres|te metas|vayas)\b/i.test(text)) return false;
+  const wantsJoin = /(?:^|\s)(?:puedes|podr[ií]as|quieres|ven|entra|entrar|entrale|caele|c[aá]ete|m[eé]tete|s[uú]mate|[uú]n[ií]te|acomp[aá]ñame)\b/i.test(
+    text,
+  );
+  const voice = /\b(?:vc|voz|canal de voz|llamada|voice)\b/i.test(text);
+  return wantsJoin && voice;
+}
+
 async function handleVoiceCommand(
   message: Message,
   deps: HandlerDeps,
 ): Promise<boolean> {
+  if (isVoiceJoinRequest(message.content)) {
+    const settings = deps.settings.get();
+    if (!deps.voice) {
+      await message.reply({ content: 'La voz está desactivada ahora mismo.', allowedMentions: { parse: [] } });
+      return true;
+    }
+    const candidates = message.inGuild() && message.guild
+      ? [message.guild]
+      : [...deps.client.guilds.cache.values()];
+    let target: { guild: (typeof candidates)[number]; channelId: string; channelName: string } | undefined;
+    for (const guild of candidates) {
+      const state =
+        guild.voiceStates.cache.get(message.author.id) ??
+        guild.members.cache.get(message.author.id)?.voice;
+      const channelId = state?.channelId;
+      if (!channelId) continue;
+      const channel = guild.channels.cache.get(channelId);
+      if (channel && channel.isVoiceBased()) {
+        target = { guild, channelId, channelName: channel.name };
+        break;
+      }
+    }
+    // Si no está conectado, intenta un canal mencionado por nombre.
+    if (!target && message.inGuild() && message.guild) {
+      const named = [...message.guild.channels.cache.values()].find(
+        (channel) =>
+          channel.isVoiceBased() &&
+          message.content.toLowerCase().includes(channel.name.toLowerCase()),
+      );
+      if (named) target = { guild: message.guild, channelId: named.id, channelName: named.name };
+    }
+    if (!target) {
+      await message.reply({
+        content: 'No te veo en un canal de voz. Entra a uno o dime el nombre del canal y caigo.',
+        allowedMentions: { parse: [] },
+      });
+      return true;
+    }
+    if (!isAdmin(settings.access, message.author.id)) {
+      await message.reply({ content: 'Solo un admin puede pedirme que entre al canal de voz.', allowedMentions: { parse: [] } });
+      return true;
+    }
+    try {
+      const current = deps.voice.status(target.guild.id);
+      if (current?.channelId === target.channelId) {
+        await message.reply({ content: `Ya estoy en **${target.channelName}**, te escucho.`, allowedMentions: { parse: [] } });
+        return true;
+      }
+      await deps.voice.join(target.guild, target.channelId, { listen: true });
+      await message.reply({ content: `Ya estoy en **${target.channelName}**, te escucho.`, allowedMentions: { parse: [] } });
+    } catch (error) {
+      await message.reply({
+        content: error instanceof Error ? `No pude entrar: ${error.message}` : 'No pude entrar al canal de voz.',
+        allowedMentions: { parse: [] },
+      });
+    }
+    return true;
+  }
+
   if (!message.inGuild() || !message.guild) return false;
   const content = message.content;
   const wantsSound = /\b(?:pon|poner|haz|toca|reproduce)\b[\s\S]{0,25}\b(?:sonido|soundboard|efecto)\b/i.test(
