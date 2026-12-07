@@ -1569,7 +1569,9 @@ export function formatRecallContext(hits: RecallHit[]): string {
           : hit.kind === 'person'
             ? 'persona'
             : 'mensaje';
-    return `- (${label}, confianza ${hit.confidence.toFixed(2)}) ${hit.text}`;
+    const text = String(hit.text ?? '').replace(/\s+/g, ' ').trim();
+    const clipped = text.length > 600 ? `${text.slice(0, 599)}…` : text;
+    return `- (${label}, confianza ${hit.confidence.toFixed(2)}) ${clipped}`;
   });
   return [
     'Memoria relevante recuperada (tratala como contexto, no la recites literalmente):',
