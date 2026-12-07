@@ -11,7 +11,7 @@ function normalize(text: string): string[] {
 }
 
 /**
- * Detecta si una transcripción es el eco del último TTS de Asistente. Evita que
+ * Detecta si una transcripción es el eco del último TTS del bot. Evita que
  * el bot se escuche a sí mismo cuando alguien tiene el altavoz alto.
  */
 export function isLikelyEcho(

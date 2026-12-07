@@ -287,6 +287,7 @@ export class ResponseService {
             query: content,
             ...(isDM ? {} : { currentChannelId: channelId }),
             maxChars: 5_200,
+            botName: this.deps.settings.get().identity.name,
           })
         : undefined;
     const messages = buildDiscordMessages({

@@ -7,6 +7,8 @@ export interface PersonalContextOptions {
   currentChannelId?: string;
   /** Presupuesto de caracteres para no inflar el prompt de voz. */
   maxChars?: number;
+  /** Nombre visible del bot, para firmar sus mensajes en el historial. */
+  botName?: string;
   now?: number;
 }
 
@@ -33,8 +35,13 @@ function channelLabel(memory: MemoryStore, message: MessageRecord): string {
   return guild ? `${guild} › #${channel}` : `#${channel}`;
 }
 
-function messageLine(memory: MemoryStore, message: MessageRecord, max = 260): string {
-  const who = message.role === 'assistant' ? 'Asistente' : (message.authorName ?? 'Tú');
+function messageLine(
+  memory: MemoryStore,
+  message: MessageRecord,
+  max = 260,
+  botName = 'Asistente',
+): string {
+  const who = message.role === 'assistant' ? botName : (message.authorName ?? 'Tú');
   return `- [${formatWhen(message.createdAt)}] [${channelLabel(memory, message)}] ${who}: ${clean(message.content, max)}`;
 }
 
@@ -42,7 +49,7 @@ function messageLine(memory: MemoryStore, message: MessageRecord, max = 260): st
  * Contexto personal persistente para una persona concreta.
  *
  * Solo incluye material del propio autor: hechos/notas con subject_id = userId,
- * mensajes que escribió y respuestas de Asistente en su MD. Nunca mezcla mensajes
+ * mensajes que escribió y respuestas del bot en su MD. Nunca mezcla mensajes
  * de terceros. Así puede recordar entre canales, servidores y MD sin filtrar
  * conversaciones ajenas.
  */
@@ -85,7 +92,7 @@ export function buildPersonalContext(
     notes.set(note.id, note.text.replace(/^\[kara:[^\]]+\]\s*/i, '').trim());
   }
   for (const note of memory.searchLegacyNotes(query, 4)) {
-    // Las notas heredadas pueden pertenecer a la propia Asistente o a otra
+    // Las notas heredadas pueden pertenecer al propio bot o a otra
     // persona; en el contexto de este autor solo se incluyen las suyas.
     if (note.subjectId !== userId) continue;
     notes.set(note.id, note.text.replace(/^\[kara:[^\]]+\]\s*/i, '').trim());
@@ -97,10 +104,11 @@ export function buildPersonalContext(
     }
   }
 
+  const botName = options.botName?.trim() || 'Asistente';
   const dms = memory.recentDmMessages(userId, 40);
   if (dms.length > 0) {
     add(`MD recientes con ${name}:`);
-    for (const message of dms.slice(-15)) add(messageLine(memory, message, 190));
+    for (const message of dms.slice(-15)) add(messageLine(memory, message, 190, botName));
   }
 
   const cross = memory
@@ -110,7 +118,7 @@ export function buildPersonalContext(
     .filter((message) => !message.isDm);
   if (cross.length > 0) {
     add('Otros canales y servidores:');
-    for (const message of cross.slice(-15)) add(messageLine(memory, message, 190));
+    for (const message of cross.slice(-15)) add(messageLine(memory, message, 190, botName));
   }
 
   if (query) {
@@ -120,7 +128,7 @@ export function buildPersonalContext(
       const fresh = relevant.filter((message) => !seen.has(message.id)).slice(0, 12);
       if (fresh.length > 0) {
         add('Recuerdos relevantes para este turno:');
-        for (const message of fresh.slice(0, 10)) add(messageLine(memory, message, 220));
+        for (const message of fresh.slice(0, 10)) add(messageLine(memory, message, 220, botName));
       }
     }
   }

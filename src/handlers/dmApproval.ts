@@ -31,7 +31,7 @@ export function parseDmApprovalReply(content: string): DmApprovalVerdict {
 }
 
 /**
- * Procesa respuestas del owner a una solicitud de MD de Asistente.
+ * Procesa respuestas del owner a una solicitud de MD del bot.
  * Formatos: responder al mensaje con 'sí'/'no', escribir 'sí <código>',
  * o un 'sí'/'no' cuando solo hay una solicitud pendiente.
  */
@@ -97,7 +97,7 @@ export async function handleDmApprovalReply(
       channelId: sent.channelId,
       guildId: undefined,
       userId: deps.client.user?.id ?? 'bot',
-      authorName: 'Asistente',
+      authorName: deps.client.user?.username ?? 'bot',
       role: 'assistant',
       content: approval.content,
       isDm: true,
@@ -105,7 +105,7 @@ export async function handleDmApprovalReply(
     deps.memory.resolveDmApproval(approval.id, 'sent', message.author.id);
     await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'sent');
     deps.memory.audit({
-      actor: 'Asistente',
+      actor: deps.client.user?.username ?? 'bot',
       action: 'agent.send_dm',
       target: sent.id,
       detail: { userId: approval.targetUserId, approvalId: approval.id, approvedBy: message.author.id },
@@ -224,14 +224,14 @@ export async function handleDmApprovalButton(
       channelId: sent.channelId,
       guildId: undefined,
       userId: deps.client.user?.id ?? 'bot',
-      authorName: 'Asistente',
+      authorName: deps.client.user?.username ?? 'bot',
       role: 'assistant',
       content: approval.content,
       isDm: true,
     });
     deps.memory.resolveDmApproval(approval.id, 'sent', interaction.user.id);
     deps.memory.audit({
-      actor: 'Asistente',
+      actor: deps.client.user?.username ?? 'bot',
       action: 'agent.send_dm',
       target: sent.id,
       detail: {

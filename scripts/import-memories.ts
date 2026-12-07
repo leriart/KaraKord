@@ -16,7 +16,11 @@ import { MemoryStore } from '../src/memory/store.js';
  */
 
 const MAX_FACTS = Number(process.env.IMPORT_MAX_FACTS ?? 4000);
-const source = process.argv[2] ?? '/root/.openclaw/workspace-kara';
+const source = process.argv[2];
+if (!source) {
+  console.error('Uso: npx tsx scripts/import-memories.ts <directorio>');
+  process.exit(1);
+}
 const config = loadConfig();
 const db = new Db(config.memoryPath);
 const memory = new MemoryStore(db, new EmbeddingService({ model: 'local-import', dim: 256 }), {

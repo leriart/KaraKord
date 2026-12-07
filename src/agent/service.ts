@@ -445,6 +445,7 @@ export class AgentService {
             query: event.goal ?? event.reason ?? '',
             ...(event.channelId ? { currentChannelId: event.channelId } : {}),
             maxChars: 4_500,
+            botName: settings.identity.name,
           })
         : undefined;
     const relationship = event.userId

@@ -50,7 +50,7 @@ const TAB_META = {
   settings: ['Identidad', 'Nombre, tono, personalidad y comportamiento en el chat.'],
   humanity: ['Humanidad', 'Ritmo, atención, iniciativa, relación, acciones, voz y divulgación.'],
   access: ['Acceso', 'Servidores, DMs y personas con permisos.'],
-  dms: ['Mensajes directos', 'Conversaciones privadas de Asistente, en solo lectura, para supervisión.'],
+  dms: ['Mensajes directos', 'Conversaciones privadas del bot, en solo lectura, para supervisión.'],
   channels: ['Canales', 'Política de participación por canal.'],
   memory: ['Memoria', 'Hechos, personas, resúmenes y búsqueda.'],
   capabilities: ['Capacidades', 'Herramientas, propuestas y ejecuciones.'],
@@ -1061,7 +1061,7 @@ async function renderAccess(main) {
   main.innerHTML = `
     <div class="panel">
       <h2>Acceso y whitelists</h2>
-      <p class="hint">Solo los servidores y usuarios autorizados pueden interactuar. Los usuarios de la whitelist de DM pueden recibir y enviar mensajes con Asistente por privado; los owners/admins siempre pueden. Un guild fuera de la whitelist se ignora por completo.</p>
+      <p class="hint">Solo los servidores y usuarios autorizados pueden interactuar. Los usuarios de la whitelist de DM pueden recibir y enviar mensajes con el bot por privado; los owners/admins siempre pueden. Un guild fuera de la whitelist se ignora por completo.</p>
       <form data-form="access" class="stack">
         <div class="grid two">
           <label class="field"><span>Política de servidores</span>
@@ -1129,7 +1129,7 @@ async function renderDms(main) {
             <div class="dm-row-top"><strong>${esc(conversation.partnerDisplayName || conversation.partnerUsername || conversation.partnerName || conversation.partnerId || 'Desconocido')}</strong><span class="pill ${conversation.allowed ? 'ok' : 'warn'}">${conversation.allowed ? 'permitido' : 'sin permiso'}</span></div>
             <div class="dm-meta mono">${esc(conversation.partnerId || conversation.channelId)}</div>
             <div class="dm-meta">${fmtTime(conversation.lastAt)} · ${conversation.messages} mensajes</div>
-            <div class="dm-preview">${conversation.lastRole === 'assistant' ? 'Asistente: ' : ''}${esc(conversation.lastPreview)}</div>
+            <div class="dm-preview">${conversation.lastRole === 'assistant' ? esc(state.identityName ?? 'Bot') + ': ' : ''}${esc(conversation.lastPreview)}</div>
           </button>`).join('') || '<div class="empty">Todavía no hay mensajes directos.</div>'}
         </div>
         <div id="dm-thread" class="dm-thread"><div class="empty">Elige una conversación.</div></div>
@@ -1199,7 +1199,7 @@ async function loadDmThread(channelId, options = {}) {
     </div>
     <div class="dm-messages">
       ${messages.map((message) => `<div class="dm-msg ${message.role === 'assistant' ? 'bot' : 'human'}">
-        <div class="dm-msg-meta">${esc(message.role === 'assistant' ? 'Asistente' : message.authorName || 'Persona')} · ${fmtTime(message.createdAt)}</div>
+        <div class="dm-msg-meta">${esc(message.role === 'assistant' ? (state.identityName ?? 'Bot') : message.authorName || 'Persona')} · ${fmtTime(message.createdAt)}</div>
         <div class="dm-msg-text">${esc(message.content)}</div>
       </div>`).join('') || '<div class="empty">Sin mensajes guardados.</div>'}
     </div>`;

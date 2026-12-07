@@ -1854,6 +1854,7 @@ export class VoiceManager {
             // persona pregunta por algo dicho hace varios minutos, no debe
             // depender solo de los últimos 12 mensajes del prompt.
             maxChars: 5_200,
+            botName: this.deps.settings.get().identity.name,
           })
         : undefined;
       const globalContext = (() => {

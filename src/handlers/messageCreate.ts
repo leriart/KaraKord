@@ -471,7 +471,7 @@ export async function handleMessageCreate(
     return;
   }
 
-  // Aprobación de MD: el owner responde "sí"/"no" a una solicitud de Asistente.
+  // Aprobación de MD: el owner responde "sí"/"no" a una solicitud del bot.
   // Se procesa antes que la conversación normal para no mezclarlo con el chat.
   if (isDM && settings.access.ownerUsers.includes(message.author.id)) {
     const handled = await handleDmApprovalReply(
@@ -1271,7 +1271,7 @@ export async function handleMessageCreate(
   const turnAbort = new AbortController();
   if (deps.bursts) deps.bursts.activate(burstKey, turnAbort);
 
-  // Si el autor sigue escribiendo, espera un poco a que termine para que Asistente
+  // Si el autor sigue escribiendo, espera un poco a que termine para que el bot
   // pueda leer el mensaje completo. Si no termina en 3 s, responde igual.
   if (deps.typingTracker) {
     const typingDeadline = Date.now() + 3_000;
