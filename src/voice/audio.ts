@@ -146,6 +146,12 @@ export interface SpeechDetection {
   noiseFloor?: number;
   /** Umbral adaptativo usado para separar voz de ruido. */
   threshold?: number;
+  /** Motor que tomó la decisión: RMS propio o Silero. */
+  provider?: 'rms' | 'silero';
+  /** Milisegundos de voz detectados. */
+  speechMs?: number;
+  /** Duración del segmento de voz más largo. */
+  longestSpeechMs?: number;
 }
 
 export function detectSpeech(

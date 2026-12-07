@@ -33,6 +33,8 @@ import { createBuiltinCapabilities } from './capabilities/builtin.js';
 import { TtsService } from './voice/tts.js';
 import { SttService } from './voice/stt.js';
 import { VoiceManager } from './voice/manager.js';
+import { warmupSileroVad } from './voice/sileroVad.js';
+import { warmupSmartTurn } from './voice/smartTurn.js';
 import { createDashboard } from './dashboard/server.js';
 import { applyNickname } from './actions/nickname.js';
 
@@ -198,6 +200,14 @@ async function main(): Promise<void> {
     webhook: config.alerts.webhook,
     version: VERSION,
   });
+
+  // Precalienta los modelos de audio fuera del primer turno de voz.
+  void warmupSileroVad().catch((error) =>
+    logger.warn({ err: error }, 'No se pudo precalentar Silero VAD'),
+  );
+  void warmupSmartTurn(config.stt.smartTurnModel).catch((error) =>
+    logger.warn({ err: error }, 'No se pudo precalentar Smart Turn'),
+  );
 
   const agent = new AgentService({
     client,

@@ -34,6 +34,9 @@ import { analyzeStyle, formatStyle } from '../util/style.js';
 import { sha256 } from '../util/text.js';
 import { sleep, withTimeout } from '../util/async.js';
 import { PcmAccumulator, detectSpeech, preprocessPcm, shouldBargeIn, writeWav } from './audio.js';
+import { detectSpeechSilero } from './sileroVad.js';
+import { predictTurnComplete } from './smartTurn.js';
+import { isLikelyEcho } from './echo.js';
 import { MusicLibrary } from './music.js';
 import { runCommand } from './process.js';
 import { detectStyle, type SpeechStyle } from './prosody.js';
@@ -142,6 +145,11 @@ interface VoiceSession {
   dmExpectations: Map<string, number>;
   /** Respuesta adelantada mientras la persona todavía está hablando. */
   speculation?: VoiceSpeculation;
+  /** Último texto reproducido por TTS, para descartar eco del propio bot. */
+  lastSpokenText?: string;
+  lastSpokenAt?: number;
+  /** Parciales de STT por hablante para confirmar barge-in real. */
+  bargePartial: Map<string, string>;
 }
 
 export interface VoiceStatus {
@@ -241,6 +249,7 @@ export class VoiceManager {
       timeline: new VoiceTimeline({ maxTurns: 100, maxDirectMessages: 30 }),
       turnEpoch: 0,
       dmExpectations: new Map(),
+      bargePartial: new Map(),
     };
     this.sessions.set(guild.id, session);
     connection.receiver.speaking.on('start', session.speakingListener);
@@ -583,14 +592,17 @@ export class VoiceManager {
       const result = await speakIncrementally({
         chunks,
         maxBuffered: 2,
-        synthesize: (text) =>
-          this.deps.tts.synthesize(
+        synthesize: async (text) => {
+          session.lastSpokenText = text;
+          session.lastSpokenAt = Date.now();
+          return this.deps.tts.synthesize(
             text,
             undefined,
             prosody
               ? { style: plan?.style, speed: plan?.speed, prosody: true }
               : {},
-          ),
+          );
+        },
         play: async (audio) => {
           if (cancelled()) return;
           await this.playResourceAndWait(session, audio.path, audio.durationMs);
@@ -988,6 +1000,7 @@ export class VoiceManager {
     const liveStt = this.deps.stt.streamingEnabled
       ? this.deps.stt.openStream({
           onPartial: (text: string) => {
+            session.bargePartial?.set(userId, text);
             this.deps.logger.debug(
               { userId, chars: text.length, text: text.slice(0, 120) },
               'STT parcial',
@@ -1074,18 +1087,39 @@ export class VoiceManager {
   private scheduleBargeIn(session: VoiceSession, userId: string): void {
     if (session.bargeTimers.has(userId)) return;
     if (session.player.state.status !== AudioPlayerStatus.Playing) return;
-    const timer = setTimeout(() => {
-      session.bargeTimers.delete(userId);
-      if (session.player.state.status !== AudioPlayerStatus.Playing) return;
-      this.deps.logger.debug(
-        { guildId: session.guildId, userId },
-        'Barge-in confirmado: el bot se calla',
+    const startedAt = Date.now();
+    const check = (): void => {
+      if (!session.bargeTimers.has(userId)) return;
+      if (session.player.state.status !== AudioPlayerStatus.Playing) {
+        session.bargeTimers.delete(userId);
+        return;
+      }
+      const partial = session.bargePartial?.get(userId)?.trim() ?? '';
+      const substantive = partial.length >= 3 && !/^(?:eh|uh|ah|oh|hm|hmm|mmm|aja|ajam)$/i.test(partial);
+      const echo = isLikelyEcho(
+        partial,
+        session.lastSpokenText,
+        Date.now() - (session.lastSpokenAt ?? 0),
       );
-      session.speechEpoch += 1;
-      session.turnEpoch += 1;
-      session.player.stop(true);
-      this.deps.metrics.counter('karakord_voice_barge_in_total');
-    }, VOICE_BARGE_IN_GRACE_MS);
+      if (substantive && !echo) {
+        session.bargeTimers.delete(userId);
+        this.deps.logger.debug(
+          { guildId: session.guildId, userId, partial: partial.slice(0, 80) },
+          'Barge-in confirmado: el bot se calla',
+        );
+        session.speechEpoch += 1;
+        session.turnEpoch += 1;
+        session.player.stop(true);
+        this.deps.metrics.counter('karakord_voice_barge_in_total');
+        return;
+      }
+      if (Date.now() - startedAt < 900) {
+        session.bargeTimers.set(userId, setTimeout(check, 250));
+      } else {
+        session.bargeTimers.delete(userId);
+      }
+    };
+    const timer = setTimeout(check, VOICE_BARGE_IN_GRACE_MS);
     timer.unref?.();
     session.bargeTimers.set(userId, timer);
   }
@@ -1098,6 +1132,7 @@ export class VoiceManager {
     if (userId !== this.deps.client.user?.id) {
       session.timeline.stopSpeaking(userId, Date.now());
     }
+    session.bargePartial?.delete(userId);
     const timer = session.bargeTimers.get(userId);
     if (!timer) return;
     clearTimeout(timer);
@@ -1365,6 +1400,36 @@ export class VoiceManager {
     return reply;
   }
 
+  private async detectSpeechForUtterance(
+    accumulator: PcmAccumulator,
+    voiceSettings: { minRms: number; minSpeechRatio: number },
+  ) {
+    try {
+      const silero = await detectSpeechSilero(accumulator.toBuffer(), {
+        threshold: 0.5,
+        minSpeechMs: 120,
+      });
+      this.deps.logger.debug(
+        {
+          provider: silero.provider,
+          speech: silero.speech,
+          durationMs: silero.durationMs,
+          speechMs: Math.round(silero.speechMs ?? 0),
+          longestSpeechMs: Math.round(silero.longestSpeechMs ?? 0),
+          rms: Number(silero.rms.toFixed(4)),
+        },
+        'VAD analizado',
+      );
+      return silero;
+    } catch (error) {
+      this.deps.logger.warn({ err: error }, 'Silero VAD falló; se usa el VAD RMS de respaldo');
+      return detectSpeech(accumulator, {
+        minRms: voiceSettings.minRms,
+        minSpeechRatio: voiceSettings.minSpeechRatio,
+      });
+    }
+  }
+
   private async processUtterance(
     session: VoiceSession,
     userId: string,
@@ -1376,10 +1441,7 @@ export class VoiceManager {
     const voiceSettings = runtime.voice;
     // El VAD trabaja sobre el audio crudo para no amplificar ruido de fondo.
     // El STT por lotes sí recibe el audio limpio y normalizado.
-    const speech = detectSpeech(accumulator, {
-      minRms: voiceSettings.minRms,
-      minSpeechRatio: voiceSettings.minSpeechRatio,
-    });
+    const speech = await this.detectSpeechForUtterance(accumulator, voiceSettings);
     let liveTranscript: StreamingSttResult | null = null;
     if (!speech.speech) {
       // El VAD local es conservador y puede descartar micrófonos bajos o con
@@ -1406,6 +1468,7 @@ export class VoiceManager {
       );
     }
     session.processing += 1;
+    const sttStartedAt = Date.now();
     const wavPath = join(this.mediaDir, `${session.guildId}-${userId}-${Date.now()}.wav`);
     try {
       const pcm = preprocessPcm(accumulator.toBuffer(), {
@@ -1430,8 +1493,19 @@ export class VoiceManager {
       // cierre temprano del turno; el texto que se usa para responder sale del
       // proveedor por lotes (Abacus/Gemini).
       const preferBatchFinal = this.deps.config.stt.streamingFinal === false;
+      const fastFinalEnabled = this.deps.config.stt.streamingFastFinal !== false;
+      const fastConfidence = this.deps.config.stt.streamingFastConfidence ?? 0.9;
+      const fastFinalEligible = Boolean(
+        preferBatchFinal &&
+          fastFinalEnabled &&
+          streamingUsable &&
+          live &&
+          live.confidence >= fastConfidence &&
+          live.text.trim().length >= 4 &&
+          live.text.trim().length <= 140,
+      );
       let transcript: SttResult;
-      if (streamingUsable && live && !preferBatchFinal) {
+      if (streamingUsable && live && (!preferBatchFinal || fastFinalEligible)) {
         transcript = {
           text: live.text,
           language: this.deps.config.stt.language,
@@ -1439,9 +1513,15 @@ export class VoiceManager {
           provider: live.provider,
         };
         this.deps.metrics.counter('karakord_voice_streaming_stt_total');
+        if (fastFinalEligible) this.deps.metrics.counter('karakord_voice_streaming_fast_final_total');
         this.deps.logger.debug(
-          { userId, confidence: Number(live.confidence.toFixed(2)), latencyMs: live.latencyMs },
-          'STT en streaming usado',
+          {
+            userId,
+            confidence: Number(live.confidence.toFixed(2)),
+            latencyMs: live.latencyMs,
+            fastFinal: fastFinalEligible,
+          },
+          fastFinalEligible ? 'STT streaming final rápido' : 'STT en streaming usado',
         );
       } else {
         if (streamingTranscript) {
@@ -1478,7 +1558,8 @@ export class VoiceManager {
           session.transcribing = Math.max(0, session.transcribing - 1);
         }
       }
-      this.deps.metrics.observe('karakord_stt_latency_ms', transcript.latencyMs, { provider: transcript.provider });
+      const sttMs = Math.max(0, Date.now() - sttStartedAt);
+      this.deps.metrics.observe('karakord_stt_latency_ms', sttMs, { provider: transcript.provider });
       this.deps.metrics.counter('karakord_voice_utterances_total');
       if (!transcript.text) return;
       if (isLikelyNoiseTranscript(transcript.text)) {
@@ -1517,6 +1598,19 @@ export class VoiceManager {
       const soloCall = humanParticipants === 1;
       const kind = classifyUserUtterance(query);
       const backchannel = isBackchannelTranscript(query);
+      if (
+        isLikelyEcho(
+          query,
+          session.lastSpokenText,
+          Date.now() - (session.lastSpokenAt ?? 0),
+        )
+      ) {
+        this.deps.logger.debug(
+          { userId, text: query.slice(0, 120) },
+          'Transcripción descartada por eco del TTS',
+        );
+        return;
+      }
       // La actividad de voz de Discord llega con userId; lo resolvemos a la
       // persona real para que el modelo sepa quién está hablando.
       const member =
@@ -1592,9 +1686,28 @@ export class VoiceManager {
 
       // El cierre del stream ya aportó 450 ms de silencio; con texto listo no
       // hace falta volver a esperar el quietMs completo del modo por lotes.
-      const quietMs = streamingTranscript
-        ? Math.min(voiceSettings.turnQuietMs, VOICE_STREAMING_TURN_QUIET_MS)
-        : voiceSettings.turnQuietMs;
+      const smartTurn = await predictTurnComplete(accumulator.toBuffer(), {
+        enabled: this.deps.config.stt.smartTurnEnabled,
+        modelPath: this.deps.config.stt.smartTurnModel,
+        timeoutMs: 800,
+      }).catch(() => null);
+      if (smartTurn) {
+        this.deps.logger.debug(
+          {
+            userId,
+            complete: smartTurn.complete,
+            probability: Number(smartTurn.probability.toFixed(3)),
+            durationMs: smartTurn.durationMs,
+          },
+          'Smart Turn',
+        );
+      }
+      const smartComplete = Boolean(smartTurn?.complete && smartTurn.probability >= 0.65);
+      const quietMs = smartComplete
+        ? 200
+        : streamingTranscript
+          ? Math.min(voiceSettings.turnQuietMs, VOICE_STREAMING_TURN_QUIET_MS)
+          : voiceSettings.turnQuietMs;
       const floor = planVoiceFloor({
         now: Date.now(),
         addressed,
@@ -1632,7 +1745,7 @@ export class VoiceManager {
       // Si es una llamada dirigida y no hay otro hablante, no se agrega espera.
       const alreadyQuiet =
         Boolean(streamingTranscript) &&
-        (addressed || soloCall) &&
+        (addressed || soloCall || smartComplete) &&
         session.timeline.activeSpeakers().length === 0 &&
         session.transcribing === 0;
       const ready = alreadyQuiet
@@ -1881,7 +1994,7 @@ export class VoiceManager {
           paragraphMode: true,
           maxChars: 320,
           eagerFirstChunk: true,
-          firstMinChars: 8,
+          firstMinChars: 6,
         });
         botSpeechStartedAtRef = Date.now();
         const playback = this.speakStreamed(session, queue, speechPlan, epoch);
@@ -1981,6 +2094,8 @@ export class VoiceManager {
       const leaveRequested = /\[\[\s*(?:leave|voice_leave|salir)\s*\]\]/i.test(reply.text);
       const spokenReply = cleanVoiceReply(reply.text);
       if (!spokenReply && !leaveRequested) return;
+      session.lastSpokenText = spokenReply;
+      session.lastSpokenAt = Date.now();
       const botMessageId = newId('voice_bot');
       await this.deps.memory.recordMessage({
         id: botMessageId,
@@ -2036,6 +2151,7 @@ export class VoiceManager {
           userId,
           authorName,
           ms: reply.latencyMs,
+          sttMs,
           streamed: streamingHandled,
           firstAudioMs,
           turnLatencyMs,

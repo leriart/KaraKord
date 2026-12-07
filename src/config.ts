@@ -180,6 +180,13 @@ export const envSchema = z.object({
   KARAKORD_STT_STREAMING_TIMEOUT_MS: intFromEnv(1500, 200),
   /** Si es false, el streaming solo aporta parciales y cierre de turno; el texto final viene del STT por lotes. */
   KARAKORD_STT_STREAMING_FINAL: boolFromEnv.default(true),
+  /** Si el streaming tiene alta confianza, usarlo como final aunque streamingFinal=false. */
+  KARAKORD_STT_STREAMING_FAST_FINAL: boolFromEnv.default(true),
+  /** Confianza mínima para el final rápido de Sherpa. */
+  KARAKORD_STT_STREAMING_FAST_CONFIDENCE: numberFromEnv(0.9).pipe(z.number().max(1)),
+  /** Smart Turn v3: modelo semántico de fin de turno. */
+  KARAKORD_SMART_TURN_ENABLED: boolFromEnv.default(true),
+  KARAKORD_SMART_TURN_MODEL: z.string().default('./models/smart-turn-v3.2-cpu.onnx'),
 
   // --- Voz: canal ---
   KARAKORD_VOICE_ENABLED: boolFromEnv.default(false),
@@ -274,6 +281,10 @@ export interface SttConfig {
   readonly streamingMinConfidence?: number;
   readonly streamingTimeoutMs?: number;
   readonly streamingFinal?: boolean;
+  readonly streamingFastFinal?: boolean;
+  readonly streamingFastConfidence?: number;
+  readonly smartTurnEnabled?: boolean;
+  readonly smartTurnModel?: string;
 }
 
 export type AiProvider = 'openclaw' | 'openai-compatible' | 'anthropic';
@@ -565,6 +576,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       streamingMinConfidence: raw.KARAKORD_STT_STREAMING_MIN_CONFIDENCE,
       streamingTimeoutMs: raw.KARAKORD_STT_STREAMING_TIMEOUT_MS,
       streamingFinal: raw.KARAKORD_STT_STREAMING_FINAL,
+      streamingFastFinal: raw.KARAKORD_STT_STREAMING_FAST_FINAL,
+      streamingFastConfidence: raw.KARAKORD_STT_STREAMING_FAST_CONFIDENCE,
+      smartTurnEnabled: raw.KARAKORD_SMART_TURN_ENABLED,
+      smartTurnModel: raw.KARAKORD_SMART_TURN_MODEL,
     },
     voice: {
       enabled: raw.KARAKORD_VOICE_ENABLED,
