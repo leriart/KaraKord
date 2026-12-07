@@ -41,6 +41,7 @@ function ttsConfig(overrides: Partial<TtsConfig> = {}): TtsConfig {
     edgeRate: '+5%',
     httpUrl: 'http://tts.local/speak',
     httpModel: 'tts-1',
+    supertonicSpeed: 1.2,
     ffmpeg: 'ffmpeg',
     ffprobe: 'ffprobe',
     ...overrides,

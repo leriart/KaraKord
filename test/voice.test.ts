@@ -40,6 +40,7 @@ function ttsConfig(overrides: Partial<TtsConfig> = {}): TtsConfig {
     edgeRate: '+5%',
     httpUrl: 'http://tts.local/speak',
     httpModel: 'tts-1',
+    supertonicSpeed: 1.2,
     ffmpeg: 'ffmpeg',
     ffprobe: 'ffprobe',
     ...overrides,
@@ -132,7 +133,7 @@ describe('TtsService', () => {
     const result = await service.synthesize('Hola, ¿cómo estás?', undefined, {
       style: 'excited',
     });
-    expect(body).toMatchObject({ voice: 'F1', lang: 'es', speed: 0.8 });
+    expect(body).toMatchObject({ voice: 'F1', lang: 'es', speed: 1.2 });
     expect(String(body.text)).toContain('Hola');
     expect(result.provider).toBe('supertonic');
     expect(calls.some((args) => args.some((arg) => arg.includes('volumedetect')))).toBe(true);

@@ -1970,6 +1970,7 @@ export class VoiceManager {
               kind,
             },
             session.speechPlan,
+            this.deps.config.tts.supertonicSpeed,
           )
         : undefined;
       if (speechPlan) {

@@ -47,7 +47,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '14';
+const TTS_PIPELINE_VERSION = '15';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 /** Supertonic no acepta velocidades menores a 0.7. */
@@ -88,7 +88,7 @@ export class TtsService {
     const voice = overrideVoice ?? config.voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -435,7 +435,10 @@ export class TtsService {
     speedOverride?: number,
   ): Promise<Buffer> {
     const base = (config.supertonicUrl ?? 'http://127.0.0.1:2710').replace(/\/+$/, '');
-    const speed = Math.max(SUPERTONIC_MIN_SPEED, speedOverride ?? 0.8);
+    const speed = Math.max(
+      SUPERTONIC_MIN_SPEED,
+      Math.min(2.0, speedOverride ?? config.supertonicSpeed ?? 1.2),
+    );
     // Un suspiro ocasional ayuda a que "cansada" no suene solo más lento.
     const expressive =
       speechStyle === 'tired' && !/<sigh>/i.test(text) ? `<sigh> ${text}` : text;
