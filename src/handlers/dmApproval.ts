@@ -65,6 +65,7 @@ export async function handleDmApprovalReply(
   const name = approval.targetName ?? approval.targetUserId;
   if (verdict === 'deny') {
     deps.memory.resolveDmApproval(approval.id, 'denied', message.author.id);
+    await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'denied');
     await message
       .reply({ content: 'Ok, no le escribo.', allowedMentions: { parse: [] } })
       .catch((error: unknown) =>
@@ -76,6 +77,7 @@ export async function handleDmApprovalReply(
   const target = await deps.client.users.fetch(approval.targetUserId).catch(() => null);
   if (!target) {
     deps.memory.resolveDmApproval(approval.id, 'failed', message.author.id, 'usuario no encontrado');
+    await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'failed');
     await message
       .reply({
         content: 'No encontré a esa persona en Discord; no pude enviarle el MD.',
@@ -101,6 +103,7 @@ export async function handleDmApprovalReply(
       isDm: true,
     });
     deps.memory.resolveDmApproval(approval.id, 'sent', message.author.id);
+    await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'sent');
     deps.memory.audit({
       actor: 'Asistente',
       action: 'agent.send_dm',
@@ -113,6 +116,7 @@ export async function handleDmApprovalReply(
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 300) : 'error de Discord';
     deps.memory.resolveDmApproval(approval.id, 'failed', message.author.id, detail);
+    await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'failed');
     await message
       .reply({
         content: 'No pude enviarle el MD; revisa que siga compartiendo un servidor conmigo.',
@@ -121,6 +125,20 @@ export async function handleDmApprovalReply(
       .catch(() => undefined);
   }
   return true;
+}
+
+async function replaceWithResolved(
+  channel: Message["channel"] | null,
+  messageId: string | undefined,
+  approval: { id: string; targetUserId: string; targetName?: string; content: string; reason?: string },
+  status: "sent" | "denied" | "failed",
+): Promise<void> {
+  if (!channel || !messageId || !("messages" in channel)) return;
+  const target = await channel.messages.fetch(messageId).catch(() => null);
+  if (!target) return;
+  await target
+    .edit({ embeds: [resolvedEmbed(approval, status)], components: [] })
+    .catch(() => undefined);
 }
 
 function resolvedEmbed(
@@ -179,7 +197,9 @@ export async function handleDmApprovalButton(
     deps.memory.resolveDmApproval(approval.id, 'denied', interaction.user.id);
     await interaction
       .update({ embeds: [resolvedEmbed(approval, 'denied')], components: [] })
-      .catch(() => undefined);
+      .catch(async () => {
+        await replaceWithResolved(interaction.channel, approval.requestMessageId, approval, 'denied');
+      });
     return true;
   }
 
@@ -188,7 +208,9 @@ export async function handleDmApprovalButton(
     deps.memory.resolveDmApproval(approval.id, 'failed', interaction.user.id, 'usuario no encontrado');
     await interaction
       .update({ embeds: [resolvedEmbed(approval, 'failed')], components: [] })
-      .catch(() => undefined);
+      .catch(async () => {
+        await replaceWithResolved(interaction.channel, approval.requestMessageId, approval, 'failed');
+      });
     return true;
   }
 
@@ -221,13 +243,17 @@ export async function handleDmApprovalButton(
     });
     await interaction
       .update({ embeds: [resolvedEmbed(approval, 'sent')], components: [] })
-      .catch(() => undefined);
+      .catch(async () => {
+        await replaceWithResolved(interaction.channel, approval.requestMessageId, approval, 'sent');
+      });
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 300) : 'error de Discord';
     deps.memory.resolveDmApproval(approval.id, 'failed', interaction.user.id, detail);
     await interaction
       .update({ embeds: [resolvedEmbed(approval, 'failed')], components: [] })
-      .catch(() => undefined);
+      .catch(async () => {
+        await replaceWithResolved(interaction.channel, approval.requestMessageId, approval, 'failed');
+      });
   }
   return true;
 }
