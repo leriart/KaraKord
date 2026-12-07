@@ -821,8 +821,18 @@ export async function handleMessageCreate(
   // En una conversación ya abierta, 90 s de silencio se sienten como un corte.
   // El cooldown largo queda para intervenciones proactivas; si la misma
   // persona sigue con algo sustantivo, basta una pausa breve.
+  // Un sticker, una imagen o un emoji propio también son contenido: si la
+  // misma persona sigue la charla con eso, no es una intervención proactiva.
+  const stickerCount =
+    (message.stickers?.size ?? 0) +
+    ((message as unknown as { stickerItems?: { size?: number } }).stickerItems?.size ?? 0);
+  const hasCustomEmoji = /<a?:[a-zA-Z0-9_]+:\d+>/.test(rawText);
+  const hasVisualContent =
+    stickerCount > 0 || message.attachments.size > 0 || hasCustomEmoji;
   const conversationFollowUp =
-    continuingConversation && !looksLikeClosure(rawText) && rawText.trim().length >= 3;
+    continuingConversation &&
+    !looksLikeClosure(rawText) &&
+    (rawText.trim().length >= 3 || hasVisualContent);
   const effectiveReplyCooldownMs = conversationFollowUp
     ? Math.min(settings.participation.replyCooldownMs, 6_000)
     : settings.participation.replyCooldownMs;
@@ -1078,7 +1088,13 @@ export async function handleMessageCreate(
 
   // Un emoji o sticker suelto no es una invitación a conversar. Aunque el
   // juez quiera responder, sin texto sustantivo no se envía nada.
-  if (decision.action === 'reply' && !hardDirect && !hasSubstantiveText(rawText)) {
+  if (
+    decision.action === 'reply' &&
+    !hardDirect &&
+    !hasSubstantiveText(rawText) &&
+    !hasVisualContent &&
+    !conversationFollowUp
+  ) {
     decision = {
       action: 'silent',
       reason: 'mensaje sin texto sustantivo; no se responde a emojis o stickers sueltos',

@@ -43,6 +43,19 @@ export function describeRichContent(message: Message): string[] {
   if (typeof stickers?.values === 'function') {
     for (const sticker of stickers.values()) lines.push('[Sticker] ' + sticker.name);
   }
+  const reactions = (
+    message as unknown as {
+      reactions?: { cache?: { values?: () => Iterable<{ emoji: { name?: string | null }; count?: number }> } };
+    }
+  ).reactions;
+  if (typeof reactions?.cache?.values === 'function') {
+    const summary: string[] = [];
+    for (const reaction of reactions.cache.values()) {
+      const name = reaction.emoji?.name ?? '?';
+      summary.push(name + (reaction.count ? ' x' + reaction.count : ''));
+    }
+    if (summary.length > 0) lines.push('[Reacciones] ' + summary.slice(0, 8).join(' '));
+  }
   const snapshots = (message as unknown as { messageSnapshots?: { values(): Iterable<{ content?: string }> } })
     .messageSnapshots;
   if (snapshots && typeof snapshots.values === 'function') {

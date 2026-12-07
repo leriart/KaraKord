@@ -358,7 +358,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(fake.sent).toHaveLength(1);
   });
 
-  it('no responde a un mensaje que solo trae emoji o sticker', async () => {
+  it('responde a un emoji propio si la misma persona sigue la charla', async () => {
     const { deps } = await buildDeps(['Hola.'], {}, {
       decision: { action: 'reply', reason: 'quiere contestar', score: 0.9 },
     });
@@ -386,6 +386,32 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
       authorId: 'u-sam',
       authorName: 'Sam',
       content: '<:amogus_37:123456789012345679>',
+    });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it('no responde a un emoji suelto de quien no estaba hablando con ella', async () => {
+    const { deps } = await buildDeps(['Hola.'], {}, {
+      decision: { action: 'reply', reason: 'quiere contestar', score: 0.9 },
+    });
+    env.memory.setChannelPolicy('channel-1', 'social');
+    const now = Date.now();
+    env.memory.recordMessage({
+      id: 'b-1',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      userId: '999999999999999999',
+      authorName: 'KaraKord',
+      role: 'assistant',
+      content: 'buenas',
+      createdAt: now - 60_000,
+    });
+    const fake = createFakeMessage({
+      id: 'm-lone-emoji',
+      authorId: 'u-random',
+      authorName: 'Random',
+      content: '😂',
     });
     await handleMessageCreate(fake.message, deps);
     expect(fake.sent).toHaveLength(0);
