@@ -29,7 +29,12 @@ import type { VoiceManager } from '../voice/manager.js';
 import type { SttService } from '../voice/stt.js';
 import { isQuietNow } from '../util/ids.js';
 import { truncate } from '../util/text.js';
-import { extractFacts, type ExtractedFact, type FactPredicate } from '../memory/facts.js';
+import {
+  extractFacts,
+  PREDICATE_LABEL,
+  type ExtractedFact,
+  type FactPredicate,
+} from '../memory/facts.js';
 import { extractCommitments, extractConsentHints, extractProfileHints } from '../human/signals.js';
 import { relationshipDelta } from '../human/feedback.js';
 import { estimateEnergy, moodForEnergy } from '../human/mood.js';
@@ -1437,6 +1442,14 @@ async function extractFactsWithBrain(
     source: 'llm',
     subjectName: message.author.username,
   });
+  const labels = facts.map((fact) => `${PREDICATE_LABEL[fact.predicate]}: ${fact.object}`);
+  const existingNotes = deps.memory.getUser(message.author.id)?.notes ?? '';
+  const merged = new Set(existingNotes.split(' · ').filter(Boolean));
+  for (const label of labels) merged.add(label);
+  deps.memory.setUserNotes(
+    message.author.id,
+    truncate([...merged].slice(-12).join(' · '), 600),
+  );
   deps.logger.debug(
     { userId: message.author.id, channelId: message.channelId, facts: facts.length },
     'Memoria extraída con IA',
