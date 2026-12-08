@@ -70,6 +70,8 @@ async function main(): Promise<void> {
     localDir: './data/memes/templates',
     cacheDir: './data/memes/cache',
     ffmpeg: config.voice.ffmpeg,
+    downloadRemote: true,
+    fetchImpl: fetch,
   });
   const settings = new SettingsService(db, config, memory);
   const webSearch = new WebSearchService({ getConfig: () => settings.get().search });

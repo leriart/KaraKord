@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto';
+import { basename } from 'node:path';
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -2084,7 +2085,7 @@ export class AgentService implements AgentToolPort {
           let sent: { id: string };
           if (meme.kind === 'file' && meme.path) {
             sent = await channel.send({
-              files: [new AttachmentBuilder(meme.path, { name: 'meme.png' })],
+              files: [new AttachmentBuilder(meme.path, { name: basename(meme.path) || 'meme.png' })],
             });
           } else if (meme.url) {
             sent = await channel.send({

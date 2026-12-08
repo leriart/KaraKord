@@ -34,6 +34,7 @@ import { collectQuotedImageParts, enrichMessage } from './attachments.js';
 import { describeMentions } from './mentions.js';
 import { createInvite, createNativePoll, forwardMessage, pinMessage } from './discordActions.js';
 import { isSafeMediaUrl } from './media.js';
+import { avatarRecognitionCues, getAvatarSnapshot, matchImageToAvatar } from './selfImage.js';
 import { referenceContext } from './reference.js';
 import type { SttService } from '../voice/stt.js';
 import { detectStyle, type SpeechStyle } from '../voice/prosody.js';
@@ -71,6 +72,7 @@ export interface ResponseDeps {
   tts?: TtsPort;
   stt?: SttService;
   ffmpeg?: string;
+  fetchImpl?: typeof fetch;
   voice?: VoicePort;
   webSearch?: WebSearchPort;
   /** Herramientas del agente disponibles durante la respuesta. */
@@ -397,7 +399,44 @@ export class ResponseService {
     });
 
     const quotedImages = await collectQuotedImageParts(message);
-    const allImages = [...(options.partsOverride ?? enriched.parts), ...quotedImages.parts].slice(0, 4);
+    const attachedImages = [...(options.partsOverride ?? enriched.parts), ...quotedImages.parts].slice(0, 4);
+    let avatarReference: ChatContentPart | undefined;
+    let selfAvatarNote: string | undefined;
+    const botUser = message.client.user;
+    const avatarUrl =
+      botUser && typeof botUser.displayAvatarURL === 'function'
+        ? botUser.displayAvatarURL({ extension: 'png', size: 256 })
+        : undefined;
+    if (attachedImages.length > 0 && avatarUrl) {
+      for (let index = 0; index < attachedImages.length; index += 1) {
+        const part = attachedImages[index];
+        if (!part || part.type !== 'image') continue;
+        const match = await matchImageToAvatar(part, avatarUrl, {
+          ffmpeg: this.deps.ffmpeg,
+          fetchImpl: this.deps.fetchImpl,
+        });
+        if (match?.matched) {
+          selfAvatarNote =
+            `La imagen ${index + 1} adjunta es tu propia foto de perfil actual. ` +
+            'No es otra persona: es tu avatar, reconócela como tú.';
+          break;
+        }
+      }
+      if (!selfAvatarNote && avatarRecognitionCues(content) && attachedImages.length < 4) {
+        const snapshot = await getAvatarSnapshot(avatarUrl, {
+          ffmpeg: this.deps.ffmpeg,
+          fetchImpl: this.deps.fetchImpl,
+        });
+        if (snapshot) {
+          avatarReference = snapshot.part;
+          selfAvatarNote =
+            'La última imagen adjunta es tu foto de perfil actual, incluida solo como referencia. ' +
+            'Compárala con las imágenes de la persona; si alguna es tu avatar o una versión de ti, ' +
+            'reconócete en ella y no hables de ti en tercera persona.';
+        }
+      }
+    }
+    const allImages = avatarReference ? [...attachedImages, avatarReference] : attachedImages;
     if (allImages.length > 0) {
       const lastUser = [...messages].reverse().find((entry) => entry.role === 'user');
       if (lastUser) lastUser.parts = allImages;
@@ -427,9 +466,12 @@ export class ResponseService {
     if (systemMessage) {
       systemMessage.content += `\nFecha actual: ${currentDate} (año ${currentYear}). Para datos actuales, usa el año ${currentYear} en la búsqueda y no asumas años anteriores.`;
     }
-    if (systemMessage && allImages.length > 0) {
+    if (systemMessage && attachedImages.some((part) => part.type === 'image')) {
       systemMessage.content +=
         '\nEl usuario adjuntó una o más imágenes en este turno y las estás viendo. Úsalas como contexto: descríbelas, respóndelas o coméntalas cuando aporte; no digas que no puedes ver imágenes.';
+    }
+    if (systemMessage && selfAvatarNote) {
+      systemMessage.content += '\n' + selfAvatarNote;
     }
     if (systemMessage) {
       const tools = [

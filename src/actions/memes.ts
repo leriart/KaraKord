@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -102,6 +102,10 @@ export interface MemeServiceOptions extends LocalMemeLibraryOptions {
   runner?: MemeRunner;
   ffmpeg?: string;
   timeoutMs?: number;
+  /** Descarga los memes de memegen para enviarlos como archivo. */
+  downloadRemote?: boolean;
+  /** Inyectable para tests o para reutilizar el fetch del proceso. */
+  fetchImpl?: typeof fetch;
 }
 
 export interface CreateMemeOptions {
@@ -112,6 +116,9 @@ export interface CreateMemeOptions {
   runner?: MemeRunner;
   ffmpeg?: string;
   timeoutMs?: number;
+  /** Fuerza o desactiva la descarga del meme remoto en esta llamada. */
+  downloadRemote?: boolean;
+  fetchImpl?: typeof fetch;
 }
 
 const execFileAsync = promisify(execFile);
@@ -260,6 +267,55 @@ export function buildMemeUrl(spec: MemeSpec | null | undefined): string | null {
   const bottom = memeSegment(normalized.bottomText);
   if (top === '_' && bottom === '_') return null;
   return `https://api.memegen.link/images/${normalized.template}/${encodeURIComponent(top)}/${encodeURIComponent(bottom)}.jpg?width=800`;
+}
+
+const REMOTE_IMAGE_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+};
+
+/**
+ * Descarga un meme de memegen a la cache local. Discord no siempre puede
+ * resolver la URL remota dentro de un embed (la imagen queda con 0x0), asi
+ * que enviarlo como archivo es mas fiable. Devuelve null sin lanzar.
+ */
+async function downloadRemoteMeme(
+  url: string,
+  cacheDir: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<string | null> {
+  let tempPath: string | undefined;
+  try {
+    const dir = resolve(cacheDir);
+    await mkdir(dir, { recursive: true });
+    const hash = createHash('sha256').update(url).digest('hex').slice(0, 40);
+    for (const ext of Object.values(REMOTE_IMAGE_EXTENSIONS)) {
+      const cached = join(dir, `${hash}${ext}`);
+      if (await isUsableFile(cached)) return cached;
+    }
+
+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) return null;
+    const mime = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    const ext = REMOTE_IMAGE_EXTENSIONS[mime];
+    if (!ext) return null;
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.byteLength === 0 || buffer.byteLength > 8 * 1024 * 1024) return null;
+
+    const output = join(dir, `${hash}${ext}`);
+    tempPath = `${output}.${process.pid}.${Date.now()}.tmp`;
+    await writeFile(tempPath, buffer);
+    await rename(tempPath, output);
+    tempPath = undefined;
+    return output;
+  } catch {
+    return null;
+  } finally {
+    if (tempPath) await rm(tempPath, { force: true }).catch(() => undefined);
+  }
 }
 
 /**
@@ -490,6 +546,8 @@ export class MemeService {
   private readonly runner: MemeRunner;
   private readonly ffmpeg: string;
   private readonly timeoutMs: number;
+  private readonly downloadRemote: boolean;
+  private readonly fetchImpl?: typeof fetch;
 
   constructor(options: MemeServiceOptions = {}) {
     this.local =
@@ -502,6 +560,8 @@ export class MemeService {
     this.runner = options.runner ?? defaultRunner;
     this.ffmpeg = options.ffmpeg ?? 'ffmpeg';
     this.timeoutMs = clampInteger(options.timeoutMs, 1, 120_000, DEFAULT_TIMEOUT_MS);
+    this.downloadRemote = options.downloadRemote === true;
+    this.fetchImpl = options.fetchImpl;
   }
 
   /**
@@ -546,6 +606,24 @@ export class MemeService {
 
       const url = buildMemeUrl(normalized);
       if (!url) return null;
+      const shouldDownload = options.downloadRemote ?? this.downloadRemote;
+      const fetchImpl = options.fetchImpl ?? this.fetchImpl;
+      if (shouldDownload && fetchImpl) {
+        const path = await downloadRemoteMeme(
+          url,
+          options.cacheDir ?? this.cacheDir,
+          fetchImpl,
+          options.timeoutMs ?? this.timeoutMs,
+        );
+        if (path) {
+          return {
+            kind: 'file',
+            path,
+            template: normalized.template,
+            source: 'memegen',
+          };
+        }
+      }
       return {
         kind: 'url',
         url,

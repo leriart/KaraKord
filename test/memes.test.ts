@@ -198,6 +198,48 @@ describe('MemeService', () => {
     expect(result?.url).toContain('https://api.memegen.link/images/drake/');
   });
 
+  it('descarga el meme remoto como archivo cuando downloadRemote esta activo', async () => {
+    const localDir = await tempDir();
+    const cacheDir = await tempDir();
+    const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const calls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      calls.push(String(input));
+      return new Response(bytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    };
+    const service = new MemeService({ localDir, cacheDir, downloadRemote: true, fetchImpl });
+    const result = await service.create({
+      template: 'drake',
+      topText: 'hola',
+      bottomText: 'chau',
+    });
+    expect(result).toMatchObject({ kind: 'file', source: 'memegen', template: 'drake' });
+    expect(result?.path && existsSync(result.path)).toBe(true);
+    expect(await readFile(result?.path ?? '')).toEqual(bytes);
+    expect(calls[0]).toContain('https://api.memegen.link/images/drake/');
+  });
+
+  it('cae a la URL si la descarga remota falla', async () => {
+    const localDir = await tempDir();
+    const cacheDir = await tempDir();
+    const service = new MemeService({
+      localDir,
+      cacheDir,
+      downloadRemote: true,
+      fetchImpl: async () => new Response('sin imagen', { status: 502 }),
+    });
+    const result = await service.create({
+      template: 'drake',
+      topText: 'hola',
+      bottomText: 'chau',
+    });
+    expect(result).toMatchObject({ kind: 'url', source: 'memegen', template: 'drake' });
+    expect(result?.url).toContain('https://api.memegen.link/images/drake/');
+  });
+
   it('puede renderizar la biblioteca directamente', async () => {
     const templatesDir = await tempDir();
     const cacheDir = await tempDir();
