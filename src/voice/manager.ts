@@ -1495,6 +1495,53 @@ export class VoiceManager {
     return reply;
   }
 
+  /**
+   * Planificador de acciones de voz. No busca frases: recibe el turno y la
+   * respuesta, y el modelo decide si corresponde salir del VC. Se ejecuta en
+   * paralelo con la reproducción para no sumar latencia perceptible.
+   */
+  private async decideVoiceLeave(
+    session: VoiceSession,
+    utterance: string,
+    reply: string,
+  ): Promise<boolean> {
+    try {
+      const result = await this.deps.brain.chat({
+        sessionKey: `karakord:voice-action:${session.guildId}:${session.channelId}`,
+        maxTokens: 40,
+        temperature: 0,
+        timeoutMs: 3_000,
+        maxRetries: 0,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Eres el planificador de acciones de Kara en una llamada de voz. ' +
+              'Recibes lo que dijo el usuario y la respuesta que Kara va a decir. ' +
+              'Decide si Kara debe salir del canal de voz después de hablar. ' +
+              'Devuelve solo JSON: {"leave": true|false, "reason": "breve"}. ' +
+              'leave=true solo si el usuario pidió explícitamente que Kara salga, se desconecte o cuelgue, ' +
+              'o si Kara dice que se va porque se lo pidieron. Si hay duda, false.',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({ utterance, reply }),
+          },
+        ],
+      });
+      const match = result.text.match(/"leave"\s*:\s*(true|false)/i);
+      const leave = match?.[1]?.toLowerCase() === 'true';
+      this.deps.logger.debug(
+        { guildId: session.guildId, leave, reason: result.text.slice(0, 120) },
+        'Decisión de salida de voz',
+      );
+      return leave;
+    } catch (error) {
+      this.deps.logger.debug({ err: error, guildId: session.guildId }, 'No se pudo decidir la salida de voz');
+      return false;
+    }
+  }
+
   private async detectSpeechForUtterance(
     accumulator: PcmAccumulator,
     voiceSettings: { minRms: number; minSpeechRatio: number },
@@ -2231,16 +2278,13 @@ export class VoiceManager {
         }
       }
       const leaveRequested = /\[\[\s*(?:leave|voice_leave|salir)\s*\]\]/i.test(reply.text);
-      const leaveRequestedByUser = isLeaveRequest(query);
-      const shouldLeave = leaveRequested || leaveRequestedByUser;
-      if (leaveRequestedByUser && !leaveRequested) {
-        this.deps.logger.debug(
-          { guildId: session.guildId, userId, text: query.slice(0, 120) },
-          'Salida de voz pedida por el usuario',
-        );
-      }
       const spokenReply = cleanVoiceReply(reply.text);
-      if (!spokenReply && !shouldLeave) return;
+      if (!spokenReply && !leaveRequested) return;
+      // La decisión de salir es del modelo: si no emitió [[leave]], un
+      // planificador separado evalúa el turno y decide. El código solo ejecuta.
+      const leaveDecision = leaveRequested
+        ? Promise.resolve(true)
+        : this.decideVoiceLeave(session, query, spokenReply);
       session.lastSpokenText = spokenReply;
       session.lastSpokenAt = Date.now();
       const botMessageId = newId('voice_bot');
@@ -2287,7 +2331,7 @@ export class VoiceManager {
           }
         }
       }
-      if (shouldLeave) {
+      if (await leaveDecision) {
         await this.leave(session.guildId);
         return;
       }
@@ -2405,15 +2449,6 @@ export class VoiceManager {
     }, seconds * 1_000);
     session.idleTimer.unref?.();
   }
-}
-
-/** Petición explícita de salir de la llamada, sin depender del LLM. */
-export function isLeaveRequest(text: string): boolean {
-  const normalized = normalizeVoiceText(text);
-  if (!normalized) return false;
-  return /(?:desconectate|desconectese|desconectarse|te puedes desconectar|ya te puedes desconectar|te puedes salir|ya te puedes salir|salte|salte del|sal de la|salir de la llamada|salir del vc|vete|retirate|cuelga|colgar|termina la llamada|deja la llamada)/iu.test(
-    normalized,
-  );
 }
 
 /** Variantes tipo "mesa" solo cuentan al inicio o después de un saludo. */
