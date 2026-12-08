@@ -202,6 +202,8 @@ interface VoiceSession {
   speechPlan?: VoicePlan;
   /** Avisos de "te lo mando por privado" por usuario, con vencimiento. */
   dmExpectations: Map<string, number>;
+  /** Ultima respuesta hablada a un MD, para no contestar cada mensaje. */
+  lastDmVoiceAt?: number;
   /** Respuesta adelantada mientras la persona todavía está hablando. */
   speculation?: VoiceSpeculation;
   /** Último texto reproducido por TTS, para descartar eco del propio bot. */
@@ -560,15 +562,14 @@ export class VoiceManager {
         'MD puenteado a la llamada de voz',
       );
       notified += 1;
-      if ((session.dmExpectations.get(input.userId) ?? 0) > now) {
-        session.dmExpectations.delete(input.userId);
-        void this.acknowledgeDirectMessage(session, input).catch((error: unknown) =>
-          this.deps.logger.debug(
-            { err: error, guildId: session.guildId, userId: input.userId },
-            'No se pudo avisar el MD en voz',
-          ),
-        );
-      }
+      const expected = (session.dmExpectations.get(input.userId) ?? 0) > now;
+      if (expected) session.dmExpectations.delete(input.userId);
+      void this.respondToDirectMessage(session, { ...input, expected }).catch((error: unknown) =>
+        this.deps.logger.debug(
+          { err: error, guildId: session.guildId, userId: input.userId },
+          'No se pudo responder el MD en voz',
+        ),
+      );
     }
     return notified;
   }
@@ -589,24 +590,37 @@ export class VoiceManager {
     return matched;
   }
 
-  /** Aviso corto y genérico en la llamada; nunca lee el contenido del MD. */
-  private async acknowledgeDirectMessage(
+  /**
+   * Recibe el MD de una persona que esta en la llamada, lo analiza y decide
+   * que decir en voz alta. No es un aviso generico: el contenido entra al
+   * contexto y el modelo responde o pide privacidad segun quien este presente.
+   */
+  private async respondToDirectMessage(
     session: VoiceSession,
-    input: { userId: string; authorName?: string; content: string; at?: number },
+    input: { userId: string; authorName?: string; content: string; at?: number; expected: boolean },
   ): Promise<void> {
     if (!this.deps.settings.get().voice.dmAnnounce) return;
-    if (!session.listening || !this.canSpeak) return;
+    if (!session.listening || !this.canSpeak || session.destroyed) return;
+    const now = Date.now();
+    if (session.lastDmVoiceAt && now - session.lastDmVoiceAt < 20_000) return;
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    const botId = this.deps.client.user?.id;
+    let humans = 0;
+    for (const state of guild?.voiceStates.cache.values() ?? []) {
+      if (state.channelId !== session.channelId || state.id === botId) continue;
+      const member = state.member ?? guild?.members.cache.get(state.id);
+      if (!member?.user?.bot) humans += 1;
+    }
     const quietMs = 2_500;
     const deadline = Date.now() + 8_000;
     let ready = false;
     while (!session.destroyed && Date.now() < deadline) {
-      const now = Date.now();
-      const humanSilence = session.timeline.silenceMs(now);
-      const botSilence = session.timeline.botSilenceMs(now);
+      const at = Date.now();
+      const humanSilence = session.timeline.silenceMs(at);
+      const botSilence = session.timeline.botSilenceMs(at);
       ready = shouldAcknowledgeDmInVoice({
         expected: true,
-        activeSpeakers: session.timeline.activeSpeakers(now).length,
-        // Infinity = todavía no habló nadie; para el aviso eso es silencio total.
+        activeSpeakers: session.timeline.activeSpeakers(at).length,
         msSinceHumanSpeech: Number.isFinite(humanSilence)
           ? humanSilence
           : Number.MAX_SAFE_INTEGER,
@@ -619,14 +633,89 @@ export class VoiceManager {
       await sleep(250);
     }
     if (!ready || session.destroyed) return;
-    const name = input.authorName?.trim();
-    const phrase = name ? `Ya me llegó tu mensaje, ${name}.` : 'Ya me llegó tu mensaje.';
-    const startedAt = Date.now();
-    const spoken = await this.speakText(session.guildId, phrase, 'warm');
-    if (spoken) {
-      session.timeline.noteBotSpeech(startedAt, Date.now());
-      this.deps.metrics.counter('karakord_voice_dm_announced_total');
+    const authorName = input.authorName?.trim() || input.userId;
+    const profile = this.deps.social?.getProfileForContext(input.userId, session.guildId);
+    const relationship = this.deps.social?.getRelationshipForContext(
+      input.userId,
+      session.guildId,
+    );
+    const timeZone = this.deps.settings.get().participation.quietHours.timezone;
+    const panorama = session.timeline.describePanorama({
+      now,
+      timeZone,
+      botName: this.deps.settings.get().identity.name,
+      maxTurns: 8,
+      maxDirectMessages: 4,
+      maxChars: 1_600,
+    });
+    const prompt = [
+      `Eres ${this.deps.settings.get().identity.name}, en una llamada de voz con ${humans} persona(s).`,
+      `${authorName} te acaba de escribir por privado: "${truncate(input.content, 600)}".`,
+      'Analiza el mensaje y decide si respondes en voz alta ahora y que dices. No digas solo "ya me llego": contesta algo concreto o comenta lo que te escribio.',
+      humans > 1
+        ? 'Hay mas de una persona en la llamada: no leas el contenido privado ni datos sensibles. Puedes responder sin revelarlo o decir que lo ves por privado.'
+        : 'Estan a solas: puedes responder con naturalidad a lo que te escribio.',
+      input.expected ? 'La persona habia avisado que te lo mandaba por privado.' : '',
+      panorama,
+      profile ? `Perfil de ${authorName}: intereses ${profile.interests.join(', ') || 'sin datos'}.` : '',
+      relationship ? `Relacion: calidez ${relationship.warmth.toFixed(2)}, familiaridad ${relationship.familiarity.toFixed(2)}.` : '',
+      'Devuelve SOLO JSON: {"speak":true|false,"text":"frase breve o vacio","reason":"breve"}.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    let spokenText = '';
+    try {
+      const result = await this.deps.brain.chat({
+        sessionKey: `karakord:voice-dm:${session.guildId}:${session.channelId}`,
+        maxTokens: 180,
+        temperature: 0.7,
+        timeoutMs: 4_000,
+        maxRetries: 0,
+        messages: [{ role: 'system', content: prompt }],
+      });
+      try {
+        const parsed = JSON.parse(result.text.trim()) as {
+          speak?: unknown;
+          text?: unknown;
+          reason?: unknown;
+        };
+        if (parsed.speak === false) return;
+        if (typeof parsed.text === 'string') spokenText = parsed.text.trim();
+      } catch {
+        spokenText = result.text.trim();
+      }
+    } catch (error) {
+      this.deps.logger.debug(
+        { err: error, guildId: session.guildId, userId: input.userId },
+        'No se pudo analizar el MD para voz',
+      );
+      return;
     }
+    if (!spokenText) return;
+    spokenText = truncate(spokenText, 240);
+    session.lastDmVoiceAt = Date.now();
+    const startedAt = Date.now();
+    const spoken = await this.speakText(session.guildId, spokenText, 'warm');
+    if (!spoken) return;
+    session.timeline.noteBotSpeech(startedAt, Date.now());
+    this.deps.memory.recordMessage({
+      id: newId('voice_dm'),
+      channelId: session.channelId,
+      guildId: session.guildId,
+      userId: botId ?? 'bot',
+      authorName: this.deps.settings.get().identity.name,
+      role: 'assistant',
+      content: `[voz] ${spokenText}`,
+      isDm: false,
+      createdAt: Date.now(),
+    });
+    this.deps.metrics.counter('karakord_voice_dm_responses_total');
+    this.deps.memory.audit({
+      actor: this.deps.settings.get().identity.name,
+      action: 'voice.dm_response',
+      target: session.guildId,
+      detail: { userId: input.userId, humans, text: spokenText.slice(0, 160) },
+    });
   }
 
   async speakFile(
@@ -2064,12 +2153,14 @@ export class VoiceManager {
         kind === 'question' &&
         !otherNamePresent &&
         SECOND_PERSON_TO_BOT_RE.test(query);
-      let respond =
+      const fallbackRespond =
         !addressedToOther &&
         (addressed || soloCall || (groupCall && (voiceSettings.respondToAll || directQuestion)));
-      // En grupo, si no la nombraron, el jurado decide si vale la pena sumarse.
-      // Ya no se calla por regla fija: puede tener curiosidad o algo que aportar.
-      if (!respond && groupCall && !addressedToOther && !backchannel) {
+      // La mencion directa se responde siempre. Todo lo demas pasa por el
+      // jurado, tambien el 1:1: una persona no contesta cada "mmm" ni cada
+      // risa, pero puede tener curiosidad y sumarse cuando aporta.
+      let respond = addressed && !addressedToOther;
+      if (!respond && !backchannel) {
         const judged = await this.decideVoiceParticipation(session, {
           speakerId: userId,
           speakerName: authorName,
@@ -2077,12 +2168,17 @@ export class VoiceManager {
           kind,
           humanParticipants,
           addressed,
+          soloCall,
+          addressedToOther,
+          respondToAll: voiceSettings.respondToAll,
         });
-        if (judged.action === 'speak') {
+        if (judged.failed) {
+          respond = fallbackRespond;
+        } else if (judged.action === 'speak') {
           respond = true;
           this.deps.logger.debug(
             { userId, reason: judged.reason },
-            'El jurado de voz decidio sumarse a la conversacion',
+            'El jurado de voz decidio hablar',
           );
         }
       }
@@ -2138,7 +2234,9 @@ export class VoiceManager {
       const floor = planVoiceFloor({
         now: Date.now(),
         addressed,
-        respondToAll: voiceSettings.respondToAll,
+        // El jurado ya aprobo este turno; la politica solo regula el timing
+        // (no hablar encima de otros, esperar silencio, no encadenar).
+        respondToAll: true,
         soloCall,
         kind,
         backchannel,
@@ -2278,7 +2376,8 @@ export class VoiceManager {
         maxDirectMessages: 6,
         maxChars: 2_200,
       });
-      const situation = [callContext, panorama].filter(Boolean).join('\n\n');
+      const textContext = this.buildTextChannelsContext(session);
+      const situation = [callContext, panorama, textContext].filter(Boolean).join('\n\n');
       const guildContext = buildGuildContext(guild, {
         memory: this.deps.memory,
         channelId: session.channelId,
@@ -2386,6 +2485,9 @@ export class VoiceManager {
           '\n- No conviertas la llamada en un interrogatorio: alterna preguntas con reacciones, opiniones y silencios.' +
           '\n- Si la conversacion termino, ya no hay nada que aportar o te sientes incomoda/cansada, puedes despedirte en una frase y salir del VC.' +
           '\n- Tienes herramientas nativas (busqueda web, memoria, personas y medios). Usalas si necesitas un dato actual o un recurso; no inventes. Si mandas un sticker, meme o GIF, se publica en el canal de texto del servidor.' +
+          '\n\nEmociones propias:' +
+          '\n- Tienes animo y energia propios; puedes estar cansada, entusiasmada, seria o juguetona. Que se note en lo que dices y en como lo dices, sin anunciarlo ni explicarlo.' +
+          '\n- Si algo te divierte, te molesta o te da curiosidad, reacciona; no respondas como un contestador neutro.' +
           (humanState
             ? `\nESTADO HUMANO (tuyo, persistente): ${JSON.stringify(humanState)}. Usalo para retomar el foco, preguntas abiertas o pensamientos pendientes; no lo recites como una ficha. En llamada con mas de una persona, no leas en voz alta recuerdos, pensamientos ni datos privados: usalos solo para orientar tu intervencion.`
             : '') +
@@ -2646,6 +2748,41 @@ export class VoiceManager {
       session.processing = Math.max(0, session.processing - 1);
       await rm(wavPath, { force: true }).catch(() => undefined);
     }
+  }
+
+  /** Resumen de lo que pasa en otros canales de texto mientras hay llamada. */
+  private buildTextChannelsContext(session: VoiceSession): string {
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    const messages = this.deps.memory
+      .recentGuildMessages(session.guildId, 30)
+      .filter(
+        (entry) => entry.channelId !== session.channelId && entry.content.trim().length > 0,
+      )
+      .slice(-20);
+    if (messages.length === 0) return '';
+    const byChannel = new Map<string, string[]>();
+    for (const entry of messages) {
+      const channel = guild?.channels.cache.get(entry.channelId);
+      const name =
+        channel && 'name' in channel && typeof channel.name === 'string'
+          ? channel.name
+          : entry.channelId;
+      const who =
+        entry.role === 'assistant'
+          ? this.deps.settings.get().identity.name
+          : entry.authorName ?? entry.userId;
+      const line = `${who}: ${truncate(entry.content, 160)}`;
+      const lines = byChannel.get(name) ?? [];
+      lines.push(line);
+      byChannel.set(name, lines);
+    }
+    const parts = [...byChannel.entries()].map(
+      ([name, lines]) => `#${name}:\n- ${lines.slice(-3).join('\n- ')}`,
+    );
+    return truncate(
+      `Contexto reciente de otros canales de texto (privado, no lo leas literal):\n${parts.join('\n')}`,
+      1_400,
+    );
   }
 
   /** Canal de texto donde se publican medios o encuestas pedidos en voz. */
@@ -3032,8 +3169,11 @@ export class VoiceManager {
       kind: string;
       humanParticipants: number;
       addressed: boolean;
+      soloCall?: boolean;
+      addressedToOther?: boolean;
+      respondToAll?: boolean;
     },
-  ): Promise<{ action: 'speak' | 'silent'; reason: string }> {
+  ): Promise<{ action: 'speak' | 'silent'; reason: string; failed?: boolean }> {
     const settings = this.deps.settings.get();
     const panorama = session.timeline.describePanorama({
       now: Date.now(),
@@ -3052,11 +3192,17 @@ export class VoiceManager {
       `Eres el jurado de participacion de ${settings.identity.name} en una llamada de voz.`,
       'Decide si interviene ahora o se queda callada. Tienes curiosidad e iniciativa: puedes sumarte si el tema te interesa, si puedes aportar un dato, una opinion o una pregunta, o si la conversacion te necesita. No esperes a que te nombren.',
       'No interrumpas una conversacion ajena muy activa ni respondas a murmuraciones o mensajes entre otras personas. Si no aportas nada, silent.',
-      `Llamada con ${input.humanParticipants} humanos.`,
+      `Llamada ${input.soloCall ? '1:1' : `grupal con ${input.humanParticipants} humanos`}${input.addressedToOther ? '; el turno menciona a otra persona' : ''}.`,
       panorama,
       `Turno actual de ${input.speakerName}: "${input.query.slice(0, 300)}" (${input.kind}).`,
       profile ? `Perfil del hablante: intereses ${profile.interests.join(', ') || 'sin datos'}; estilo ${profile.communicationStyle ?? 'sin datos'}.` : '',
       relationship ? `Relacion: calidez ${relationship.warmth.toFixed(2)}, familiaridad ${relationship.familiarity.toFixed(2)}.` : '',
+      input.soloCall
+        ? 'En 1:1 suele responderse, pero si es una muletilla, una risa, una repeticion o no aporta nada, puedes callar.'
+        : 'En grupo no interrumpas una conversacion ajena muy activa; si el turno va para otra persona, solo sumate si aportas algo distinto.',
+      input.respondToAll === true
+        ? 'La configuracion prefiere que respondas a casi todo, pero igual usa criterio.'
+        : '',
       'Devuelve SOLO JSON: {"action":"speak"|"silent","reason":"breve"}.',
     ]
       .filter(Boolean)
@@ -3084,7 +3230,7 @@ export class VoiceManager {
         { err: error, guildId: session.guildId },
         'Fallo el jurado de participacion de voz',
       );
-      return { action: 'silent', reason: 'jurado no disponible' };
+      return { action: 'silent', reason: 'jurado no disponible', failed: true };
     }
   }
 }

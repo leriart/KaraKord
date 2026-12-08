@@ -616,7 +616,7 @@ async function renderSettings(main) {
           <label class="check"><input data-path="voice.bargeIn" data-kind="bool" type="checkbox" ${s.voice.bargeIn ? 'checked' : ''} /> Barge-in</label>
           <label class="check"><input data-path="voice.backchannels" data-kind="bool" type="checkbox" ${s.voice.backchannels ? 'checked' : ''} /> Muletillas mientras escucha (mmm, ya, claro)</label>
           <label class="check"><input data-path="voice.streaming" data-kind="bool" type="checkbox" ${s.voice.streaming ? 'checked' : ''} /> Hablar mientras genera (streaming)</label>
-          <label class="check"><input data-path="voice.dmAnnounce" data-kind="bool" type="checkbox" ${s.voice.dmAnnounce ? 'checked' : ''} /> Avisar en llamada cuando llega un MD esperado</label>
+          <label class="check"><input data-path="voice.dmAnnounce" data-kind="bool" type="checkbox" ${s.voice.dmAnnounce ? 'checked' : ''} /> Responder en llamada a los MD de participantes</label>
           <label class="check"><input data-path="voice.respondToAll" data-kind="bool" type="checkbox" ${s.voice.respondToAll ? 'checked' : ''} /> Responder a todo en voz</label>
           <label class="field"><span>Silencio para tomar turno (ms)</span><input data-path="voice.turnQuietMs" data-kind="number" type="number" min="200" max="3000" value="${esc(s.voice.turnQuietMs)}" /></label>
           <label class="field"><span>Máximo de caracteres TTS</span><input data-path="voice.maxChars" data-kind="number" type="number" min="1" max="2000" value="${esc(s.voice.maxChars)}" /></label>
