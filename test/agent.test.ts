@@ -189,10 +189,21 @@ function build(
   };
   const dms: Array<{ userId: string; content: unknown }> = [];
   const dmPayloads: Array<Record<string, unknown>> = [];
+  const dmChannel = {
+    id: 'dm-channel-1',
+    type: 1,
+    isDMBased: () => true,
+    send: async (payload: Record<string, unknown>) => {
+      sent.push(payload);
+      return { id: `dm-sent-${sent.length}`, channelId: 'dm-channel-1' };
+    },
+  };
   const client = {
     user: { id: 'bot', username: 'KaraKord' },
     guilds: { cache: new Map([['guild-1', guild]]) },
-    channels: { fetch: async () => channel },
+    channels: {
+      fetch: async (id: string) => (id === 'dm-channel-1' ? dmChannel : channel),
+    },
     users: {
       fetch: async (id: string) => ({
         id,
@@ -342,6 +353,22 @@ describe('agente autónomo', () => {
     });
     expect(result.sent).toBe(false);
     expect(sent).toHaveLength(0);
+  });
+
+  it('manda el segundo mensaje también por MD', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"me interesa","actions":[{"tool":"send_followup","args":{"text":"Se me ocurrió otra cosa."}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      channelId: 'dm-channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent[0]?.content).toContain('otra cosa');
   });
 
   it('incluye señales de interés en el contexto de continuación', async () => {
