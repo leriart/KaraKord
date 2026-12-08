@@ -113,8 +113,10 @@ class FakeData implements InitiativeDataPort {
 class FakeSend implements InitiativeSendPort {
   channel: InitiativeOutboundMessage[] = [];
   dm: InitiativeOutboundMessage[] = [];
+  failChannel = false;
 
   async sendMessage(message: InitiativeOutboundMessage): Promise<{ messageId: string }> {
+    if (this.failChannel) throw new Error('canal eliminado');
     this.channel.push(message);
     return { messageId: `channel-${this.channel.length}` };
   }
@@ -234,6 +236,23 @@ describe('InitiativeService: consentimiento y límites', () => {
     expect(result.sent).toHaveLength(1);
     expect(h.send.channel).toHaveLength(1);
     expect(h.send.dm).toHaveLength(0);
+  });
+
+  it('si el canal falla, reintenta por DM cuando hay consentimiento', async () => {
+    const h = createHarness({ maxPerDay: 5, maxPerUserPerDay: 5 });
+    h.data.profiles = [
+      makeProfile({ userId: 'u-dm', dmConsent: true, proactiveConsent: false }),
+    ];
+    h.data.commitments = [
+      makeCommitment({ id: 'c-dm', userId: 'u-dm', channelId: 'canal-borrado' }),
+    ];
+    h.send.failChannel = true;
+
+    const result = await h.service.run();
+
+    expect(result.sent).toHaveLength(1);
+    expect(h.send.channel).toHaveLength(0);
+    expect(h.send.dm).toHaveLength(1);
   });
 
   it('no manda DMs sin dmConsent', async () => {

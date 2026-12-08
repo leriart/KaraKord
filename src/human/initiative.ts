@@ -255,6 +255,8 @@ export interface InitiativeCandidate {
   context: InitiativeTextContext;
   commitmentId?: string;
   eventKey?: string;
+  /** Perfil del destinatario, para decidir el canal de entrega. */
+  profile?: InitiativeProfile;
 }
 
 export interface InitiativePlanOptions {
@@ -626,10 +628,27 @@ export class InitiativeService {
       };
 
       try {
-        const result =
-          candidate.delivery === 'dm'
-            ? await this.options.send.sendDm(message)
-            : await this.options.send.sendMessage(message);
+        // Si el canal ya no existe o no se puede escribir, se intenta por
+        // privado cuando la persona lo permite: mejor que perder el hilo.
+        let deliveredVia = candidate.delivery;
+        let result: { messageId?: string } | undefined;
+        try {
+          result =
+            candidate.delivery === 'dm'
+              ? await this.options.send.sendDm(message)
+              : await this.options.send.sendMessage(message);
+        } catch (error) {
+          if (
+            candidate.delivery === 'channel' &&
+            this.config.dmEnabled &&
+            (candidate.profile ?? candidate.context?.profile)?.dmConsent === true
+          ) {
+            result = await this.options.send.sendDm(message);
+            deliveredVia = 'dm';
+          } else {
+            throw error;
+          }
+        }
         const sentAt = now.getTime();
         await this.appendLog({
           id: newId('initiative'),
@@ -643,7 +662,7 @@ export class InitiativeService {
           payload: {
             candidateId: candidate.id,
             score: candidate.score,
-            delivery: candidate.delivery,
+            delivery: deliveredVia,
             cost: candidate.cost,
             fallback: generated.fallback,
             text,

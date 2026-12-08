@@ -262,6 +262,12 @@ export function estimateDueAt(text: string, now = Date.now()): number | undefine
     if (unit.startsWith('semana')) return now + amount * 7 * 86_400_000;
   }
 
+  if (/\ben un rato\b/i.test(text)) return now + 45 * 60_000;
+  if (/\besta (?:noche|nochecita)\b/i.test(text)) return now + 6 * 3_600_000;
+  if (/\besta (?:tarde|tardecita)\b/i.test(text)) return now + 4 * 3_600_000;
+  if (/\b(?:hoy|más tarde|mas tarde)\b/i.test(text) && !/\bmañana\b/i.test(text)) {
+    return now + 3 * 3_600_000;
+  }
   if (/\bmañana\b/i.test(text)) return now + 86_400_000;
   if (/\bpasado mañana\b/i.test(text)) return now + 2 * 86_400_000;
 

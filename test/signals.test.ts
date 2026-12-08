@@ -39,6 +39,9 @@ describe('señales sociales', () => {
   it('detecta tiempos relativos', () => {
     expect(estimateDueAt('te cuento en 2 horas', NOW)).toBe(NOW + 2 * 3_600_000);
     expect(estimateDueAt('te aviso el lunes', NOW)).toBe(NOW + 3 * 86_400_000);
+    expect(estimateDueAt('en un rato te digo', NOW)).toBe(NOW + 45 * 60_000);
+    expect(estimateDueAt('esta noche te cuento', NOW)).toBe(NOW + 6 * 3_600_000);
+    expect(estimateDueAt('esta tarde te aviso', NOW)).toBe(NOW + 4 * 3_600_000);
   });
 
   it('detecta promesas de continuar la charla', () => {
