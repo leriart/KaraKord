@@ -95,6 +95,34 @@ export function jaccard(a: string, b: string): number {
   return union === 0 ? 0 : intersection / union;
 }
 
+/**
+ * Quita del inicio de una respuesta los párrafos que repiten literalmente el
+ * mensaje anterior del bot. Evita que el modelo se copie a sí mismo al abrir.
+ */
+export function stripRepeatedPrefix(text: string, previous?: string | null): string {
+  const prev = previous?.replace(/\s+/g, ' ').trim() ?? '';
+  if (prev.length < 20) return text;
+  const parts = text.split(/\n{2,}|\n/);
+  let start = 0;
+  while (start < parts.length) {
+    const normalized = parts[start].replace(/\s+/g, ' ').trim();
+    if (!normalized) {
+      start += 1;
+      continue;
+    }
+    if (normalized === prev || jaccard(normalized, prev) >= 0.6) {
+      start += 1;
+      continue;
+    }
+    if (normalized.startsWith(prev)) {
+      parts[start] = normalized.slice(prev.length).replace(/^[\s,;:.¡!¿?-]+/, '').trim();
+      if (!parts[start]) start += 1;
+    }
+    break;
+  }
+  return parts.slice(start).join('\n').trim();
+}
+
 export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

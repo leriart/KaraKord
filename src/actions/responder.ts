@@ -19,7 +19,7 @@ import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
 import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import type { HumanStateService } from '../human/state.js';
-import { jaccard, splitMessage, splitParagraphs, truncate } from '../util/text.js';
+import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate } from '../util/text.js';
 import { safeTimezone } from '../util/ids.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
@@ -943,6 +943,24 @@ export class ResponseService {
       }
     }
 
+    if (lastBot) {
+      const stripped = stripRepeatedPrefix(text, lastBot);
+      if (stripped !== text) {
+        this.deps.logger.info({ channelId }, 'La respuesta repetía el mensaje anterior; se recorta la apertura');
+        text = stripped;
+        if (!text) {
+          return {
+            sent: false,
+            text: '',
+            latencyMs: Date.now() - started,
+            messageIds: [],
+            voiceNote: false,
+            proposals: 0,
+          };
+        }
+      }
+    }
+
     const extracted = extractCapabilityProposals(text);
     text = extracted.text;
     if (extracted.proposals.length > 0) {
@@ -1169,6 +1187,7 @@ export class ResponseService {
       for (const segment of plannedSegments) {
         const previous = unique[unique.length - 1];
         if (previous && jaccard(segment.text, previous.text) >= 0.5) continue;
+        if (lastBot && jaccard(segment.text, lastBot) >= 0.6) continue;
         if (unique.length >= 2 && text.length < 900) break;
         unique.push(segment);
       }

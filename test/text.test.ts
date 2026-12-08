@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, jaccard, normalize, splitMessage, splitParagraphs, stripMarkdown, tokenize, truncate } from '../src/util/text.js';
+import { formatDuration, jaccard, normalize, splitMessage, splitParagraphs, stripMarkdown, stripRepeatedPrefix, tokenize, truncate } from '../src/util/text.js';
 import { dayKey, isQuietNow, minutesInTimeZone, parseQuietHours } from '../src/util/ids.js';
 
 describe('texto', () => {
@@ -81,5 +81,25 @@ describe('splitParagraphs', () => {
     const result = splitParagraphs('a\n\nb\n\nc\n\nd');
     expect(result.length).toBe(3);
     expect(result[2]).toContain('c');
+  });
+
+  it('quita una apertura que repite el mensaje anterior', () => {
+    const previo = 'Bueno, entonces ya andas listo para el día. ¿Te toca turno largo hoy o sales a buena hora?';
+    const texto = previo + '\n\nSiete a tres, ni tan mal: a media mañana vas de salida.';
+    expect(stripRepeatedPrefix(texto, previo)).toBe(
+      'Siete a tres, ni tan mal: a media mañana vas de salida.',
+    );
+  });
+
+  it('deja vacío si solo repite el mensaje anterior', () => {
+    const previo = 'Bueno, entonces ya andas listo para el día. ¿Te toca turno largo hoy?';
+    expect(stripRepeatedPrefix(previo, previo)).toBe('');
+  });
+
+  it('no toca una respuesta distinta', () => {
+    const previo = 'Bueno, entonces ya andas listo para el día. ¿Te toca turno largo hoy?';
+    expect(stripRepeatedPrefix('Siete a tres. ¿Mucho lío hoy?', previo)).toBe(
+      'Siete a tres. ¿Mucho lío hoy?',
+    );
   });
 });
