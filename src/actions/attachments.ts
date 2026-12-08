@@ -220,6 +220,47 @@ export async function collectQuotedImageParts(
   }
 }
 
+/**
+ * Recupera imagenes de mensajes recientes del mismo canal. Sirve para turnos
+ * como "pues eres tu" que llegan sin adjunto pero se refieren a una imagen
+ * enviada segundos antes. Nunca lanza.
+ */
+export async function collectRecentImageParts(
+  message: Message,
+  deps: AttachmentDeps = {},
+  options: { limit?: number; maxAgeMs?: number; maxImages?: number } = {},
+): Promise<QuotedImages> {
+  const channel = message.channel as unknown as {
+    messages?: {
+      fetch?: (options: { limit: number; before: string }) => Promise<{
+        values: () => Iterable<Message>;
+      }>;
+    };
+  };
+  if (typeof channel.messages?.fetch !== 'function') return { parts: [] };
+  const fetched = await channel.messages
+    .fetch({ limit: Math.max(1, options.limit ?? 15), before: message.id })
+    .catch(() => null);
+  if (!fetched) return { parts: [] };
+
+  const maxAgeMs = Math.max(0, options.maxAgeMs ?? 10 * 60_000);
+  const maxImages = Math.max(1, options.maxImages ?? 2);
+  const parts: ChatContentPart[] = [];
+  for (const candidate of fetched.values()) {
+    if (Date.now() - candidate.createdTimestamp > maxAgeMs) continue;
+    if (candidate.author.id === message.client.user?.id) continue;
+    const result = await collectImageParts(candidate, { fetchImpl: deps.fetchImpl });
+    if (result.parts.length === 0) continue;
+    parts.push(...result.parts.slice(0, Math.max(0, maxImages - parts.length)));
+    if (parts.length >= maxImages) break;
+  }
+  if (parts.length === 0) return { parts: [] };
+  return {
+    parts,
+    note: 'La imagen que se comenta es la que se envió hace un momento en este canal; la incluyo de nuevo para que la veas.',
+  };
+}
+
 export function clearEnrichmentCache(): void {
   cache.clear();
 }

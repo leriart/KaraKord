@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from 'discord.js';
-import { enrichMessage } from '../src/actions/attachments.js';
+import { collectRecentImageParts, enrichMessage } from '../src/actions/attachments.js';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -27,6 +27,41 @@ describe('enriquecimiento visual de mensajes', () => {
     expect(result.parts).toHaveLength(1);
     expect(result.parts[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
     expect(result.text).toContain('adjunto');
+  });
+
+  it('recupera la imagen reciente cuando el turno no trae adjunto', async () => {
+    const older = {
+      id: 'older-image',
+      createdTimestamp: Date.now() - 2_000,
+      author: { id: 'user-1' },
+      attachments: new Map([
+        [
+          'attachment-1',
+          {
+            name: 'image.png',
+            contentType: 'image/png',
+            size: PNG.length,
+            url: 'https://cdn.test/image.png',
+          },
+        ],
+      ]),
+    } as unknown as Message;
+    const current = {
+      id: 'current-message',
+      createdTimestamp: Date.now(),
+      author: { id: 'user-1' },
+      client: { user: { id: 'bot-1' } },
+      channel: {
+        messages: {
+          fetch: async () => ({ values: () => [older].values() }),
+        },
+      },
+    } as unknown as Message;
+    const fetchImpl = (async () => response()) as unknown as typeof fetch;
+    const result = await collectRecentImageParts(current, { fetchImpl });
+    expect(result.parts).toHaveLength(1);
+    expect(result.parts[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+    expect(result.note).toContain('imagen');
   });
 
   it('lee el primer frame de un sticker GIF si ffmpeg está disponible', async () => {

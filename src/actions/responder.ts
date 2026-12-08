@@ -30,7 +30,7 @@ import { analyzeStyle, formatStyle } from '../util/style.js';
 import { detectConversationMood, formatMood } from '../util/mood.js';
 import { sleep } from '../util/async.js';
 import { computeTypingMs, planResponseTurn } from '../human/rhythm.js';
-import { collectQuotedImageParts, enrichMessage } from './attachments.js';
+import { collectQuotedImageParts, collectRecentImageParts, enrichMessage } from './attachments.js';
 import { describeMentions } from './mentions.js';
 import { createInvite, createNativePoll, forwardMessage, pinMessage } from './discordActions.js';
 import { isSafeMediaUrl } from './media.js';
@@ -400,8 +400,17 @@ export class ResponseService {
 
     const quotedImages = await collectQuotedImageParts(message);
     const attachedImages = [...(options.partsOverride ?? enriched.parts), ...quotedImages.parts].slice(0, 4);
+    let recentImageNote: string | undefined;
     let avatarReference: ChatContentPart | undefined;
     let selfAvatarNote: string | undefined;
+    const hasSelfCue = avatarRecognitionCues(content);
+    if (attachedImages.length === 0 && hasSelfCue) {
+      const recent = await collectRecentImageParts(message, { fetchImpl: this.deps.fetchImpl }, { maxImages: 2 });
+      if (recent.parts.length > 0) {
+        attachedImages.push(...recent.parts);
+        recentImageNote = recent.note;
+      }
+    }
     const botUser = message.client.user;
     const avatarUrl =
       botUser && typeof botUser.displayAvatarURL === 'function'
@@ -422,17 +431,20 @@ export class ResponseService {
           break;
         }
       }
-      if (!selfAvatarNote && avatarRecognitionCues(content) && attachedImages.length < 4) {
+      if (!selfAvatarNote && attachedImages.length < 4) {
         const snapshot = await getAvatarSnapshot(avatarUrl, {
           ffmpeg: this.deps.ffmpeg,
           fetchImpl: this.deps.fetchImpl,
         });
         if (snapshot) {
           avatarReference = snapshot.part;
-          selfAvatarNote =
-            'La última imagen adjunta es tu foto de perfil actual, incluida solo como referencia. ' +
-            'Compárala con las imágenes de la persona; si alguna es tu avatar o una versión de ti, ' +
-            'reconócete en ella y no hables de ti en tercera persona.';
+          selfAvatarNote = hasSelfCue
+            ? 'La última imagen adjunta es tu foto de perfil actual, incluida solo como referencia. ' +
+              'Compárala con las imágenes de la persona; si alguna es tu avatar o una versión de ti, ' +
+              'reconócete en ella y no hables de ti en tercera persona.'
+            : 'La última imagen adjunta es tu foto de perfil actual, incluida solo como referencia. ' +
+              'No la describas como parte del mensaje; úsala para reconocer si alguna de las imágenes ' +
+              'anteriores eres tú o una ilustración tuya.';
         }
       }
     }
@@ -469,6 +481,9 @@ export class ResponseService {
     if (systemMessage && attachedImages.some((part) => part.type === 'image')) {
       systemMessage.content +=
         '\nEl usuario adjuntó una o más imágenes en este turno y las estás viendo. Úsalas como contexto: descríbelas, respóndelas o coméntalas cuando aporte; no digas que no puedes ver imágenes.';
+    }
+    if (systemMessage && recentImageNote) {
+      systemMessage.content += '\n' + recentImageNote;
     }
     if (systemMessage && selfAvatarNote) {
       systemMessage.content += '\n' + selfAvatarNote;
