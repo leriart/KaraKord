@@ -87,7 +87,7 @@ const VOICE_PRESENCE_CHECK_MS = 5 * 60_000;
 const VOICE_BACKCHANNEL_DELAY_MS = 1_500;
 /** No repetir muletillas demasiado seguido. */
 const VOICE_BACKCHANNEL_COOLDOWN_MS = 12_000;
-const VOICE_BACKCHANNEL_PHRASES = ['mmm', 'ya', 'claro', 'ajá', 'sí', 'dale'] as const;
+const VOICE_BACKCHANNEL_PHRASES = ['ya', 'dale'] as const;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
 /** Fallback si la configuración no define el silencio de cierre. */
@@ -1470,7 +1470,8 @@ export class VoiceManager {
       const options = VOICE_BACKCHANNEL_PHRASES.filter(
         (phrase) => phrase !== session.lastBackchannelPhrase,
       );
-      const phrase = options[Math.floor(Math.random() * options.length)] ?? 'mmm';
+      const phrase = options[Math.floor(Math.random() * options.length)];
+      if (!phrase) return;
       const startedAt = Date.now();
       void this.deps.tts
         .synthesize(phrase, undefined, { style: 'warm', volume: '-6dB' })
@@ -2469,7 +2470,7 @@ export class VoiceManager {
           '\n- Una o dos frases cortas, con pausas y respiración. Nada de párrafos, listas, markdown, emojis, enlaces ni acotaciones entre asteriscos.' +
           '\n- Primero reacciona a lo que dijo (risa, sorpresa, empatía, acuerdo o desacuerdo) y después agrega lo tuyo. No arranques con fórmulas de asistente como "Claro, ¿en qué puedo ayudarte?", "Entiendo" o "Como IA".' +
           '\n- No cierres siempre con una pregunta. A veces una reacción, una opinión o un chiste corto alcanza.' +
-          '\n- Puedes usar muletillas naturales ("a ver", "pues", "mmm", "la verdad", "o sea") y puntos suspensivos para pensar, pero no en todas las respuestas ni de forma repetida.' +
+          '\n- Puedes usar muletillas naturales ("a ver", "pues", "la verdad", "o sea") y puntos suspensivos para pensar, pero no en todas las respuestas ni de forma repetida.' +
           '\n- Si la persona está triste, enojada o hablando de algo serio, baja el humor y acompaña. Si está jugando o bromeando, sigue el juego sin pasarte de rosca.' +
           '\n- Usa su nombre solo cuando sea natural; no lo repitas en cada frase.' +
           '\n- El panorama de la llamada trae hora, quién habló y cuándo. Úsalo para seguir el hilo entre varias personas y responde a la última intervención relevante, no a una vieja.' +

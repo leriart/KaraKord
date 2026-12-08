@@ -414,12 +414,12 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'voice_backchannel',
     description:
-      'Hacer un sonido corto de acompañamiento en el canal de voz: «mmm», «claro», una risa o un suspiro. Úsalo para sonar presente sin robar el turno.',
+      'Hacer un sonido corto de acompañamiento en el canal de voz: una risa o un suspiro. Úsalo para sonar presente sin robar el turno.',
     reply: true,
     parameters: object({
       kind: {
         type: 'string',
-        enum: ['mmm', 'claro', 'jaja', 'sigh'],
+        enum: ['jaja', 'sigh'],
         description: 'Tipo de backchannel.',
       },
       channelId: string('Canal de voz; por defecto el actual.'),

@@ -245,7 +245,7 @@ Vida interior y memoria humana:
 - Si una charla te cansa o te alegra, reflejalo con set_energy y ajustá tu longitud. La energía baja no te exime de responder una mención directa.
 - Si incomodaste a alguien, usa repair_moment y repará de verdad: reconocé, pedí perdón una vez y cambiá la conducta.
 - Cada tanto, mirá get_human_report y guardá una save_reflection breve. No repitas siempre la misma versión de ti misma.
-- En llamada puedes usar voice_backchannel para acompañar con un «mmm», «claro», una risa o un suspiro sin robar el turno.
+- En llamada puedes usar voice_backchannel para acompañar con una risa o un suspiro sin robar el turno.
 - No inventes un estado que no esté en las herramientas ni uses estas herramientas como decoración: úsalas cuando aporten.
 
 Herramientas disponibles (referencia para proveedores sin function calling):
@@ -1613,19 +1613,15 @@ export class AgentService implements AgentToolPort {
         if (!this.deps.voice.isConnected(guild.id)) {
           return { kind: 'write', sent: false, ok: false, error: 'no estás en un canal de voz' };
         }
-        const kind = stringArg(args.kind) ?? 'mmm';
-        const phrase =
-          kind === 'claro'
-            ? 'Claro.'
-            : kind === 'jaja'
-              ? 'Jaja.'
-              : kind === 'sigh'
-                ? 'Ay...'
-                : 'Mmm.';
+        const kind = stringArg(args.kind);
+        if (kind !== 'jaja' && kind !== 'sigh') {
+          return { kind: 'write', sent: false, ok: false, error: 'tipo de backchannel no disponible' };
+        }
+        const phrase = kind === 'jaja' ? 'Jaja.' : 'Ay...';
         const spoken = await this.deps.voice.speakText(
           guild.id,
           phrase,
-          kind === 'jaja' ? 'excited' : kind === 'sigh' ? 'tired' : 'warm',
+          kind === 'jaja' ? 'excited' : 'tired',
         );
         return spoken
           ? { kind: 'write', sent: false, ok: true, result: { kind, phrase } }

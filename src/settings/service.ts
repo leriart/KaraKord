@@ -283,7 +283,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
       sttEnabled: config.stt.provider !== 'none',
       maxChars: config.tts.maxChars,
       bargeIn: config.voice.bargeIn,
-      backchannels: true,
+      backchannels: false,
       respondToAll: config.voice.respondToAll,
       streaming: config.voice.streaming,
       turnQuietMs: config.voice.turnQuietMs,

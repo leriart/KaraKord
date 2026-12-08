@@ -614,7 +614,7 @@ async function renderSettings(main) {
           <label class="check"><input data-path="voice.ttsEnabled" data-kind="bool" type="checkbox" ${s.voice.ttsEnabled ? 'checked' : ''} /> TTS habilitado</label>
           <label class="check"><input data-path="voice.sttEnabled" data-kind="bool" type="checkbox" ${s.voice.sttEnabled ? 'checked' : ''} /> STT habilitado</label>
           <label class="check"><input data-path="voice.bargeIn" data-kind="bool" type="checkbox" ${s.voice.bargeIn ? 'checked' : ''} /> Barge-in</label>
-          <label class="check"><input data-path="voice.backchannels" data-kind="bool" type="checkbox" ${s.voice.backchannels ? 'checked' : ''} /> Muletillas mientras escucha (mmm, ya, claro)</label>
+          <label class="check"><input data-path="voice.backchannels" data-kind="bool" type="checkbox" ${s.voice.backchannels ? 'checked' : ''} /> Muletillas mientras escucha (ya, dale)</label>
           <label class="check"><input data-path="voice.streaming" data-kind="bool" type="checkbox" ${s.voice.streaming ? 'checked' : ''} /> Hablar mientras genera (streaming)</label>
           <label class="check"><input data-path="voice.dmAnnounce" data-kind="bool" type="checkbox" ${s.voice.dmAnnounce ? 'checked' : ''} /> Responder en llamada a los MD de participantes</label>
           <label class="check"><input data-path="voice.respondToAll" data-kind="bool" type="checkbox" ${s.voice.respondToAll ? 'checked' : ''} /> Responder a todo en voz</label>
