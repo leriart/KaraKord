@@ -728,7 +728,9 @@ async function main(): Promise<void> {
     const pending = inflightCount();
     if (pending > 0) {
       logger.info({ pending }, 'Esperando respuestas en curso antes de apagar');
-      const drained = await waitForIdle(8_000);
+      // La respuesta completa tarda ~16 s de mediana; con 8 s se perdían
+      // mensajes en cada reinicio.
+      const drained = await waitForIdle(25_000);
       if (!drained) logger.warn({ pending: inflightCount() }, 'Se agotó la espera de apagado');
     }
     presence.stop();

@@ -1131,7 +1131,15 @@ export async function handleMessageCreate(
       meme: null,
     };
   }
-  if (decision.action === 'reply' && !hardDirect && (replyCooling || proactiveCooling)) {
+  // Una pregunta clara con confianza alta no se descarta por un cooldown
+  // proactivo: si el juez está seguro y hay pregunta, se contesta.
+  const urgentQuestion = decision.score >= 0.85 && /[?¿]/u.test(rawText);
+  if (
+    decision.action === 'reply' &&
+    !hardDirect &&
+    !urgentQuestion &&
+    (replyCooling || proactiveCooling)
+  ) {
     decision = {
       action: 'silent',
       reason: 'la IA decidió responder, pero los límites proactivos lo impiden',
