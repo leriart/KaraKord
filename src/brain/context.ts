@@ -284,8 +284,8 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     const ref = target
       ? ` [responde a ${target.authorName ?? target.userId}: "${truncate(target.content, 160)}"]`
       : '';
-    // En los turnos del bot va solo el texto: si se etiqueta con "Neisa
-    // (hace 1 min):" el modelo copia esa etiqueta al responder.
+    // En los turnos del bot va solo el texto: si se etiqueta con el nombre
+    // y la antigüedad, el modelo copia esa etiqueta al responder.
     turns.push(
       message.role === 'assistant'
         ? { role: 'assistant', content: truncate(message.content, 600) }
