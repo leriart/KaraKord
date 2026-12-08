@@ -1285,7 +1285,14 @@ export class VoiceManager {
     // En grupo, sin mención, solo especulamos si el parcial ya es una
     // pregunta en segunda persona; las conversaciones laterales no gastan LLM.
     if (!addressed && humans > 1) {
-      const directQuestion = /[?¿]/u.test(clean) && SECOND_PERSON_TO_BOT_RE.test(clean);
+      const botId = this.deps.client.user?.id;
+      const otherNames = [...session.knownNames.entries()]
+        .filter(([id]) => id !== userId && id !== botId)
+        .flatMap(([, entry]) => entry.names);
+      const directQuestion =
+        /[?¿]/u.test(clean) &&
+        !mentionsOtherName(clean, otherNames) &&
+        SECOND_PERSON_TO_BOT_RE.test(clean);
       if (!directQuestion) return;
     }
     const current = session.speculation;
@@ -1765,8 +1772,12 @@ export class VoiceManager {
         }
       }
 
+      const otherNamePresent = !addressed && mentionsOtherName(query, otherNames);
       const directQuestion =
-        groupCall && kind === 'question' && SECOND_PERSON_TO_BOT_RE.test(query);
+        groupCall &&
+        kind === 'question' &&
+        !otherNamePresent &&
+        SECOND_PERSON_TO_BOT_RE.test(query);
       const respond =
         !addressedToOther &&
         (addressed || soloCall || (groupCall && (voiceSettings.respondToAll || directQuestion)));
@@ -2416,6 +2427,20 @@ export function mentionsOtherPerson(text: string, names: string[]): boolean {
       'u',
     ).test(normalized);
     if (appears && early.has(first)) return true;
+  }
+  return false;
+}
+
+/** true si el texto nombra a otra persona del VC entre las primeras palabras. */
+export function mentionsOtherName(text: string, names: string[]): boolean {
+  const normalized = normalizeVoiceText(text);
+  if (!normalized || names.length === 0) return false;
+  const early = new Set(normalized.split(' ').slice(0, 4));
+  for (const name of names) {
+    const clean = normalizeVoiceText(name);
+    if (clean.length < 3) continue;
+    const first = clean.split(' ')[0];
+    if (first && early.has(first)) return true;
   }
   return false;
 }

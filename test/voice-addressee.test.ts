@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mentionsOtherPerson } from '../src/voice/manager.js';
+import { mentionsOtherName, mentionsOtherPerson } from '../src/voice/manager.js';
 
 describe('mentionsOtherPerson', () => {
   it('detecta un pedido dirigido a otra persona del VC', () => {
@@ -18,5 +18,12 @@ describe('mentionsOtherPerson', () => {
 
   it('tolera acentos y mayúsculas', () => {
     expect(mentionsOtherPerson('NESTOR, SALTE DE LA LLAMADA', ['Néstor'])).toBe(true);
+  });
+});
+
+describe('mentionsOtherName', () => {
+  it('detecta el nombre de otra persona al inicio de una pregunta', () => {
+    expect(mentionsOtherName('Néstor, ¿te vas?', ['Néstor'])).toBe(true);
+    expect(mentionsOtherName('¿Qué opinas?', ['Néstor'])).toBe(false);
   });
 });
