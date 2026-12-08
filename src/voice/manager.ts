@@ -2342,6 +2342,20 @@ export class VoiceManager {
     if (session.idleTimer) clearTimeout(session.idleTimer);
     const seconds = this.deps.settings.get().voice.idleTimeoutSeconds;
     session.idleTimer = setTimeout(() => {
+      // Una persona no cuelga porque nadie habló dos minutos. Si sigue
+      // alguien en el canal, renovamos la espera; el límite de sesión y la
+      // salida por canal vacío siguen aplicando.
+      const guild = this.deps.client.guilds.cache.get(session.guildId);
+      const botId = this.deps.client.user?.id;
+      const humans = [...(guild?.voiceStates.cache.values() ?? [])].filter((state) => {
+        if (state.channelId !== session.channelId || state.id === botId) return false;
+        const member = state.member ?? guild?.members.cache.get(state.id);
+        return !member?.user?.bot;
+      }).length;
+      if (humans > 0) {
+        this.resetIdle(session);
+        return;
+      }
       this.deps.logger.info({ guildId: session.guildId }, 'Timeout de inactividad de voz');
       void this.leave(session.guildId);
     }, seconds * 1_000);
