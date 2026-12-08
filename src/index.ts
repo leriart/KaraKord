@@ -16,6 +16,7 @@ import { ResponseService, type ResponseOptions } from './actions/responder.js';
 import { GifService } from './actions/gifs.js';
 import { MemeService } from './actions/memes.js';
 import { WebSearchService } from './actions/webSearch.js';
+import { ImageGenerationService } from './actions/imageGeneration.js';
 import { AgentService } from './agent/service.js';
 import { handleMessageCreate, type HandlerDeps } from './handlers/messageCreate.js';
 import { handleDmApprovalButton } from './handlers/dmApproval.js';
@@ -76,6 +77,9 @@ async function main(): Promise<void> {
   });
   const settings = new SettingsService(db, config, memory);
   const webSearch = new WebSearchService({ getConfig: () => settings.get().search });
+  const imageGeneration = config.image.enabled
+    ? new ImageGenerationService({ getConfig: () => config.image, logger })
+    : undefined;
   const cost = new CostService(memory, settings, metrics);
   const brain = new BrainRouter(settings, secrets, config);
   const judgeBrain = new BrainRouter(settings, secrets, config, 'judge');
@@ -192,6 +196,7 @@ async function main(): Promise<void> {
     tts,
     humanState,
     webSearch,
+    ...(imageGeneration ? { image: imageGeneration } : {}),
     tenorApiKey: config.karakord.tenorApiKey,
     ignoredChannels: config.karakord.ignoredChannels,
     scheduleIntent: (input) => {

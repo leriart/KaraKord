@@ -162,8 +162,20 @@ export const envSchema = z.object({
   KARAKORD_TTS_ELEVENLABS_SPEAKER_BOOST: boolFromEnv.default(true),
   // 0-4; 4 reduce la latencia a costa de algo de calidad.
   KARAKORD_TTS_ELEVENLABS_OPTIMIZE: z.coerce.number().int().min(0).max(4).default(3),
+  KARAKORD_TTS_ELEVENLABS_LANGUAGE: z.string().default('es'),
   // 1.0 es la velocidad natural de ElevenLabs; no usar el 1.2 de Supertonic.
   KARAKORD_TTS_ELEVENLABS_SPEED: z.coerce.number().min(0.7).max(1.2).default(1),
+  // --- Imágenes: generación con Abacus (modelo permisivo) ---
+  KARAKORD_IMAGE_ENABLED: boolFromEnv.default(false),
+  KARAKORD_IMAGE_API_URL: z.string().url().default('https://routellm.abacus.ai/v1/chat/completions'),
+  KARAKORD_IMAGE_API_KEY: z.string().optional(),
+  KARAKORD_IMAGE_MODEL: z.string().default('grok_imagine_image_quality'),
+  KARAKORD_IMAGE_FALLBACK_MODELS: z.string().default('grok_imagine_image,flux2_pro'),
+  KARAKORD_IMAGE_STYLE_REFERENCES: z.string().default(''),
+  KARAKORD_IMAGE_OUTPUT_DIR: z.string().default('./data/generated'),
+  KARAKORD_IMAGE_DAILY_LIMIT: intFromEnv(1, 1),
+  KARAKORD_IMAGE_MAX_CORRECTIONS: intFromEnv(3, 0),
+  KARAKORD_IMAGE_TIMEOUT_MS: intFromEnv(120_000, 10_000),
   KARAKORD_TTS_HTTP_URL: z.string().url().optional(),
   KARAKORD_TTS_HTTP_TOKEN: z.string().optional(),
   KARAKORD_TTS_HTTP_MODEL: z.string().default('tts-1'),
@@ -274,6 +286,7 @@ export interface TtsConfig {
   readonly elevenLabsSpeakerBoost?: boolean;
   readonly elevenLabsOptimize?: number;
   readonly elevenLabsSpeed?: number;
+  readonly elevenLabsLanguage?: string;
   readonly edgePitch: string;
   readonly edgeRate: string;
   readonly httpUrl?: string;
@@ -286,6 +299,19 @@ export interface TtsConfig {
   readonly supertonicSpeed: number;
   readonly ffmpeg: string;
   readonly ffprobe: string;
+}
+
+export interface ImageConfig {
+  readonly enabled: boolean;
+  readonly apiUrl: string;
+  readonly apiKey?: string;
+  readonly model: string;
+  readonly fallbackModels: readonly string[];
+  readonly styleReferences: readonly string[];
+  readonly outputDir: string;
+  readonly dailyLimit: number;
+  readonly maxCorrections: number;
+  readonly timeoutMs: number;
 }
 
 export interface SttConfig {
@@ -369,6 +395,7 @@ export interface AppConfig {
   readonly access: AccessConfig;
   readonly ai: AiConfig;
   readonly search: SearchConfig;
+  readonly image: ImageConfig;
   readonly secrets: {
     readonly key?: string;
     readonly file: string;
@@ -562,6 +589,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       token: raw.KARAKORD_EMBEDDINGS_TOKEN,
       dim: raw.KARAKORD_EMBEDDINGS_DIM,
     },
+    image: {
+      enabled: raw.KARAKORD_IMAGE_ENABLED,
+      apiUrl: raw.KARAKORD_IMAGE_API_URL,
+      apiKey: raw.KARAKORD_IMAGE_API_KEY ?? raw.KARAKORD_TTS_HTTP_TOKEN,
+      model: raw.KARAKORD_IMAGE_MODEL,
+      fallbackModels: raw.KARAKORD_IMAGE_FALLBACK_MODELS.split(',')
+        .map((value) => value.trim())
+        .filter(Boolean),
+      styleReferences: raw.KARAKORD_IMAGE_STYLE_REFERENCES.split(',')
+        .map((value) => value.trim())
+        .filter(Boolean),
+      outputDir: raw.KARAKORD_IMAGE_OUTPUT_DIR,
+      dailyLimit: raw.KARAKORD_IMAGE_DAILY_LIMIT,
+      maxCorrections: raw.KARAKORD_IMAGE_MAX_CORRECTIONS,
+      timeoutMs: raw.KARAKORD_IMAGE_TIMEOUT_MS,
+    },
     tts: {
       provider: raw.KARAKORD_TTS_PROVIDER,
       voice: raw.KARAKORD_TTS_VOICE,
@@ -579,6 +622,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       elevenLabsSpeakerBoost: raw.KARAKORD_TTS_ELEVENLABS_SPEAKER_BOOST,
       elevenLabsOptimize: raw.KARAKORD_TTS_ELEVENLABS_OPTIMIZE,
       elevenLabsSpeed: raw.KARAKORD_TTS_ELEVENLABS_SPEED,
+      elevenLabsLanguage: raw.KARAKORD_TTS_ELEVENLABS_LANGUAGE,
       edgePitch: raw.KARAKORD_TTS_EDGE_PITCH,
       edgeRate: raw.KARAKORD_TTS_EDGE_RATE,
       httpUrl: raw.KARAKORD_TTS_HTTP_URL,

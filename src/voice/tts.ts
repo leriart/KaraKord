@@ -94,7 +94,7 @@ export class TtsService {
       config.provider === 'elevenlabs' ? config.elevenLabsVoiceId ?? voice : voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voiceIdentity}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voiceIdentity}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.elevenLabsLanguage ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -302,6 +302,7 @@ export class TtsService {
           text,
           model_id: config.elevenLabsModel,
           apply_text_normalization: 'on',
+          ...(config.elevenLabsLanguage ? { language_code: config.elevenLabsLanguage } : {}),
           ...(options.previousText
             ? { previous_text: truncate(options.previousText, 1_000) }
             : {}),

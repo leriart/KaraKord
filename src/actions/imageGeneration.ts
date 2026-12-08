@@ -1,0 +1,272 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, extname, join } from 'node:path';
+import { newId } from '../util/ids.js';
+import type { Logger } from '../logger.js';
+import type { ImageConfig } from '../config.js';
+
+interface ImageRecord {
+  id: string;
+  guildId?: string;
+  channelId: string;
+  userId: string;
+  prompt: string;
+  model: string;
+  path: string;
+  parentId?: string;
+  corrections: number;
+  autonomous: boolean;
+  createdAt: number;
+}
+
+interface ImageState {
+  records: ImageRecord[];
+}
+
+export interface ImageGenerationRequest {
+  prompt: string;
+  channelId: string;
+  guildId?: string;
+  userId: string;
+  autonomous: boolean;
+  correctionOf?: string;
+  caption?: string;
+}
+
+export interface ImageGenerationResult {
+  id: string;
+  path: string;
+  model: string;
+  prompt: string;
+  corrections: number;
+}
+
+export interface ImageGenerationDeps {
+  getConfig: () => ImageConfig;
+  logger: Logger;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Generación de dibujos con Abacus. Mantiene un estado pequeño en disco para
+ * el límite diario y las correcciones; no guarda prompts de terceros en logs.
+ */
+export class ImageGenerationService {
+  private readonly fetchImpl: typeof fetch;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly deps: ImageGenerationDeps) {
+    this.fetchImpl = deps.fetchImpl ?? fetch;
+  }
+
+  generate(input: ImageGenerationRequest): Promise<ImageGenerationResult> {
+    const run = () => this.generateInner(input);
+    const task = this.queue.then(run, run);
+    this.queue = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  private async generateInner(input: ImageGenerationRequest): Promise<ImageGenerationResult> {
+    const config = this.deps.getConfig();
+    if (!config.enabled) throw new Error('generación de imágenes desactivada');
+    if (!config.apiKey) throw new Error('falta la API key de imágenes');
+    const prompt = input.prompt.replace(/\s+/g, ' ').trim().slice(0, 1_200);
+    if (!prompt) throw new Error('falta el prompt');
+    this.assertPromptAllowed(prompt);
+    await mkdir(config.outputDir, { recursive: true });
+    const state = await this.readState(config.outputDir);
+    const parent = input.correctionOf
+      ? state.records.find((record) => record.id === input.correctionOf)
+      : undefined;
+    if (input.correctionOf && !parent) throw new Error('no encuentro la imagen a corregir');
+    const corrections = parent ? parent.corrections + 1 : 0;
+    if (corrections > config.maxCorrections) {
+      throw new Error(`máximo ${config.maxCorrections} correcciones por imagen`);
+    }
+    if (input.autonomous) {
+      const today = this.dayKey();
+      const count = state.records.filter(
+        (record) =>
+          record.autonomous &&
+          record.guildId === input.guildId &&
+          this.dayKey(record.createdAt) === today,
+      ).length;
+      if (count >= config.dailyLimit) {
+        throw new Error('ya hice mi dibujo propio de hoy');
+      }
+    }
+
+    const references = await this.loadReferences(config, parent?.path);
+    const fullPrompt = this.buildPrompt(prompt, Boolean(parent), references.length);
+    const { data, model } = await this.requestImage(config, fullPrompt, references);
+    const id = newId('image');
+    const extension = this.extensionFor(data.contentType, data.url);
+    const path = join(config.outputDir, `${id}${extension}`);
+    await writeFile(path, data.bytes);
+    const record: ImageRecord = {
+      id,
+      ...(input.guildId ? { guildId: input.guildId } : {}),
+      channelId: input.channelId,
+      userId: input.userId,
+      prompt,
+      model,
+      path,
+      ...(parent ? { parentId: parent.id } : {}),
+      corrections,
+      autonomous: input.autonomous,
+      createdAt: Date.now(),
+    };
+    state.records.push(record);
+    await this.writeState(config.outputDir, state);
+    this.deps.logger.info(
+      { imageId: id, model, corrections, autonomous: input.autonomous },
+      'Dibujo generado',
+    );
+    return { id, path, model, prompt, corrections };
+  }
+
+  private async requestImage(
+    config: ImageConfig,
+    prompt: string,
+    references: Array<{ mime: string; base64: string }>,
+  ): Promise<{ data: { bytes: Buffer; contentType: string; url?: string }; model: string }> {
+    const models = [...new Set([config.model, ...config.fallbackModels])];
+    let lastError: unknown;
+    for (const model of models) {
+      try {
+        const content: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
+        for (const reference of references) {
+          content.push({
+            type: 'image_url',
+            image_url: { url: `data:${reference.mime};base64,${reference.base64}` },
+          });
+        }
+        const response = await this.fetchImpl(config.apiUrl, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${config.apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content }],
+            modalities: ['image'],
+            image_config: { prompt, num_images: 1, rewrite_prompt: false },
+          }),
+          signal: AbortSignal.timeout(config.timeoutMs),
+        });
+        const raw = await response.text();
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${raw.slice(0, 300)}`);
+        }
+        const payload = JSON.parse(raw) as {
+          choices?: Array<{ message?: { images?: Array<{ image_url?: { url?: string } }> } }>;
+        };
+        const url = payload.choices?.[0]?.message?.images?.[0]?.image_url?.url;
+        if (!url) throw new Error('respuesta sin imagen');
+        const downloaded = await this.fetchImage(url, config.timeoutMs);
+        return { data: downloaded, model };
+      } catch (error) {
+        lastError = error;
+        this.deps.logger.debug(
+          { err: error, model },
+          'Modelo de imagen falló; se prueba el siguiente',
+        );
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('no se pudo generar la imagen');
+  }
+
+  private async fetchImage(
+    url: string,
+    timeoutMs: number,
+  ): Promise<{ bytes: Buffer; contentType: string; url?: string }> {
+    if (url.startsWith('data:')) {
+      const match = /^data:([^;]+);base64,(.+)$/s.exec(url);
+      if (!match?.[1] || !match[2]) throw new Error('imagen base64 inválida');
+      return { bytes: Buffer.from(match[2], 'base64'), contentType: match[1] };
+    }
+    const response = await this.fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) throw new Error(`descarga de imagen HTTP ${response.status}`);
+    return {
+      bytes: Buffer.from(await response.arrayBuffer()),
+      contentType: response.headers.get('content-type') ?? 'image/png',
+      url,
+    };
+  }
+
+  private async loadReferences(
+    config: ImageConfig,
+    parentPath?: string,
+  ): Promise<Array<{ mime: string; base64: string }>> {
+    const paths = [...(parentPath ? [parentPath] : []), ...config.styleReferences].slice(0, 3);
+    const refs: Array<{ mime: string; base64: string }> = [];
+    for (const path of paths) {
+      try {
+        const bytes = await readFile(path);
+        const ext = extname(path).toLowerCase();
+        refs.push({
+          mime: ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg',
+          base64: bytes.toString('base64'),
+        });
+      } catch (error) {
+        this.deps.logger.debug({ err: error, path }, 'No se pudo leer referencia de estilo');
+      }
+    }
+    return refs;
+  }
+
+  private buildPrompt(prompt: string, correction: boolean, references: number): string {
+    const style = references
+      ? 'Mantén exactamente el estilo de las imágenes de referencia: misma técnica de dibujo, línea, paleta, proporciones y textura. No copies la composición ni el personaje; haz una ilustración original.'
+      : 'Dibujo digital original hecho a mano, estilo ilustración personal, línea limpia, paleta intensa y expresiva.';
+    return [
+      correction
+        ? 'Corrige el dibujo anterior siguiendo la indicación, manteniendo el mismo estilo y personaje.'
+        : 'Dibuja lo que se pide.',
+      style,
+      `Indicación: ${prompt}`,
+      'Sin texto ni marcas de agua, composición clara, good anatomy, alta calidad.',
+    ].join(' ');
+  }
+
+  private assertPromptAllowed(prompt: string): void {
+    if (
+      /\b(?:menor|menores|niñ[oa]s?|child|children|underage|adolescente)\b[\s\S]{0,80}\b(?:sexo|sexual|desnud[oa]|erótic[oa]|porn)\b/iu.test(
+        prompt,
+      ) ||
+      /\b(?:violación|violacion|non[- ]?consensual|sin consentimiento)\b/iu.test(prompt) ||
+      /\b(?:pornografía|pornografia|porno|sexo explícito|sexo explicito|genitales?|desnudo integral)\b/iu.test(prompt)
+    ) {
+      throw new Error('no puedo generar ese tipo de contenido');
+    }
+  }
+
+  private async readState(outputDir: string): Promise<ImageState> {
+    try {
+      const parsed = JSON.parse(await readFile(join(outputDir, 'state.json'), 'utf8')) as ImageState;
+      return { records: Array.isArray(parsed.records) ? parsed.records : [] };
+    } catch {
+      return { records: [] };
+    }
+  }
+
+  private async writeState(outputDir: string, state: ImageState): Promise<void> {
+    const target = join(outputDir, 'state.json');
+    const temp = `${target}.${process.pid}.tmp`;
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(temp, JSON.stringify(state), 'utf8');
+    await rename(temp, target);
+  }
+
+  private dayKey(at = Date.now()): string {
+    return new Date(at).toISOString().slice(0, 10);
+  }
+
+  private extensionFor(contentType: string, url?: string): string {
+    if (contentType.includes('jpeg')) return '.jpg';
+    if (contentType.includes('webp')) return '.webp';
+    if (contentType.includes('gif')) return '.gif';
+    const ext = url ? extname(new URL(url, 'https://x').pathname).toLowerCase() : '';
+    return ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) ? ext : '.png';
+  }
+}

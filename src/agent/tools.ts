@@ -553,6 +553,21 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'draw_image',
+    description:
+      'Dibujar una imagen original en tu estilo propio y enviarla al canal actual. Solo el owner puede pedirla; por iniciativa propia solo una vez al día. Si es una corrección, usa correctionOf con el id del dibujo anterior (máximo 3). No la uses para contenido sexual explícito ni para menores.',
+    reply: true,
+    parameters: object(
+      {
+        prompt: string('Qué debe dibujar, en una frase concreta.'),
+        recipientUserId: string('Persona a la que va dedicado el dibujo, si aplica.'),
+        caption: string('Texto breve que acompaña al dibujo.'),
+        correctionOf: string('ID del dibujo anterior si es una corrección.'),
+      },
+      ['prompt'],
+    ),
+  },
+  {
     name: 'send_media',
     description:
       'Enviar un GIF, un meme o un sticker del servidor al canal actual. GIF: kind="gif" y query. Meme: kind="meme", template de availableMemeTemplates, topText y bottomText. Sticker: kind="sticker" y stickerId o query de availableStickers. Úsalo también por decisión propia cuando un recurso exprese mejor la respuesta; no solo cuando te lo pidan.',

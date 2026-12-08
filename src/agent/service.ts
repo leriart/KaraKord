@@ -31,6 +31,7 @@ import { listGuildEmojis, resolveGuildEmoji } from '../actions/emojis.js';
 import { normalizeEmoji } from '../actions/reactions.js';
 import { findGuildSticker, listGuildStickers } from '../actions/stickers.js';
 import type { WebSearchPort } from '../actions/webSearch.js';
+import type { ImageGenerationService } from '../actions/imageGeneration.js';
 import type { SpeechStyle } from '../voice/prosody.js';
 import { detectStyle } from '../voice/prosody.js';
 import type { HumanStateService } from '../human/state.js';
@@ -89,6 +90,7 @@ export interface AgentDeps {
   tts?: AgentTtsPort;
   humanState?: HumanStateService;
   webSearch?: WebSearchPort;
+  image?: ImageGenerationService;
   tenorApiKey?: string;
   ignoredChannels?: ReadonlySet<string>;
   scheduleIntent?: (input: AgentIntentInput) => { id: string; at: number } | null;
@@ -157,6 +159,7 @@ const VOICE_AGENT_TOOL_NAMES = new Set([
   'get_human_report',
   'repair_moment',
   'send_media',
+  'draw_image',
   'create_poll',
   'schedule_intent',
   'voice_leave',
@@ -561,6 +564,7 @@ export class AgentService implements AgentToolPort {
       return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
     }
     if (name === 'send_media') return settings.agent.allowMedia;
+    if (name === 'draw_image') return Boolean(this.deps.image);
     if (name === 'send_followup') return settings.agent.followUps;
     if (name === 'web_search' || name === 'read_link') {
       return settings.agent.allowWeb && settings.search.enabled;
@@ -2319,6 +2323,77 @@ export class AgentService implements AgentToolPort {
           autoArchiveDuration: 1_440,
         });
         return { kind: 'write', sent: true, ok: true, result: { threadId: thread.id } };
+      }
+      case 'draw_image': {
+        if (!this.deps.image) {
+          return { kind: 'write', sent: false, ok: false, error: 'generación de imágenes desactivada' };
+        }
+        const prompt = stringArg(args.prompt);
+        if (!prompt) return { kind: 'write', sent: false, ok: false, error: 'falta prompt' };
+        const owners = settings.access.ownerUsers;
+        const isOwner = Boolean(
+          event.userId &&
+            (owners.length > 0 ? owners.includes(event.userId) : settings.access.adminUsers.includes(event.userId)),
+        );
+        if (!event.autonomous && !isOwner) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'solo el owner puede pedirme que dibuje',
+          };
+        }
+        let channel = await this.resolveTextChannel(event.channelId, event);
+        if (!channel && event.guildId) {
+          const guild = this.deps.client.guilds.cache.get(event.guildId);
+          const fallback =
+            guild?.systemChannelId ??
+            [...(guild?.channels.cache.values() ?? [])].find(
+              (entry) => entry.type === 0 && 'send' in entry,
+            )?.id;
+          if (fallback) channel = await this.resolveTextChannel(fallback, event);
+        }
+        if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+        try {
+          const result = await this.deps.image.generate({
+            prompt,
+            channelId: channel.id,
+            ...(event.guildId ? { guildId: event.guildId } : {}),
+            userId: event.userId ?? 'autonomous',
+            autonomous: event.autonomous === true,
+            ...(stringArg(args.correctionOf) ? { correctionOf: stringArg(args.correctionOf) } : {}),
+          });
+          const caption = truncate(
+            stringArg(args.caption) ??
+              (result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.'),
+            400,
+          );
+          const recipient = idArg(args.recipientUserId);
+          const content = recipient ? `<@${recipient}> ${caption}` : caption;
+          const sent = await channel.send({
+            content,
+            files: [result.path],
+            allowedMentions: { parse: recipient ? ['users'] : [] },
+          });
+          return {
+            kind: 'write',
+            sent: true,
+            ok: true,
+            result: {
+              imageId: result.id,
+              model: result.model,
+              corrections: result.corrections,
+              messageId: sent.id,
+            },
+          };
+        } catch (error) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: error instanceof Error ? error.message : 'no se pudo dibujar',
+          };
+        }
       }
       case 'send_media': {
         if (!settings.agent.allowMedia) {
