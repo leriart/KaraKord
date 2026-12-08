@@ -83,7 +83,7 @@ export function parseWhen(
     return { at: now.getTime() + 30 * 60_000, description: 'en media hora' };
   }
 
-  const dateTime = /^(\d{4})-(\d{2})-(\d{2})(?:\s+|t)(\d{1,2}):(\d{2})$/.exec(text);
+  const dateTime = /^(\d{4})-(\d{2})-(\d{2})(?:\s+|t)(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(text);
   if (dateTime) {
     const at = zonedTimeToUtc(
       Number(dateTime[1]),
@@ -174,6 +174,13 @@ export function parseWhen(
       at = zonedTimeToUtc(nextParts.year, nextParts.month, nextParts.day, time.hour, time.minute, timezone);
     }
     return { at, description: `a las ${formatTime(time.hour, time.minute)}` };
+  }
+
+  // Último recurso: formatos que Date.parse entiende (ISO con segundos,
+  // "2026-12-09 10:00:00", etc.). Solo se acepta si cae en el futuro.
+  const fallback = Date.parse(text);
+  if (!Number.isNaN(fallback) && fallback > now.getTime()) {
+    return { at: fallback, description: new Date(fallback).toISOString() };
   }
 
   throw new TimeParseError(

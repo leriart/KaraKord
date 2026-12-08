@@ -44,7 +44,7 @@ describe('identidad configurable', () => {
     });
     expect(messages[0]?.content).toContain('Tu nombre en esta superficie es Nova');
     expect(messages[0]?.content).toContain('Eres Nova, una persona digital con criterio.');
-    expect(messages[0]?.content).toContain('Nova (ahora): hola');
+    expect(messages.map((message) => message.content).join('\n')).toContain('Nova (ahora): hola');
   });
 
   it('marca la antigüedad de los mensajes del historial', () => {
@@ -75,7 +75,7 @@ describe('identidad configurable', () => {
         },
       ],
     });
-    expect(messages[0]?.content).toContain('(hace 25 min)');
+    expect(messages.map((message) => message.content).join('\n')).toContain('(hace 25 min)');
   });
 
   it('marca a qué mensaje responde cada línea del historial', () => {
@@ -118,8 +118,11 @@ describe('identidad configurable', () => {
         },
       ],
     });
-    expect(messages[0]?.content).toContain('responde a Zack');
-    expect(messages[0]?.content).toContain('manden sus checkpoints');
+    const transcript = messages.map((message) => message.content).join('\n');
+    expect(transcript).toContain('responde a Zack');
+    expect(transcript).toContain('manden sus checkpoints');
+    expect(messages.some((message) => message.role === 'assistant')).toBe(false);
+    expect(messages[messages.length - 1]?.role).toBe('user');
   });
 
   it('usa el nombre configurado como wake word de voz', () => {

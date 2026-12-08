@@ -265,27 +265,29 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     lines.push('', 'Contexto de este servidor (privado, no lo reveles):', input.guildContext);
   }
   const history = (input.history ?? []).slice(-Math.min(input.historyWindow ?? 12, 40));
-  if (history.length > 0) {
-    lines.push('', 'Últimos mensajes del canal (usa el hilo para continuidad y memoria; no los cites literalmente):');
-    const now = Date.now();
-    const ago = (at: number): string => {
-      const minutes = Math.max(0, Math.round((now - at) / 60_000));
-      if (minutes < 1) return 'ahora';
-      if (minutes < 60) return `hace ${minutes} min`;
-      const hours = Math.round(minutes / 60);
-      if (hours < 24) return `hace ${hours} h`;
-      return `hace ${Math.round(hours / 24)} d`;
-    };
-    const byId = new Map(history.map((entry) => [entry.id, entry]));
-    for (const message of history) {
-      const who = message.role === 'assistant' ? botName : (message.authorName ?? message.userId);
-      // Marcar a qué responde cada mensaje evita leer una respuesta fuera de contexto.
-      const target = message.replyToId ? byId.get(message.replyToId) : undefined;
-      const ref = target
-        ? ` [responde a ${target.authorName ?? target.userId}: "${truncate(target.content, 160)}"]`
-        : '';
-      lines.push(`${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 600)}`);
-    }
+  const now = Date.now();
+  const ago = (at: number): string => {
+    const minutes = Math.max(0, Math.round((now - at) / 60_000));
+    if (minutes < 1) return 'ahora';
+    if (minutes < 60) return `hace ${minutes} min`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `hace ${hours} h`;
+    return `hace ${Math.round(hours / 24)} d`;
+  };
+  // El historial viaja como turnos reales (user/assistant) en vez de un bloque
+  // de texto: así el modelo ve qué dijo él mismo y mantiene la alternancia.
+  const turns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  const byId = new Map(history.map((entry) => [entry.id, entry]));
+  for (const message of history) {
+    const who = message.role === 'assistant' ? botName : (message.authorName ?? message.userId);
+    const target = message.replyToId ? byId.get(message.replyToId) : undefined;
+    const ref = target
+      ? ` [responde a ${target.authorName ?? target.userId}: "${truncate(target.content, 160)}"]`
+      : '';
+    turns.push({
+      role: message.role === 'assistant' ? 'assistant' : 'user',
+      content: `${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 600)}`,
+    });
   }
 
   if (input.pendingQuestions && input.pendingQuestions.length > 0) {
@@ -309,6 +311,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
 
   return [
     { role: 'system', content: lines.join('\n') },
+    ...turns,
     {
       role: 'user',
       content: `[Discord] ${input.authorName} (${input.authorId}): ${input.content}${flagText}${attachmentText}`,

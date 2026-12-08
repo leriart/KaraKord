@@ -1383,8 +1383,12 @@ export class ResponseService {
     // La IA ya "leyó" durante la generación; solo se espera lo que falte para
     // que el ritmo se sienta humano, más el tiempo de tecleo del primer tramo.
     const readWait = Math.max(0, (rhythm?.readDelayMs ?? 0) - (Date.now() - started));
-    if (readWait + firstSegment.typingMs > 0) {
-      await sleep(readWait + firstSegment.typingMs);
+    // Ante una pregunta directa y corta la pausa larga se siente como no
+    // haberte escuchado: se recorta el tecleo a 2,5 s como máximo.
+    const directQuestion = /[?¿]\s*$/.test(message.content.trim()) && message.content.length < 200;
+    const typingWait = directQuestion ? Math.min(firstSegment.typingMs, 2_500) : firstSegment.typingMs;
+    if (readWait + typingWait > 0) {
+      await sleep(readWait + typingWait);
     }
 
     if (held()) {
