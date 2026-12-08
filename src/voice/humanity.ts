@@ -112,6 +112,42 @@ export function classifyUserUtterance(text: string): UtteranceKind {
   return 'statement';
 }
 
+export interface BackchannelPolicyInput {
+  now: number;
+  /** Humanos presentes en la llamada. Las muletillas son solo 1:1. */
+  groupSize: number;
+  lastBackchannelAt?: number;
+  lastBotSpeechAt?: number;
+  botSpeaking?: boolean;
+  lastKind?: UtteranceKind | string;
+  cooldownMs?: number;
+}
+
+/**
+ * Decide si toca una muletilla de escucha ("mmm", "ya", "claro").
+ * No es contenido de respuesta: es acompanamiento. Solo en 1:1, con
+ * cooldown, sin pisar al bot y sin interrumpir momentos serios.
+ */
+export function shouldBackchannel(input: BackchannelPolicyInput): boolean {
+  const cooldown = input.cooldownMs ?? 12_000;
+  if (input.botSpeaking) return false;
+  if (input.groupSize !== 1) return false;
+  if (input.lastBackchannelAt && input.now - input.lastBackchannelAt < cooldown) {
+    return false;
+  }
+  if (input.lastBotSpeechAt && input.now - input.lastBotSpeechAt < 4_000) {
+    return false;
+  }
+  if (
+    input.lastKind === 'complaint' ||
+    input.lastKind === 'insult' ||
+    input.lastKind === 'farewell'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export interface VoiceStyleInput {
   transcript: string;
   conversationMood?: ConversationMood;

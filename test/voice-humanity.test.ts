@@ -4,6 +4,7 @@ import {
   isBackchannelTranscript,
   isLaughterTranscript,
   pickVoiceStyle,
+  shouldBackchannel,
 } from '../src/voice/humanity.js';
 
 describe('señales humanas de voz', () => {
@@ -39,6 +40,21 @@ describe('señales humanas de voz', () => {
     expect(classifyUserUtterance('jajaja')).toBe('laughter');
     expect(classifyUserUtterance('mmm')).toBe('backchannel');
     expect(classifyUserUtterance('hoy jugué al fútbol')).toBe('statement');
+  });
+
+  it('decide muletillas de escucha solo en 1:1 y sin interrumpir', () => {
+    const now = 1_000_000;
+    expect(shouldBackchannel({ now, groupSize: 1 })).toBe(true);
+    expect(shouldBackchannel({ now, groupSize: 2 })).toBe(false);
+    expect(shouldBackchannel({ now, groupSize: 1, lastBackchannelAt: now - 5_000 })).toBe(
+      false,
+    );
+    expect(shouldBackchannel({ now, groupSize: 1, lastBackchannelAt: now - 20_000 })).toBe(
+      true,
+    );
+    expect(shouldBackchannel({ now, groupSize: 1, botSpeaking: true })).toBe(false);
+    expect(shouldBackchannel({ now, groupSize: 1, lastKind: 'complaint' })).toBe(false);
+    expect(shouldBackchannel({ now, groupSize: 1, lastKind: 'farewell' })).toBe(false);
   });
 
   it('elige entonación por clima, ánimo y relación', () => {

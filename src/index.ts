@@ -210,6 +210,7 @@ async function main(): Promise<void> {
       return { id: job.id, at: job.runAt };
     },
   });
+  voice.setAgent(agent);
 
   let responder: ResponseService;
   responder = new ResponseService({

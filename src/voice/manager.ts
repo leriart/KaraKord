@@ -16,7 +16,13 @@ import {
   type DiscordGatewayAdapterCreator,
   type VoiceConnection,
 } from '@discordjs/voice';
-import { BrainError, type Brain, type BrainReply } from '../brain/types.js';
+import {
+  BrainError,
+  type Brain,
+  type BrainReply,
+  type ChatMessage,
+  type ChatRequest,
+} from '../brain/types.js';
 import { buildDiscordMessages } from '../brain/context.js';
 import type { AppConfig } from '../config.js';
 import type { Logger } from '../logger.js';
@@ -33,7 +39,7 @@ import type { SettingsService } from '../settings/service.js';
 import { dayKey, newId } from '../util/ids.js';
 import { detectConversationMood, formatMood } from '../util/mood.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
-import { sha256 } from '../util/text.js';
+import { sha256, truncate } from '../util/text.js';
 import { sleep, withTimeout } from '../util/async.js';
 import { PcmAccumulator, computeRms, detectSpeech, preprocessPcm, shouldBargeIn, writeWav } from './audio.js';
 import { detectSpeechSilero } from './sileroVad.js';
@@ -49,6 +55,7 @@ import {
   classifyUserUtterance,
   describeBotMood,
   isBackchannelTranscript,
+  shouldBackchannel,
 } from './humanity.js';
 import { planVoiceDelivery, type VoicePlan } from './delivery.js';
 import {
@@ -64,6 +71,9 @@ import {
   shouldAcknowledgeDmInVoice,
 } from './dmBridge.js';
 import type { TtsService } from './tts.js';
+import type { AgentToolPort } from '../agent/port.js';
+import { MEME_TEMPLATES } from '../actions/memes.js';
+import { listGuildStickers } from '../actions/stickers.js';
 
 export const VOICE_FOLLOW_COOLDOWN_MS = 10_000;
 export const VOICE_GREET_COOLDOWN_MS = 60_000;
@@ -73,6 +83,11 @@ export const VOICE_BARGE_IN_GRACE_MS = 250;
 export const VOICE_TURN_QUIET_MS = 900;
 /** Cada cuánto se evalúa si conviene seguir en la llamada. */
 const VOICE_PRESENCE_CHECK_MS = 5 * 60_000;
+/** Espera antes de soltar una muletilla mientras la persona habla. */
+const VOICE_BACKCHANNEL_DELAY_MS = 1_500;
+/** No repetir muletillas demasiado seguido. */
+const VOICE_BACKCHANNEL_COOLDOWN_MS = 12_000;
+const VOICE_BACKCHANNEL_PHRASES = ['mmm', 'ya', 'claro', 'ajá', 'sí', 'dale'] as const;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
 /** Fallback si la configuración no define el silencio de cierre. */
@@ -159,6 +174,11 @@ interface VoiceSession {
   maxTimer?: NodeJS.Timeout;
   /** Evaluación periódica de si conviene seguir en la llamada. */
   presenceTimer?: NodeJS.Timeout;
+  /** Muletilla de escucha programada mientras habla una persona. */
+  backchannelTimer?: NodeJS.Timeout;
+  backchannelForUserId?: string;
+  lastBackchannelAt?: number;
+  lastBackchannelPhrase?: string;
   speakingListener: (userId: string) => void;
   speakingEndListener: (userId: string) => void;
   /** Timers de barge-in a la espera de confirmar que el hablante sigue. */
@@ -210,6 +230,8 @@ export class VoiceManager {
   private readonly followCooldowns = new Map<string, number>();
   private readonly mediaDir: string;
   private readonly music: MusicLibrary;
+  /** Herramientas del agente para usar durante una respuesta de voz. */
+  private agent?: AgentToolPort;
 
   constructor(private readonly deps: VoiceDeps) {
     this.mediaDir = deps.mediaDir ?? './data/voice';
@@ -226,6 +248,11 @@ export class VoiceManager {
 
   get canListen(): boolean {
     return this.deps.stt.enabled && this.deps.settings.get().voice.sttEnabled;
+  }
+
+  /** Se conecta despues de crear el agente para evitar la dependencia circular. */
+  setAgent(agent: AgentToolPort): void {
+    this.agent = agent;
   }
 
   async join(
@@ -346,6 +373,7 @@ export class VoiceManager {
     if (session.idleTimer) clearTimeout(session.idleTimer);
     if (session.maxTimer) clearTimeout(session.maxTimer);
     if (session.presenceTimer) clearTimeout(session.presenceTimer);
+    if (session.backchannelTimer) clearTimeout(session.backchannelTimer);
     for (const timer of session.bargeTimers.values()) clearTimeout(timer);
     session.bargeTimers.clear();
     session.dmExpectations.clear();
@@ -1099,6 +1127,7 @@ export class VoiceManager {
       member?.displayName ?? member?.user?.username ?? userId,
       speakingStartedAt,
     );
+    this.scheduleBackchannel(session, userId);
 
     const voiceIdentity = this.deps.settings.get().identity;
     const hotwords = [
@@ -1300,10 +1329,89 @@ export class VoiceManager {
       session.timeline.stopSpeaking(userId, Date.now());
     }
     session.bargePartial?.delete(userId);
+    if (session.backchannelTimer && session.backchannelForUserId === userId) {
+      clearTimeout(session.backchannelTimer);
+      session.backchannelTimer = undefined;
+      session.backchannelForUserId = undefined;
+    }
     const timer = session.bargeTimers.get(userId);
     if (!timer) return;
     clearTimeout(timer);
     session.bargeTimers.delete(userId);
+  }
+
+  /**
+   * Programa una muletilla de escucha si la persona sigue hablando. Suena
+   * despues de un margen corto, no pisa al bot y no interrumpe momentos
+   * serios. Es solo acompanamiento, no una respuesta.
+   */
+  private scheduleBackchannel(session: VoiceSession, userId: string): void {
+    const settings = this.deps.settings.get();
+    if (!settings.voice.backchannels || !this.canSpeak) return;
+    if (session.backchannelTimer) return;
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    const botId = this.deps.client.user?.id;
+    let humans = 0;
+    for (const state of guild?.voiceStates.cache.values() ?? []) {
+      if (state.channelId !== session.channelId || state.id === botId) continue;
+      const member = state.member ?? guild?.members.cache.get(state.id);
+      if (!member?.user?.bot) humans += 1;
+    }
+    const lastTurn = session.timeline.recentTurns(1)[0];
+    const allowed = shouldBackchannel({
+      now: Date.now(),
+      groupSize: humans,
+      ...(session.lastBackchannelAt ? { lastBackchannelAt: session.lastBackchannelAt } : {}),
+      ...(session.lastSpokenAt ? { lastBotSpeechAt: session.lastSpokenAt } : {}),
+      botSpeaking: session.player.state.status === AudioPlayerStatus.Playing,
+      ...(lastTurn?.kind ? { lastKind: lastTurn.kind } : {}),
+      cooldownMs: VOICE_BACKCHANNEL_COOLDOWN_MS,
+    });
+    if (!allowed) return;
+    session.backchannelForUserId = userId;
+    session.backchannelTimer = setTimeout(() => {
+      session.backchannelTimer = undefined;
+      session.backchannelForUserId = undefined;
+      if (session.destroyed) return;
+      if (session.player.state.status === AudioPlayerStatus.Playing) return;
+      if (session.processing > 0) return;
+      if (!session.timeline.activeSpeakers().some((speaker) => speaker.userId === userId)) {
+        return;
+      }
+      const options = VOICE_BACKCHANNEL_PHRASES.filter(
+        (phrase) => phrase !== session.lastBackchannelPhrase,
+      );
+      const phrase = options[Math.floor(Math.random() * options.length)] ?? 'mmm';
+      const startedAt = Date.now();
+      void this.deps.tts
+        .synthesize(phrase, undefined, { style: 'warm', volume: '-6dB' })
+        .then((audio) =>
+          this.speakFile(session.guildId, audio.path, {
+            waitForEnd: false,
+            timeoutMs: 5_000,
+          }).then((played) => {
+            if (!played) return;
+            session.lastBackchannelAt = Date.now();
+            session.lastBackchannelPhrase = phrase;
+            session.timeline.noteBotSpeech(
+              startedAt,
+              Date.now() + Math.max(0, audio.durationMs),
+            );
+            this.deps.metrics.counter('karakord_voice_backchannels_total');
+            this.deps.logger.debug(
+              { guildId: session.guildId, userId, phrase },
+              'Muletilla de escucha reproducida',
+            );
+          }),
+        )
+        .catch((error: unknown) => {
+          this.deps.logger.debug(
+            { err: error, guildId: session.guildId },
+            'No se pudo reproducir la muletilla de escucha',
+          );
+        });
+    }, VOICE_BACKCHANNEL_DELAY_MS);
+    session.backchannelTimer.unref?.();
   }
 
   /**
@@ -1383,6 +1491,9 @@ export class VoiceManager {
    */
   private observePartial(session: VoiceSession, userId: string, text: string): void {
     if (!this.deps.settings.get().voice.streaming) return;
+    // Con herramientas, la respuesta necesita el turno completo (busquedas,
+    // medios); no se especula con una version sin resultados.
+    if (this.agent) return;
     if (this.deps.config.stt.streamingProvider !== 'sherpa') return;
     const clean = text.replace(/\s+/g, ' ').trim();
     // Sherpa suele devolver parciales sin puntuación. Esperar el signo final
@@ -2274,6 +2385,7 @@ export class VoiceManager {
           '\n- Una pregunta concreta vale mas que tres genericas; escucha la respuesta y sigue desde ahi.' +
           '\n- No conviertas la llamada en un interrogatorio: alterna preguntas con reacciones, opiniones y silencios.' +
           '\n- Si la conversacion termino, ya no hay nada que aportar o te sientes incomoda/cansada, puedes despedirte en una frase y salir del VC.' +
+          '\n- Tienes herramientas nativas (busqueda web, memoria, personas y medios). Usalas si necesitas un dato actual o un recurso; no inventes. Si mandas un sticker, meme o GIF, se publica en el canal de texto del servidor.' +
           (humanState
             ? `\nESTADO HUMANO (tuyo, persistente): ${JSON.stringify(humanState)}. Usalo para retomar el foco, preguntas abiertas o pensamientos pendientes; no lo recites como una ficha. En llamada con mas de una persona, no leas en voz alta recuerdos, pensamientos ni datos privados: usalos solo para orientar tu intervencion.`
             : '') +
@@ -2281,14 +2393,35 @@ export class VoiceManager {
           '\nSi te piden salir, colgar o irte del VC, incluye [[leave]] en tu respuesta.',
       };
 
+      const voiceTools =
+        this.agent
+          ?.replyTools()
+          .filter((tool) => tool.function.name !== 'send_voice_note') ?? [];
+      if (messages[0] && voiceTools.some((tool) => tool.function.name === 'send_media')) {
+        const catalogs = [`Plantillas de meme validas: ${MEME_TEMPLATES.join(', ')}.`];
+        const stickers = guild ? await listGuildStickers(guild).catch(() => []) : [];
+        if (stickers.length > 0) {
+          catalogs.push(
+            `Stickers del servidor: ${stickers
+              .slice(0, 20)
+              .map((sticker) => `${sticker.name} (${sticker.id})`)
+              .join(', ')}.`,
+          );
+        }
+        messages[0].content += '\n' + catalogs.join(' ');
+      }
       const request = {
         sessionKey: `karakord:voice:${session.guildId}:${session.channelId}`,
         messages,
         maxTokens: 320,
         temperature: 0.8,
+        ...(voiceTools.length > 0
+          ? { tools: voiceTools, toolChoice: 'auto' as const }
+          : {}),
       };
       const prosody = this.deps.settings.get().humanity.voice.prosody;
-      const streaming = this.deps.settings.get().voice.streaming && this.canSpeak;
+      const streaming =
+        this.deps.settings.get().voice.streaming && this.canSpeak && voiceTools.length === 0;
       // Se decide una sola vez, con la transcripción final del turno. El plan
       // queda fijo para todos los trozos de esta respuesta.
       const speechPlan = prosody
@@ -2406,6 +2539,15 @@ export class VoiceManager {
         }
       }
       if (!reply) return;
+      if (reply.toolCalls?.length && this.agent) {
+        reply = await this.resolveVoiceTools(session, messages, request, reply, {
+          guildId: session.guildId,
+          channelId: session.channelId,
+          userId,
+          messageId: turn.id,
+          goal: query,
+        });
+      }
       if (session.destroyed || !this.isSessionListening(session)) return;
       this.deps.cost.record({
         channelId: session.channelId,
@@ -2504,6 +2646,114 @@ export class VoiceManager {
       session.processing = Math.max(0, session.processing - 1);
       await rm(wavPath, { force: true }).catch(() => undefined);
     }
+  }
+
+  /** Canal de texto donde se publican medios o encuestas pedidos en voz. */
+  private voiceTextChannelId(session: VoiceSession): string | undefined {
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    if (!guild) return undefined;
+    if (guild.systemChannelId) return guild.systemChannelId;
+    for (const channel of guild.channels.cache.values()) {
+      if (channel.type === 0 && 'send' in channel) return channel.id;
+    }
+    return undefined;
+  }
+
+  /**
+   * Ejecuta las herramientas que el modelo pidio durante una respuesta de voz.
+   * Sirve para busquedas, memoria y tambien para publicar un sticker, meme o
+   * GIF en el canal de texto del servidor. La voz final se genera despues de
+   * los resultados; no se inventa nada.
+   */
+  private async resolveVoiceTools(
+    session: VoiceSession,
+    messages: ChatMessage[],
+    request: ChatRequest,
+    initial: BrainReply,
+    event: {
+      guildId: string;
+      channelId: string;
+      userId: string;
+      messageId: string;
+      goal: string;
+    },
+  ): Promise<BrainReply> {
+    if (!this.agent) return initial;
+    const conversation = [...messages];
+    const textChannelId = this.voiceTextChannelId(session);
+    let reply = initial;
+    let writes = 0;
+    for (let step = 0; step < 3; step += 1) {
+      const calls = reply.toolCalls ?? [];
+      if (calls.length === 0) return reply;
+      conversation.push({ role: 'assistant', content: reply.text, toolCalls: calls });
+      for (const call of calls.slice(0, 4)) {
+        if (writes >= 1) {
+          conversation.push({
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: JSON.stringify({ ok: false, error: 'límite de acciones por turno' }),
+          });
+          continue;
+        }
+        let args: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(call.arguments || '{}') as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            args = parsed as Record<string, unknown>;
+          }
+        } catch {
+          conversation.push({
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: JSON.stringify({ ok: false, error: 'argumentos JSON inválidos' }),
+          });
+          continue;
+        }
+        if (
+          textChannelId &&
+          (call.name === 'send_media' || call.name === 'create_poll') &&
+          (!args.channelId || args.channelId === event.channelId)
+        ) {
+          args = { ...args, channelId: textChannelId };
+        }
+        let outcome: Awaited<ReturnType<AgentToolPort['executeTool']>>;
+        try {
+          outcome = await this.agent.executeTool(call.name, args, {
+            type: 'after_reply',
+            guildId: event.guildId,
+            channelId: event.channelId,
+            userId: event.userId,
+            messageId: event.messageId,
+            goal: event.goal,
+            reason: 'respuesta por voz',
+          });
+        } catch (error) {
+          outcome = {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: error instanceof Error ? error.message : 'error de herramienta',
+          };
+        }
+        if (outcome.kind === 'write' && outcome.sent) writes += 1;
+        conversation.push({
+          role: 'tool',
+          toolCallId: call.id,
+          name: call.name,
+          content: truncate(JSON.stringify(outcome), 2_000),
+        });
+      }
+      reply = await this.deps.brain.chat({
+        ...request,
+        messages: conversation,
+        ...(request.tools ? { tools: request.tools, toolChoice: 'auto' as const } : {}),
+        maxTokens: 320,
+      });
+    }
+    return reply;
   }
 
   private buildCallContext(
