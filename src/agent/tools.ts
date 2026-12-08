@@ -454,6 +454,18 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'send_followup',
+    description:
+      'Enviar un segundo mensaje breve con un pensamiento propio después de haber respondido. Úsalo solo si la conversación te interesa (por el tema o por la persona) y tienes algo nuevo que aportar; nunca para repetir, resumir o rellenar.',
+    parameters: object(
+      {
+        text: string('Mensaje breve con la idea, pregunta o dato nuevo.'),
+        channelId: string('Canal destino; por defecto el actual.'),
+      },
+      ['text'],
+    ),
+  },
+  {
     name: 'reply_message',
     description:
       'Responder a un mensaje citándolo (reply de Discord). Úsalo cuando quieras dejar claro a qué mensaje contestas.',

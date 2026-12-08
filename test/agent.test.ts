@@ -277,6 +277,102 @@ describe('agente autónomo', () => {
     expect(sent.map((payload) => payload.content)).toEqual(['Uno', 'Dos', 'Tres']);
   });
 
+  it('manda un segundo mensaje propio con send_followup', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"me interesa el tema","actions":[{"tool":"send_followup","args":{"text":"Se me quedó dando vueltas lo de los shaders."}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.content).toContain('shaders');
+  });
+
+  it('no repite el seguimiento dentro del cooldown', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const plan =
+      '{"thought":"aporto otra cosa","actions":[{"tool":"send_followup","args":{"text":"Otra idea suelta."}}]}';
+    const { agent } = build(sent, plan);
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    const second = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-2',
+    });
+    expect(second.sent).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('no manda un seguimiento viejo si ya hay un mensaje humano nuevo', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"respondo","actions":[{"tool":"send_followup","args":{"text":"Sigo con lo mío."}}]}',
+    );
+    env.memory.recordMessage({
+      id: 'human-new',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      userId: 'user-2',
+      authorName: 'Otra persona',
+      role: 'user',
+      content: 'Espera, te pregunto otra cosa',
+    });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('incluye señales de interés en el contexto de continuación', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain(
+      '{"thought":"no aporta","actions":[{"tool":"no_action","args":{}}]}',
+    );
+    const { agent } = build(sent, '', undefined, { brain });
+    env.memory.recordMessage({
+      id: 'bot-reply',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      userId: 'bot',
+      authorName: 'KaraKord',
+      role: 'assistant',
+      content: 'Te respondo.',
+    });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    const context = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as {
+      continuation?: { allowed?: boolean; interest?: { humanMessagesRecently?: number } };
+    };
+    expect(context.continuation?.allowed).toBe(true);
+    expect(context.continuation?.interest?.humanMessagesRecently).toBe(0);
+  });
+
   it('cita un mensaje concreto con reply_message', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const { agent, replies } = build(

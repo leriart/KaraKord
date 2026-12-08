@@ -128,6 +128,8 @@ export interface AgentRunResult {
 
 const MAX_ACTIONS_PER_PLAN = 4;
 const MAX_AGENT_TEXT = 1_900;
+const MAX_FOLLOWUP_TEXT = 800;
+const FOLLOWUP_COOLDOWN_MS = 10 * 60_000;
 const MAX_SCHEDULE_DAYS = 60;
 const MEME_TEMPLATE_SET = new Set<string>(MEME_TEMPLATES);
 const HUMAN_TOOLS = new Set([
@@ -182,6 +184,7 @@ Reglas:
 - Si request_dm o allow_dm_contact fallan, no afirmes que la solicitud salió: avisa al owner por DM con send_message y explica qué falta (ID, whitelist, etc.).
 - Una acción de escritura por turno como máximo. Sé breve.
 - Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, ejecútala ahora; no te quedes sin hacer nada solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
+- Si el evento es after_reply y la charla te interesa de verdad —por el tema o por la persona—, puedes mandar un segundo mensaje breve con send_followup: una idea propia, un dato que buscaste, una pregunta que te nace, una recomendación o una broma que no cupo antes. Debe ser algo nuevo, no una repetición ni un resumen de lo que ya dijiste, y no debe sonar a relleno. Si te picó la curiosidad, busca el dato con web_search o read_link y compártelo con naturalidad. Si no hay nada genuino, no_action.
 - Si el contexto trae alreadyActed, esas herramientas ya se usaron en este turno. No vuelvas a enviar el mismo audio, sticker, GIF o meme, no repitas la reacción y no repitas la acción; si quieres aportar algo más, usa otra cosa o calla.
 - Si una herramienta devuelve error u ok=false, no la des por hecha. Dile la verdad a la persona con naturalidad, sin inventar que se envió algo.
 - Si quieres seguir hablando con alguien, hazlo por el canal donde estaban o por MD si con esa persona ya hay confianza y está autorizada. Decide tú el momento con schedule_intent; no esperes un temporizador fijo. En un MD también puedes iniciar tú la conversación cuando tengas algo que decir.
@@ -303,7 +306,9 @@ export class AgentService implements AgentToolPort {
       { role: 'user', content: JSON.stringify(context) },
     ];
     const tools = nativeToolSpecs((tool) =>
-      this.isToolAllowed(tool.name, settings, false) && !event.actions?.includes(tool.name),
+      this.isToolAllowed(tool.name, settings, false) &&
+      !event.actions?.includes(tool.name) &&
+      (tool.name !== 'send_followup' || event.type === 'after_reply'),
     );
     const allowedNames = new Set(tools.map((tool) => tool.function.name));
     let planned = 0;
@@ -506,13 +511,20 @@ export class AgentService implements AgentToolPort {
       return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
     }
     if (name === 'send_media') return settings.agent.allowMedia;
+    if (name === 'send_followup') return settings.agent.followUps;
     if (name === 'web_search' || name === 'read_link') {
       return settings.agent.allowWeb && settings.search.enabled;
     }
     if (name.startsWith('voice_') && name !== 'voice_status' && !settings.agent.allowVoice) {
       return false;
     }
-    if (forReply && (name === 'send_message' || name === 'reply_message' || name === 'send_consecutive')) {
+    if (
+      forReply &&
+      (name === 'send_message' ||
+        name === 'reply_message' ||
+        name === 'send_consecutive' ||
+        name === 'send_followup')
+    ) {
       return false;
     }
     return true;
@@ -564,6 +576,19 @@ export class AgentService implements AgentToolPort {
     const recent = event.channelId
       ? this.deps.memory.recentMessages(event.channelId, 20)
       : [];
+    const focus = event.channelId ? this.deps.humanState?.getFocus(event.channelId) : null;
+    const lastFollowUp =
+      event.type === 'after_reply'
+        ? this.deps.social
+            .initiativesSince(now - FOLLOWUP_COOLDOWN_MS, event.guildId)
+            .filter(
+              (entry) =>
+                entry.kind === 'agent.send_followup' &&
+                entry.channelId === event.channelId &&
+                entry.status === 'sent',
+            )
+            .at(-1)
+        : undefined;
     const timeZone = safeTimezone(
       profile?.timezone?.trim() || settings.participation.quietHours.timezone,
       this.deps.memory.timezone,
@@ -631,6 +656,35 @@ export class AgentService implements AgentToolPort {
         text: truncate(entry.content, 300),
         at: new Date(entry.createdAt).toISOString(),
       })),
+      continuation:
+        event.type === 'after_reply'
+          ? {
+              allowed: settings.agent.autonomy && settings.agent.followUps && !lastFollowUp,
+              maxExtraMessages: 1,
+              lastFollowUpAt: lastFollowUp
+                ? new Date(lastFollowUp.createdAt).toISOString()
+                : null,
+              interest: {
+                warmth: relationship?.warmth ?? null,
+                familiarity: relationship?.familiarity ?? null,
+                profileInterests: profile?.interests ?? [],
+                focusTopic: focus?.topic ?? null,
+                humanMessagesRecently: recent.filter((entry) => entry.role === 'user').length,
+                lastHumanMessage: (() => {
+                  const lastHuman = [...recent]
+                    .reverse()
+                    .find((entry) => entry.role === 'user');
+                  return lastHuman ? truncate(lastHuman.content, 300) : null;
+                })(),
+                lastBotMessage: (() => {
+                  const lastBot = [...recent]
+                    .reverse()
+                    .find((entry) => entry.role === 'assistant');
+                  return lastBot ? truncate(lastBot.content, 300) : null;
+                })(),
+              },
+            }
+          : undefined,
       triggerMessageId: event.messageId ?? null,
       quoted,
       addressedToOthers: event.addressedToOthers ?? [],
@@ -1623,6 +1677,94 @@ export class AgentService implements AgentToolPort {
           detail: { count: messageIds.length, reason: event.reason ?? event.goal },
         });
         return { kind: 'write', sent: true, ok: true, result: { messageIds } };
+      }
+      case 'send_followup': {
+        if (event.type !== 'after_reply') {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'solo se usa después de responder',
+          };
+        }
+        if (!settings.agent.autonomy) {
+          return { kind: 'write', sent: false, ok: false, error: 'autonomía desactivada' };
+        }
+        if (!settings.agent.followUps) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'seguimientos espontáneos desactivados',
+          };
+        }
+        const text = stripMetaSilence(stringArg(args.text) ?? '') || undefined;
+        if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
+        const channel = await this.resolveTextChannel(
+          stringArg(args.channelId) ?? event.channelId,
+          event,
+        );
+        if (!channel || typeof channel.send !== 'function') {
+          return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+        }
+        const recent = this.deps.memory.recentMessages(channel.id, 4);
+        const last = recent[recent.length - 1];
+        // Si alguien respondió después de la respuesta, el seguimiento ya no
+        // tiene sentido: el turno normal se encarga de esa conversación.
+        if (last && last.role === 'user' && last.id !== event.messageId) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'hay un mensaje nuevo; responde en el turno normal',
+          };
+        }
+        const alreadyFollowedUp = this.deps.social
+          .initiativesSince(Date.now() - FOLLOWUP_COOLDOWN_MS, event.guildId)
+          .some(
+            (entry) =>
+              entry.kind === 'agent.send_followup' &&
+              entry.channelId === channel.id &&
+              entry.status === 'sent',
+          );
+        if (alreadyFollowedUp) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'ya mandaste un seguimiento hace poco en este canal',
+          };
+        }
+        // El segundo mensaje sale tras una pausa de tecleo, no pegado al
+        // primero: se siente como un pensamiento que llegó después.
+        const pause = Math.max(300, Number(settings.humanity.timing.segmentPauseMs) || 650);
+        const typing = (channel as unknown as { sendTyping?: () => Promise<void> }).sendTyping;
+        if (typeof typing === 'function') await typing.call(channel).catch(() => {});
+        await sleep(pause);
+        const content = truncate(text, MAX_FOLLOWUP_TEXT);
+        const sent = await channel.send({
+          content,
+          allowedMentions: { parse: [], users: event.userId ? [event.userId] : [] },
+        });
+        this.deps.memory.recordMessage({
+          id: sent.id,
+          channelId: channel.id,
+          guildId: event.guildId,
+          userId: this.deps.client.user?.id ?? 'bot',
+          authorName: settings.identity.name,
+          role: 'assistant',
+          content,
+          isDm: !event.guildId,
+        });
+        await this.deps.memory.indexText('message', sent.id, content).catch(() => undefined);
+        this.deps.memory.audit({
+          actor: settings.identity.name,
+          action: 'agent.send_followup',
+          target: sent.id,
+          detail: { channelId: channel.id, reason: event.reason ?? event.goal },
+        });
+        this.deps.metrics.counter('karakord_followup_total');
+        return { kind: 'write', sent: true, ok: true, result: { messageId: sent.id } };
       }
       case 'reply_message': {
         const targetMessageId = stringArg(args.messageId);

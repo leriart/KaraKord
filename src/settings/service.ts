@@ -168,6 +168,7 @@ export const runtimeSettingsSchema = z.object({
   agent: z.object({
     enabled: z.boolean(),
     autonomy: z.boolean(),
+    followUps: z.boolean(),
     maxSteps: z.number().int().min(1).max(5),
     maxActionsPerHour: z.number().int().min(0).max(60),
     maxMessagesPerRun: z.number().int().min(1).max(3),
@@ -384,6 +385,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
     agent: {
       enabled: !testing,
       autonomy: !testing,
+      followUps: true,
       maxSteps: 3,
       maxActionsPerHour: 6,
       maxMessagesPerRun: 1,

@@ -786,6 +786,7 @@ async function renderHumanity(main) {
         <div class="grid two">
           <label class="check"><input data-path="agent.enabled" data-kind="bool" type="checkbox" ${s.agent.enabled ? 'checked' : ''} /> Activar agente</label>
           <label class="check"><input data-path="agent.autonomy" data-kind="bool" type="checkbox" ${s.agent.autonomy ? 'checked' : ''} /> Permitir iniciativa propia</label>
+          <label class="check"><input data-path="agent.followUps" data-kind="bool" type="checkbox" ${s.agent.followUps ? 'checked' : ''} /> Permitir segundos mensajes espontáneos</label>
           <label class="field"><span>Pasos máximos por turno</span><input data-path="agent.maxSteps" data-kind="number" type="number" min="1" max="5" value="${esc(s.agent.maxSteps)}" /></label>
           <label class="field"><span>Acciones máximas por hora</span><input data-path="agent.maxActionsPerHour" data-kind="number" type="number" min="0" max="60" value="${esc(s.agent.maxActionsPerHour)}" /></label>
           <label class="field"><span>Mensajes máximos por turno</span><input data-path="agent.maxMessagesPerRun" data-kind="number" type="number" min="1" max="3" value="${esc(s.agent.maxMessagesPerRun)}" /></label>
