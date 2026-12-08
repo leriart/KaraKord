@@ -739,6 +739,9 @@ export async function handleMessageCreate(
   ) {
     const text = enriched.text || message.content;
     const hints = extractProfileHints(text);
+    // Todo el que habla deja perfil: sin él no hay relación, notas ni
+    // contexto acumulado entre canales. Los campos nuevos se rellenan solos.
+    social.upsertProfile({ userId: message.author.id, guildId: guildKey });
     if (Object.keys(hints).length > 0) {
       social.upsertProfile({
         userId: message.author.id,

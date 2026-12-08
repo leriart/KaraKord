@@ -1003,6 +1003,25 @@ export class ResponseService {
       }
     }
 
+    // Un saludo o una despedida idéntica en pocos minutos suena a robot.
+    if (text.trim().length > 20) {
+      const normalized = text.replace(/\s+/g, ' ').trim().toLowerCase();
+      const repeated = this.deps.memory
+        .recentBotMessages(channelId, 4)
+        .some((previous) => previous.replace(/\s+/g, ' ').trim().toLowerCase() === normalized);
+      if (repeated) {
+        this.deps.logger.info({ channelId }, 'Respuesta idéntica a una reciente; no se envía');
+        return {
+          sent: false,
+          text: '',
+          latencyMs: Date.now() - started,
+          messageIds: [],
+          voiceNote: false,
+          proposals: 0,
+        };
+      }
+    }
+
     const extracted = extractCapabilityProposals(text);
     text = extracted.text;
     if (extracted.proposals.length > 0) {

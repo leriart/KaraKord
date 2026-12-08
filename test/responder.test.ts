@@ -96,6 +96,19 @@ describe('ResponseService', () => {
     expect(system?.content).toContain('No vuelvas a pedir otra búsqueda');
   });
 
+  it('no repite una respuesta idéntica reciente', async () => {
+    const frase = 'Ya me voy, Leri. Cualquier cosa me avisas.';
+    const { responder } = build(frase);
+    const first = createFakeMessage({ mentioned: true });
+    const primero = await responder.respond(first.message, 'reply', { isMentioned: true });
+    expect(primero.sent).toBe(true);
+
+    const second = createFakeMessage({ mentioned: true, id: 'mensaje-2' });
+    const segundo = await responder.respond(second.message, 'reply', { isMentioned: true });
+    expect(segundo.sent).toBe(false);
+    expect(second.sent).toHaveLength(0);
+  });
+
   it('incluye los emojis personalizados del servidor en el prompt', async () => {
     const brain = new FakeBrain('Hola.');
     const { responder } = build('', { brain });
