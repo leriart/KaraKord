@@ -26,6 +26,7 @@ import { buildPersonalContext } from '../memory/personalContext.js';
 import { extractFacts } from '../memory/facts.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import type { SocialMemory } from '../memory/social.js';
+import type { HumanStateService } from '../human/state.js';
 import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
@@ -70,6 +71,8 @@ export const VOICE_GREET_COOLDOWN_MS = 60_000;
 export const VOICE_BARGE_IN_GRACE_MS = 250;
 /** Silencio mínimo por defecto antes de que KaraKord tome la palabra. */
 export const VOICE_TURN_QUIET_MS = 900;
+/** Cada cuánto se evalúa si conviene seguir en la llamada. */
+const VOICE_PRESENCE_CHECK_MS = 5 * 60_000;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
 /** Fallback si la configuración no define el silencio de cierre. */
@@ -118,6 +121,10 @@ const { opus } = require('prism-media') as {
 export interface VoiceDeps {
   client: Client;
   brain: Brain;
+  /** Cerebro rápido para jurados de participación y presencia. */
+  judgeBrain?: Brain;
+  /** Estado humano persistente: foco, preguntas abiertas y pensamientos. */
+  humanState?: HumanStateService;
   memory: MemoryStore;
   settings: SettingsService;
   cost: CostService;
@@ -150,6 +157,8 @@ interface VoiceSession {
   lastActivityAt: number;
   idleTimer?: NodeJS.Timeout;
   maxTimer?: NodeJS.Timeout;
+  /** Evaluación periódica de si conviene seguir en la llamada. */
+  presenceTimer?: NodeJS.Timeout;
   speakingListener: (userId: string) => void;
   speakingEndListener: (userId: string) => void;
   /** Timers de barge-in a la espera de confirmar que el hablante sigue. */
@@ -314,13 +323,9 @@ export class VoiceManager {
       })();
     });
 
-    const settings = this.deps.settings.get().voice;
-    session.maxTimer = setTimeout(() => {
-      this.deps.logger.info({ guildId: guild.id }, 'Limite de sesion de voz alcanzado');
-      void this.leave(guild.id);
-    }, settings.maxSessionMinutes * 60_000);
-    session.maxTimer.unref?.();
+    this.armMaxTimer(session);
     this.resetIdle(session);
+    this.resetPresence(session);
 
     this.deps.metrics.counter('karakord_voice_joins_total');
     this.deps.memory.audit({
@@ -340,6 +345,7 @@ export class VoiceManager {
     session.destroyed = true;
     if (session.idleTimer) clearTimeout(session.idleTimer);
     if (session.maxTimer) clearTimeout(session.maxTimer);
+    if (session.presenceTimer) clearTimeout(session.presenceTimer);
     for (const timer of session.bargeTimers.values()) clearTimeout(timer);
     session.bargeTimers.clear();
     session.dmExpectations.clear();
@@ -1947,9 +1953,28 @@ export class VoiceManager {
         kind === 'question' &&
         !otherNamePresent &&
         SECOND_PERSON_TO_BOT_RE.test(query);
-      const respond =
+      let respond =
         !addressedToOther &&
         (addressed || soloCall || (groupCall && (voiceSettings.respondToAll || directQuestion)));
+      // En grupo, si no la nombraron, el jurado decide si vale la pena sumarse.
+      // Ya no se calla por regla fija: puede tener curiosidad o algo que aportar.
+      if (!respond && groupCall && !addressedToOther && !backchannel) {
+        const judged = await this.decideVoiceParticipation(session, {
+          speakerId: userId,
+          speakerName: authorName,
+          query,
+          kind,
+          humanParticipants,
+          addressed,
+        });
+        if (judged.action === 'speak') {
+          respond = true;
+          this.deps.logger.debug(
+            { userId, reason: judged.reason },
+            'El jurado de voz decidio sumarse a la conversacion',
+          );
+        }
+      }
       if (!respond) {
         this.deps.logger.debug(
           {
@@ -2212,6 +2237,11 @@ export class VoiceManager {
         })),
         insideJokes,
       });
+      const humanState = this.deps.humanState?.summary({
+        guildId: session.guildId,
+        channelId: session.channelId,
+        userId,
+      });
       const kindHint =
         kind === 'complaint'
           ? '\nLa persona está pasando un mal momento: prioriza acompañar y escuchar; no des consejos que no pidió ni cambies de tema.'
@@ -2238,6 +2268,15 @@ export class VoiceManager {
           '\n- No atribuyas a esta persona lo que dijeron otros participantes. Si no entendiste algo, pide que lo repita en vez de inventar.' +
           '\n- Si el pedido nombra a otra persona, no lo tomes como tuyo: no salgas del VC, no hables ni ejecutes acciones que iban dirigidas a ella.' +
           '\n- No aclares que eres una IA ni hables de tu funcionamiento salvo que te lo pregunten directamente.' +
+          '\n\nCuriosidad e iniciativa:' +
+          '\n- Tienes curiosidad propia: si algo de lo que cuenta la persona te llama la atencion, pregunta por eso, pide un detalle y sigue el tema. No te limites a reaccionar.' +
+          '\n- Puedes proponer un tema, contar algo tuyo o retomar algo pendiente de la charla o de la memoria. No esperes a que te pregunten.' +
+          '\n- Una pregunta concreta vale mas que tres genericas; escucha la respuesta y sigue desde ahi.' +
+          '\n- No conviertas la llamada en un interrogatorio: alterna preguntas con reacciones, opiniones y silencios.' +
+          '\n- Si la conversacion termino, ya no hay nada que aportar o te sientes incomoda/cansada, puedes despedirte en una frase y salir del VC.' +
+          (humanState
+            ? `\nESTADO HUMANO (tuyo, persistente): ${JSON.stringify(humanState)}. Usalo para retomar el foco, preguntas abiertas o pensamientos pendientes; no lo recites como una ficha.`
+            : '') +
           kindHint +
           '\nSi te piden salir, colgar o irte del VC, incluye [[leave]] en tu respuesta.',
       };
@@ -2560,6 +2599,243 @@ export class VoiceManager {
       void this.leave(session.guildId);
     }, seconds * 1_000);
     session.idleTimer.unref?.();
+  }
+
+  /** Arma el límite de sesión; al vencer consulta al modelo antes de salir. */
+  private armMaxTimer(session: VoiceSession): void {
+    if (session.maxTimer) clearTimeout(session.maxTimer);
+    const minutes = this.deps.settings.get().voice.maxSessionMinutes;
+    session.maxTimer = setTimeout(() => {
+      this.deps.logger.info(
+        { guildId: session.guildId },
+        'Límite de sesión de voz alcanzado; se evalúa presencia',
+      );
+      void this.evaluatePresence(session, { forced: true }).catch((error: unknown) => {
+        this.deps.logger.debug(
+          { err: error, guildId: session.guildId },
+          'No se pudo evaluar la presencia al vencer la sesión',
+        );
+        this.armMaxTimer(session);
+      });
+    }, Math.max(1, minutes) * 60_000);
+    session.maxTimer.unref?.();
+  }
+
+  /** Cada tanto, el modelo decide si sigue en la llamada o se va. */
+  private resetPresence(session: VoiceSession): void {
+    if (session.presenceTimer) clearTimeout(session.presenceTimer);
+    session.presenceTimer = setTimeout(() => {
+      void this.evaluatePresence(session).catch((error: unknown) => {
+        this.deps.logger.debug(
+          { err: error, guildId: session.guildId },
+          'No se pudo evaluar la presencia en voz',
+        );
+        this.resetPresence(session);
+      });
+    }, VOICE_PRESENCE_CHECK_MS);
+    session.presenceTimer.unref?.();
+  }
+
+  /**
+   * Decide si vale la pena seguir en la llamada. No es un temporizador ciego:
+   * recibe el panorama, quién habló, el silencio, su estado humano y su ánimo.
+   * Si la charla murió o ya no aporta, se despide y sale.
+   */
+  private async evaluatePresence(
+    session: VoiceSession,
+    options: { forced?: boolean } = {},
+  ): Promise<void> {
+    if (session.destroyed) return;
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    const botId = this.deps.client.user?.id;
+    const humans = [...(guild?.voiceStates.cache.values() ?? [])].filter((state) => {
+      if (state.channelId !== session.channelId || state.id === botId) return false;
+      const member = state.member ?? guild?.members.cache.get(state.id);
+      return !member?.user?.bot;
+    });
+    if (humans.length === 0) {
+      await this.leave(session.guildId);
+      return;
+    }
+    // No se pisa una respuesta en curso; se reintenta en el próximo chequeo.
+    if (session.processing > 0 || session.player.state.status === AudioPlayerStatus.Playing) {
+      if (options.forced) this.armMaxTimer(session);
+      this.resetPresence(session);
+      return;
+    }
+    const settings = this.deps.settings.get();
+    const now = Date.now();
+    const panorama = session.timeline.describePanorama({
+      now,
+      timeZone: settings.participation.quietHours.timezone,
+      botName: settings.identity.name,
+      maxTurns: 10,
+      maxDirectMessages: 2,
+      maxChars: 1_600,
+    });
+    const lastHuman = [...session.timeline.recentTurns(6)]
+      .reverse()
+      .find((turn) => turn.speakerId !== botId);
+    const profile = lastHuman
+      ? this.deps.social?.getProfileForContext(lastHuman.speakerId, session.guildId)
+      : null;
+    const relationship = lastHuman
+      ? this.deps.social?.getRelationshipForContext(lastHuman.speakerId, session.guildId)
+      : null;
+    const botMood = this.deps.memory.getMood(session.guildId);
+    const humanState = lastHuman && this.deps.humanState
+      ? this.deps.humanState.summary({
+          guildId: session.guildId,
+          channelId: session.channelId,
+          userId: lastHuman.speakerId,
+        })
+      : undefined;
+    const minutes = Math.max(0, Math.round((now - session.startedAt) / 60_000));
+    const prompt = [
+      `Eres ${settings.identity.name} en una llamada de voz de Discord con ${humans.length} persona(s). Llevas ${minutes} minutos.`,
+      'Decide si te quedas o te vas. Quedate si la conversacion sigue viva, te interesa, hay alguien con quien hablar o puedes aportar algo. Andate si la llamada termino, hay silencio largo, ya no hay nada que aportar, o estas incomoda/cansada.',
+      'Tienes curiosidad e iniciativa: si te quedas, puedes retomar con una pregunta o un comentario. Si te vas, puedes despedirte en una frase breve y natural.',
+      options.forced ? 'Se cumplio el tiempo maximo configurado: decide ahora si seguir o irte.' : '',
+      panorama,
+      profile ? `Perfil de ${lastHuman?.speakerName ?? 'la persona'}: intereses ${profile.interests.join(', ') || 'sin datos'}.` : '',
+      relationship ? `Relacion: calidez ${relationship.warmth.toFixed(2)}, familiaridad ${relationship.familiarity.toFixed(2)}.` : '',
+      `Estado de animo propio: ${describeBotMood(botMood)}.`,
+      humanState ? `Estado humano propio: ${JSON.stringify(humanState)}.` : '',
+      'Devuelve SOLO JSON: {"action":"stay"|"leave","reason":"breve","farewell":"frase corta o vacio"}.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      const result = await (this.deps.judgeBrain ?? this.deps.brain).chat({
+        sessionKey: `karakord:voice-presence:${session.guildId}:${session.channelId}`,
+        maxTokens: 120,
+        temperature: 0.5,
+        timeoutMs: 4_000,
+        maxRetries: 0,
+        messages: [{ role: 'system', content: prompt }],
+      });
+      let action: 'stay' | 'leave' = 'stay';
+      let reason = '';
+      let farewell = '';
+      try {
+        const parsed = JSON.parse(result.text.trim()) as {
+          action?: unknown;
+          reason?: unknown;
+          farewell?: unknown;
+        };
+        if (parsed.action === 'leave') action = 'leave';
+        if (typeof parsed.reason === 'string') reason = parsed.reason.slice(0, 160);
+        if (typeof parsed.farewell === 'string') farewell = parsed.farewell.trim().slice(0, 240);
+      } catch {
+        if (/"action"\s*:\s*"leave"/i.test(result.text)) action = 'leave';
+        reason = /"reason"\s*:\s*"([^"]{0,160})"/i.exec(result.text)?.[1] ?? '';
+        farewell = /"farewell"\s*:\s*"([^"]{0,240})"/i.exec(result.text)?.[1]?.trim() ?? '';
+      }
+      this.deps.metrics.counter('karakord_voice_presence_total', { action });
+      this.deps.logger.debug(
+        { guildId: session.guildId, action, reason },
+        'Decision de presencia en voz',
+      );
+      this.deps.memory.audit({
+        actor: settings.identity.name,
+        action: 'voice.presence',
+        target: session.guildId,
+        detail: { action, reason, farewell },
+      });
+      if (action === 'stay') {
+        if (options.forced) this.armMaxTimer(session);
+        this.resetPresence(session);
+        return;
+      }
+      if (farewell && this.canSpeak) {
+        await this.speakText(session.guildId, farewell, 'warm').catch((error: unknown) => {
+          this.deps.logger.debug(
+            { err: error, guildId: session.guildId },
+            'No se pudo decir la despedida de voz',
+          );
+          return false;
+        });
+      }
+      await this.leave(session.guildId);
+    } catch (error) {
+      this.deps.logger.debug(
+        { err: error, guildId: session.guildId },
+        'No se pudo decidir la presencia en voz',
+      );
+      if (options.forced) this.armMaxTimer(session);
+      this.resetPresence(session);
+    }
+  }
+
+  /**
+   * Jurado de participacion para llamadas grupales: si no la nombraron, el
+   * modelo decide si sumarse o quedarse callada. No reemplaza las menciones
+   * directas ni las llamadas 1:1; solo cubre el caso en que antes se callaba
+   * por regla fija.
+   */
+  private async decideVoiceParticipation(
+    session: VoiceSession,
+    input: {
+      speakerId: string;
+      speakerName: string;
+      query: string;
+      kind: string;
+      humanParticipants: number;
+      addressed: boolean;
+    },
+  ): Promise<{ action: 'speak' | 'silent'; reason: string }> {
+    const settings = this.deps.settings.get();
+    const panorama = session.timeline.describePanorama({
+      now: Date.now(),
+      timeZone: settings.participation.quietHours.timezone,
+      botName: settings.identity.name,
+      maxTurns: 10,
+      maxDirectMessages: 2,
+      maxChars: 1_600,
+    });
+    const profile = this.deps.social?.getProfileForContext(input.speakerId, session.guildId);
+    const relationship = this.deps.social?.getRelationshipForContext(
+      input.speakerId,
+      session.guildId,
+    );
+    const prompt = [
+      `Eres el jurado de participacion de ${settings.identity.name} en una llamada de voz.`,
+      'Decide si interviene ahora o se queda callada. Tienes curiosidad e iniciativa: puedes sumarte si el tema te interesa, si puedes aportar un dato, una opinion o una pregunta, o si la conversacion te necesita. No esperes a que te nombren.',
+      'No interrumpas una conversacion ajena muy activa ni respondas a murmuraciones o mensajes entre otras personas. Si no aportas nada, silent.',
+      `Llamada con ${input.humanParticipants} humanos.`,
+      panorama,
+      `Turno actual de ${input.speakerName}: "${input.query.slice(0, 300)}" (${input.kind}).`,
+      profile ? `Perfil del hablante: intereses ${profile.interests.join(', ') || 'sin datos'}; estilo ${profile.communicationStyle ?? 'sin datos'}.` : '',
+      relationship ? `Relacion: calidez ${relationship.warmth.toFixed(2)}, familiaridad ${relationship.familiarity.toFixed(2)}.` : '',
+      'Devuelve SOLO JSON: {"action":"speak"|"silent","reason":"breve"}.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      const result = await (this.deps.judgeBrain ?? this.deps.brain).chat({
+        sessionKey: `karakord:voice-judge:${session.guildId}:${session.channelId}`,
+        maxTokens: 80,
+        temperature: 0.3,
+        timeoutMs: 2_500,
+        maxRetries: 0,
+        messages: [{ role: 'system', content: prompt }],
+      });
+      const action = /"action"\s*:\s*"speak"/i.test(result.text) ? 'speak' : 'silent';
+      const reason =
+        /"reason"\s*:\s*"([^"]{0,120})"/i.exec(result.text)?.[1] ?? '';
+      this.deps.metrics.counter('karakord_voice_judge_total', { action });
+      this.deps.logger.debug(
+        { guildId: session.guildId, action, reason },
+        'Jurado de participacion de voz',
+      );
+      return { action, reason };
+    } catch (error) {
+      this.deps.logger.debug(
+        { err: error, guildId: session.guildId },
+        'Fallo el jurado de participacion de voz',
+      );
+      return { action: 'silent', reason: 'jurado no disponible' };
+    }
   }
 }
 

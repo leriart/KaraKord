@@ -4,7 +4,7 @@ import { logger } from '../src/logger.js';
 import { VoiceManager } from '../src/voice/manager.js';
 import { VoiceTimeline } from '../src/voice/timeline.js';
 
-function fakeManager(): {
+function fakeManager(options: { brain?: unknown; judgeBrain?: unknown } = {}): {
   manager: VoiceManager;
   session: {
     guildId: string;
@@ -34,10 +34,15 @@ function fakeManager(): {
   };
   const manager = new VoiceManager({
     client: client as never,
-    brain: {} as never,
+    brain: (options.brain ?? {}) as never,
+    judgeBrain: options.judgeBrain as never,
     memory: {} as never,
     settings: {
-      get: () => ({ voice: { dmAnnounce: true, ttsEnabled: true } }),
+      get: () => ({
+        voice: { dmAnnounce: true, ttsEnabled: true },
+        identity: { name: 'KaraKord' },
+        participation: { quietHours: { timezone: 'UTC' } },
+      }),
     } as never,
     cost: { record: () => undefined } as never,
     metrics: new Metrics(),
@@ -157,6 +162,66 @@ describe('VoiceManager: puente de MD y expectativa', () => {
     ).waitForQuiet(session, 1, 450, 'turno-propio');
 
     expect(ready).toBe(false);
+  });
+
+  it('el jurado de voz decide sumarse a una charla grupal', async () => {
+    const judgeBrain = {
+      chat: async () => ({
+        text: '{"action":"speak","reason":"puede aportar una pregunta"}',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      }),
+    };
+    const { manager, session } = fakeManager({ judgeBrain });
+    const verdict = await (
+      manager as unknown as {
+        decideVoiceParticipation: (
+          session: unknown,
+          input: Record<string, unknown>,
+        ) => Promise<{ action: string; reason: string }>;
+      }
+    ).decideVoiceParticipation(session, {
+      speakerId: 'u1',
+      speakerName: 'Juan',
+      query: '¿vieron la nueva película?',
+      kind: 'question',
+      humanParticipants: 3,
+      addressed: false,
+    });
+    expect(verdict.action).toBe('speak');
+    expect(verdict.reason).toContain('pregunta');
+  });
+
+  it('el jurado de voz puede decidir quedarse callada', async () => {
+    const judgeBrain = {
+      chat: async () => ({
+        text: '{"action":"silent","reason":"charla ajena"}',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      }),
+    };
+    const { manager, session } = fakeManager({ judgeBrain });
+    const verdict = await (
+      manager as unknown as {
+        decideVoiceParticipation: (
+          session: unknown,
+          input: Record<string, unknown>,
+        ) => Promise<{ action: string; reason: string }>;
+      }
+    ).decideVoiceParticipation(session, {
+      speakerId: 'u1',
+      speakerName: 'Juan',
+      query: 'yo prefiero la otra',
+      kind: 'statement',
+      humanParticipants: 3,
+      addressed: false,
+    });
+    expect(verdict.action).toBe('silent');
+    expect(verdict.reason).toContain('ajena');
   });
 
   it('no registra un MD de alguien que no está en la llamada', async () => {

@@ -145,6 +145,8 @@ async function main(): Promise<void> {
   const voice = new VoiceManager({
     client,
     brain,
+    judgeBrain,
+    humanState,
     memory,
     settings,
     cost,
