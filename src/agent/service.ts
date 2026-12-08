@@ -2333,7 +2333,9 @@ export class AgentService implements AgentToolPort {
         const owners = settings.access.ownerUsers;
         const isOwner = Boolean(
           event.userId &&
-            (owners.length > 0 ? owners.includes(event.userId) : settings.access.adminUsers.includes(event.userId)),
+            (owners.length > 0
+              ? owners.includes(event.userId)
+              : settings.access.adminUsers.includes(event.userId)),
         );
         if (!event.autonomous && !isOwner) {
           return {
@@ -2355,8 +2357,27 @@ export class AgentService implements AgentToolPort {
         }
         if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
         try {
+          const referenceMessageId = stringArg(args.referenceMessageId);
+          let referenceUrls: string[] | undefined;
+          if (referenceMessageId && channel.messages) {
+            try {
+              const reference = await channel.messages.fetch(referenceMessageId);
+              if (reference) {
+                referenceUrls = [...reference.attachments.values()]
+                  .filter((file) => (file.contentType ?? '').startsWith('image/'))
+                  .map((file) => file.url)
+                  .slice(0, 3);
+              }
+            } catch (error) {
+              this.deps.logger.debug(
+                { err: error, referenceMessageId },
+                'No se pudo leer el mensaje de referencias',
+              );
+            }
+          }
           const result = await this.deps.image.generate({
             prompt,
+            ...(referenceUrls && referenceUrls.length > 0 ? { referenceUrls } : {}),
             channelId: channel.id,
             ...(event.guildId ? { guildId: event.guildId } : {}),
             userId: event.userId ?? 'autonomous',

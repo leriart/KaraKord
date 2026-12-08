@@ -24,6 +24,8 @@ interface ImageState {
 
 export interface ImageGenerationRequest {
   prompt: string;
+  /** Imágenes extra aportadas por una persona (URLs de adjuntos). */
+  referenceUrls?: string[];
   channelId: string;
   guildId?: string;
   userId: string;
@@ -95,7 +97,7 @@ export class ImageGenerationService {
       }
     }
 
-    const references = await this.loadReferences(config, parent?.path);
+    const references = await this.loadReferences(config, parent?.path, input.referenceUrls);
     const fullPrompt = this.buildPrompt(prompt, Boolean(parent), references.length);
     const { data, model } = await this.requestImage(config, fullPrompt, references);
     const id = newId('image');
@@ -197,8 +199,9 @@ export class ImageGenerationService {
   private async loadReferences(
     config: ImageConfig,
     parentPath?: string,
+    extraUrls: string[] = [],
   ): Promise<Array<{ mime: string; base64: string }>> {
-    const paths = [...(parentPath ? [parentPath] : []), ...config.styleReferences].slice(0, 3);
+    const paths = [...(parentPath ? [parentPath] : []), ...config.styleReferences].slice(0, 2);
     const refs: Array<{ mime: string; base64: string }> = [];
     for (const path of paths) {
       try {
@@ -210,6 +213,23 @@ export class ImageGenerationService {
         });
       } catch (error) {
         this.deps.logger.debug({ err: error, path }, 'No se pudo leer referencia de estilo');
+      }
+    }
+    for (const url of extraUrls.slice(0, 3 - refs.length)) {
+      try {
+        if (url.startsWith('data:')) {
+          const match = /^data:([^;]+);base64,(.+)$/s.exec(url);
+          if (!match?.[1] || !match[2]) continue;
+          refs.push({ mime: match[1], base64: match[2] });
+          continue;
+        }
+        const response = await this.fetchImpl(url, { signal: AbortSignal.timeout(config.timeoutMs) });
+        if (!response.ok) continue;
+        const mime = response.headers.get('content-type') ?? 'image/jpeg';
+        if (!mime.startsWith('image/')) continue;
+        refs.push({ mime, base64: Buffer.from(await response.arrayBuffer()).toString('base64') });
+      } catch (error) {
+        this.deps.logger.debug({ err: error }, 'No se pudo leer referencia externa');
       }
     }
     return refs;

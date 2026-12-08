@@ -563,6 +563,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
         recipientUserId: string('Persona a la que va dedicado el dibujo, si aplica.'),
         caption: string('Texto breve que acompaña al dibujo.'),
         correctionOf: string('ID del dibujo anterior si es una corrección.'),
+        referenceMessageId: string('Mensaje del owner con imágenes de referencia del OC; úsalo cuando te las pase.'),
       },
       ['prompt'],
     ),
