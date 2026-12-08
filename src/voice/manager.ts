@@ -2275,7 +2275,7 @@ export class VoiceManager {
           '\n- No conviertas la llamada en un interrogatorio: alterna preguntas con reacciones, opiniones y silencios.' +
           '\n- Si la conversacion termino, ya no hay nada que aportar o te sientes incomoda/cansada, puedes despedirte en una frase y salir del VC.' +
           (humanState
-            ? `\nESTADO HUMANO (tuyo, persistente): ${JSON.stringify(humanState)}. Usalo para retomar el foco, preguntas abiertas o pensamientos pendientes; no lo recites como una ficha.`
+            ? `\nESTADO HUMANO (tuyo, persistente): ${JSON.stringify(humanState)}. Usalo para retomar el foco, preguntas abiertas o pensamientos pendientes; no lo recites como una ficha. En llamada con mas de una persona, no leas en voz alta recuerdos, pensamientos ni datos privados: usalos solo para orientar tu intervencion.`
             : '') +
           kindHint +
           '\nSi te piden salir, colgar o irte del VC, incluye [[leave]] en tu respuesta.',
