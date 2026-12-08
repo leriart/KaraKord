@@ -25,6 +25,50 @@ function openingWord(text: string): string | undefined {
 }
 
 /**
+ * Detecta mensajes que no son una respuesta, sino una explicación de por qué
+ * el bot no responde. Una persona simplemente se calla; nunca narra su propio
+ * silencio ni el juicio interno de participación.
+ */
+const META_SILENCE_WHOLE =
+  /^(?:no hay nada que (?:responder|decir|aportar)|no me (?:menciona|mencionan|busca|buscan|habla|hablan|est[aá] mencionando)|no es para m[ií]|no va dirigido a m[ií]|es un saludo|el mensaje es un saludo|me mantengo al margen|no voy a responder|no tengo nada que aportar|no aporta nada|no intervengo|no es una conversaci[oó]n conmigo|no me incumbe|no me corresponde responder)\b/iu;
+
+const META_SILENCE_SENTENCE =
+  /^(?:no hay nada que (?:responder|decir|aportar)|no me (?:menciona|mencionan|busca|buscan|habla|hablan)|es un saludo|el mensaje es un saludo|no voy a responder|me mantengo al margen|no tengo nada que aportar|no intervengo|no me corresponde responder|no es una conversaci[oó]n conmigo)\b/iu;
+
+/**
+ * Quita frases en las que el bot explica por qué no responde. Una persona
+ * simplemente se calla; el juicio interno de participación nunca se publica.
+ * Si queda contenido válido, se conserva; si todo era una explicación de
+ * silencio, el resultado queda vacío.
+ */
+export function stripMetaSilence(text: string): string {
+  const clean = text.trim();
+  if (!clean) return '';
+  const wholeSentences = clean.split(/(?<=[.!?…])\s+/u).filter(Boolean);
+  if (
+    wholeSentences.length === 1 &&
+    clean.length <= 200 &&
+    META_SILENCE_WHOLE.test(clean)
+  ) {
+    return '';
+  }
+
+  const keptLines: string[] = [];
+  for (const line of clean.split(/\n+/)) {
+    const sentences = line.split(/(?<=[.!?…])\s+/u);
+    const kept = sentences
+      .map((sentence) => sentence.trim())
+      .filter((sentence) => sentence.length > 0 && !META_SILENCE_SENTENCE.test(sentence));
+    if (kept.length > 0) keptLines.push(kept.join(' ').trim());
+  }
+  return keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function isMetaSilence(text: string): boolean {
+  return text.trim().length > 0 && stripMetaSilence(text).trim().length === 0;
+}
+
+/**
  * Pule una respuesta ya generada para que no suene a asistente ni repita
  * muletillas. Es deliberadamente conservador: solo quita fórmulas claras y
  * deja intacto el contenido.

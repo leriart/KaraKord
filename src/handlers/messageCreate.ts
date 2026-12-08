@@ -847,6 +847,7 @@ export async function handleMessageCreate(
   // Dirigido de verdad: mención, respuesta directa o DM. La continuación
   // conversacional solo informa al juez; no debe saltarse cooldowns ni límites.
   const hardDirect = isDM || mentioned || replyToBot;
+  const greetingNotForBot = !hardDirect && looksLikeGreeting(rawText);
   const direct = hardDirect || continuingConversation;
   // Solo lo verdaderamente dirigido (DM, mención o respuesta al bot) se salta
   // la espera de turno; una continuación casual puede esperar a que el canal
@@ -876,6 +877,7 @@ export async function handleMessageCreate(
   const conversationFollowUp =
     continuingConversation &&
     !addressedElsewhere &&
+    !greetingNotForBot &&
     !looksLikeClosure(rawText) &&
     (rawText.trim().length >= 3 || hasVisualContent);
   const effectiveReplyCooldownMs = conversationFollowUp
@@ -1005,6 +1007,7 @@ export async function handleMessageCreate(
     (conversationParticipant || newParticipant) &&
     !hardDirect &&
     !addressedElsewhere &&
+    !greetingNotForBot &&
     !replyCooling &&
     !proactiveCooling &&
     activity.channelActivity !== 'quiet' &&
@@ -1638,6 +1641,17 @@ function hasSubstantiveText(text: string): boolean {
 
 function looksLikeClosure(text: string): boolean {
   return /^(?:ok(?:ay)?|vale|gracias|thanks|thx|jaja(?:ja)*|lol|xd+|👍|❤️|💜|🙌|nos vemos|hasta luego|buenas noches)\b/iu.test(
+    text.trim(),
+  );
+}
+
+/**
+ * Un saludo suelto («hola Ranch!») no es una invitación a contestar. Si el
+ * autor sigue una conversación con el bot, el juez puede decidir responder,
+ * pero este atajo no debe forzarlo.
+ */
+function looksLikeGreeting(text: string): boolean {
+  return /^(?:hola+|holi|buenas|buenos d[ií]as|buen d[ií]a|buenas tardes|buenas noches|hey|qu[eé] tal|qu[eé] onda|saludos)\b/iu.test(
     text.trim(),
   );
 }

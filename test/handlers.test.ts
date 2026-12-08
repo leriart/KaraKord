@@ -338,6 +338,41 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(fake.sent).toHaveLength(1);
   });
 
+  it('no fuerza una respuesta a un saludo dirigido a otra persona', async () => {
+    const { deps, gateway } = await buildDeps(['No debería contestar.'], {}, {
+      decision: { action: 'silent', reason: 'saludo a otra persona', score: 0.2 },
+    });
+    env.memory.setChannelPolicy('channel-1', 'social');
+    const now = Date.now();
+    const seed = [
+      ['u-alex', 'Alex', 'user', 'buenas'],
+      ['b-1', 'KaraKord', 'assistant', 'buenas, ¿todo bien?'],
+      ['u-alex', 'Alex', 'user', 'aquí andamos'],
+      ['b-2', 'KaraKord', 'assistant', 'me alegra'],
+    ] as const;
+    seed.forEach(([id, name, role, content], index) => {
+      env.memory.recordMessage({
+        id,
+        channelId: 'channel-1',
+        guildId: 'guild-1',
+        userId: id.startsWith('b-') ? '999999999999999999' : id,
+        authorName: name,
+        role,
+        content,
+        createdAt: now - (seed.length - index) * 20_000,
+      });
+    });
+    const fake = createFakeMessage({
+      id: 'm-greeting-other',
+      authorId: 'u-alex',
+      authorName: 'Alex',
+      content: 'hola Ranch!',
+    });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(0);
+    expect(replyCalls(gateway)).toHaveLength(0);
+  });
+
   it('responde a una mencion aunque el juez falle', async () => {
     const { deps } = await buildDeps(['Hola.'], {}, {
       decision: { action: 'silent', reason: 'falló el evaluador contextual; se mantiene silencio', score: 0 },

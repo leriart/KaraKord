@@ -37,6 +37,7 @@ import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { truncate } from '../util/text.js';
+import { stripMetaSilence } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
@@ -1570,7 +1571,7 @@ export class AgentService implements AgentToolPort {
       case 'send_consecutive': {
         const rawTexts = Array.isArray(args.texts) ? args.texts : [];
         const texts = rawTexts
-          .map((item) => (typeof item === 'string' ? item.trim() : ''))
+          .map((item) => (typeof item === 'string' ? stripMetaSilence(item) : ''))
           .filter(Boolean)
           .slice(0, 3);
         if (texts.length < 2) {
@@ -1625,7 +1626,7 @@ export class AgentService implements AgentToolPort {
       }
       case 'reply_message': {
         const targetMessageId = stringArg(args.messageId);
-        const replyText = stringArg(args.text);
+        const replyText = stripMetaSilence(stringArg(args.text) ?? '') || undefined;
         if (!targetMessageId || !replyText) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan messageId y text' };
         }
@@ -1688,7 +1689,7 @@ export class AgentService implements AgentToolPort {
       }
       case 'request_dm': {
         const targetId = idArg(args.userId);
-        const dmText = stringArg(args.text);
+        const dmText = stripMetaSilence(stringArg(args.text) ?? '') || undefined;
         if (!targetId || !dmText) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan userId válido y text' };
         }
@@ -1748,7 +1749,7 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'send_message': {
-        const text = stringArg(args.text);
+        const text = stripMetaSilence(stringArg(args.text) ?? '') || undefined;
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
         const rawUserId = args.userId;
         const dmUserId = idArg(rawUserId);

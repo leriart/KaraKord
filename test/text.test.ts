@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatDuration, jaccard, normalize, splitMessage, splitParagraphs, stripMarkdown, stripRepeatedPrefix, tokenize, truncate } from '../src/util/text.js';
-import { humanizeReplyText } from '../src/util/humanity.js';
+import { humanizeReplyText, stripMetaSilence } from '../src/util/humanity.js';
 import { dayKey, isQuietNow, minutesInTimeZone, parseQuietHours } from '../src/util/ids.js';
 
 describe('texto', () => {
@@ -75,6 +75,20 @@ describe('texto', () => {
         previousBotText: 'Buenos días a todos.',
       }),
     ).toBe('Lerit, ¿cómo estás?');
+  });
+
+  it('quita explicaciones de silencio, incluso mezcladas con una respuesta', () => {
+    expect(
+      stripMetaSilence(
+        'No hay nada que responder aquí: es un saludo suelto, no me menciona ni me busca.',
+      ),
+    ).toBe('');
+    expect(
+      stripMetaSilence(
+        'Ahí va el saludo para Hans, directo al cafecito.\n\nNo hay nada que responder aquí: es un saludo para Juli, no para mí.',
+      ),
+    ).toBe('Ahí va el saludo para Hans, directo al cafecito.');
+    expect(stripMetaSilence('Qué lindo, ¿cómo estás?')).toBe('Qué lindo, ¿cómo estás?');
   });
 });
 

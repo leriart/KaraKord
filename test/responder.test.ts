@@ -588,6 +588,39 @@ describe('ResponseService', () => {
     expect(fake.sent).toHaveLength(0);
   });
 
+  it('ejecuta una nota de voz escrita como texto y no publica la directiva', async () => {
+    const executed: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const tools: AgentToolPort = {
+      replyTools: () => [toolSpec('send_voice_note')],
+      executeTool: async (name, args) => {
+        executed.push({ name, args });
+        return {
+          kind: 'write',
+          sent: true,
+          ok: true,
+          result: { messageId: 'voice-text-1', deliveredVia: 'dm' },
+        };
+      },
+    };
+    const { responder } = build(
+      'Ahí va el saludo.\n[[send_voice_note text="Hola, Hans" userId="222" style="warm"]]',
+      { tools },
+    );
+    env.settings.update({ agent: { enabled: true }, voice: { ttsEnabled: true } });
+    const fake = createFakeMessage({ content: 'mándale un audio a Hans' });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: false });
+    expect(executed).toEqual([
+      {
+        name: 'send_voice_note',
+        args: { text: 'Hola, Hans', userId: '222', style: 'warm' },
+      },
+    ]);
+    expect(outcome.sent).toBe(true);
+    expect(outcome.voiceNote).toBe(true);
+    expect(fake.sent[0]?.content).toBe('Ahí va el saludo.');
+    expect(fake.sent[0]?.content).not.toContain('[[');
+  });
+
   it('si la nota de voz falla, el modelo recibe el error y el texto no finge el envío', async () => {
     const brain = new FakeBrain('');
     brain.replies = [

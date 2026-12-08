@@ -20,7 +20,8 @@ import type { SettingsService } from '../settings/service.js';
 import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import type { HumanStateService } from '../human/state.js';
 import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate } from '../util/text.js';
-import { humanizeReplyText } from '../util/humanity.js';
+import { humanizeReplyText, stripMetaSilence } from '../util/humanity.js';
+import { parseTextualToolCalls, stripResidualDirectives } from './toolDirectives.js';
 import { safeTimezone } from '../util/ids.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
@@ -96,6 +97,14 @@ export interface ResponseOutcome {
 }
 
 export type ResponseVerdict = 'reply' | 'chime' | 'mention';
+
+/** Herramientas que se pueden rescatar si el modelo las escribió como texto. */
+const TEXTUAL_DELIVERY_TOOLS = new Set([
+  'send_voice_note',
+  'send_media',
+  'create_poll',
+  'react',
+]);
 
 export interface ResponseOptions {
   isMentioned?: boolean;
@@ -524,7 +533,8 @@ export class ResponseService {
       if (settings.humanity.actions.forwards) tools.push('[[forward:#canal]] para reenviar el mensaje actual');
       if (settings.humanity.actions.invites) tools.push('[[invite]] para crear una invitación al canal');
       systemMessage.content +=
-        `\nHerramientas disponibles: ${tools.join('; ')}. No digas que no puedes usar estas herramientas; úsalas cuando corresponda.`;
+        `\nHerramientas disponibles: ${tools.join('; ')}. No digas que no puedes usar estas herramientas; úsalas cuando corresponda. ` +
+        'No escribas llamadas de herramientas como «[[send_voice_note ...]]» o «[[send_message ...]]» dentro del texto: las herramientas nativas se llaman aparte, y si no están disponibles usa solo las directivas de esta lista.';
     }
 
     const mediaCapabilities: string[] = [];
@@ -1030,6 +1040,75 @@ export class ResponseService {
       authorName,
       previousBotText: lastBot ?? undefined,
     });
+
+    // Algunos proveedores no emiten function calling y el modelo escribe la
+    // herramienta como texto. Se ejecuta la llamada real y se limpia del
+    // mensaje para que nunca llegue sintaxis interna al chat.
+    const textual = parseTextualToolCalls(
+      text,
+      nativeTools.length > 0 ? nativeTools.map((tool) => tool.function.name) : [],
+    );
+    text = textual.text;
+    if (textual.calls.length > 0 && this.deps.tools) {
+      for (const call of textual.calls.slice(0, 2)) {
+        if (actionSent) break;
+        if (!TEXTUAL_DELIVERY_TOOLS.has(call.name)) continue;
+        if (held() || (options.beforeSend && !(await options.beforeSend()))) {
+          toolErrors.push(`${call.name}: respuesta retenida`);
+          continue;
+        }
+        let outcome: ToolOutcome;
+        try {
+          outcome = await this.deps.tools.executeTool(call.name, call.args, {
+            type: 'after_reply',
+            guildId,
+            channelId,
+            userId: authorId,
+            messageId: message.id,
+            goal: content,
+            reason: 'respuesta',
+            addressedToOthers,
+            mentionsBot,
+          });
+        } catch (error) {
+          outcome = {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: error instanceof Error ? error.message : 'error de herramienta',
+          };
+        }
+        if (outcome.kind !== 'write') continue;
+        if (!toolsUsed.includes(call.name)) toolsUsed.push(call.name);
+        if (outcome.sent) {
+          actionSent = true;
+          const id = (outcome.result as { messageId?: unknown } | undefined)?.messageId;
+          if (typeof id === 'string') actionMessageIds.push(id);
+        }
+        if (outcome.ok && call.name === 'send_voice_note') actionVoice = true;
+        if (outcome.ok && call.name === 'send_media') actionMedia = true;
+        if (!outcome.ok) {
+          toolErrors.push(`${call.name}: ${outcome.error ?? 'error'}`);
+        }
+        this.deps.logger.info(
+          { channelId, tool: call.name, ok: outcome.ok, sent: outcome.sent },
+          'Herramienta ejecutada desde una llamada de texto',
+        );
+      }
+      if (toolErrors.length > 0) {
+        this.deps.logger.warn(
+          { channelId, errors: toolErrors.slice(0, 5) },
+          'Algunas herramientas de texto fallaron durante la respuesta',
+        );
+      }
+    }
+    if (actionSent) {
+      stickerId = undefined;
+      mediaUrl = undefined;
+      mediaFile = undefined;
+      hasMedia = false;
+    }
+
     const voiceRequested = parseVoiceMarker(text);
     const wantsVoice =
       !actionVoice &&
@@ -1046,6 +1125,43 @@ export class ResponseService {
       if (!text.trim()) {
         return { sent: true, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
       }
+    }
+    const selfAction = parseSelfAction(text);
+    if (selfAction) {
+      const outcome = await this.applySelfAction(message, selfAction);
+      if (outcome) return { ...outcome, proposals: extracted.proposals.length };
+      text = selfAction.text;
+    }
+    const pollDirective = extractPollDirective(text);
+    text = pollDirective.text;
+    const forwardDirective = extractForwardDirective(text);
+    text = forwardDirective.text;
+    const inviteRequested = /\n?\[\[\s*invite\s*\]\]\s*/i.test(text);
+    if (inviteRequested) text = text.replace(/\[\[\s*invite\s*\]\]\s*/gi, '').trim();
+    const pinRequested = /\n?\[\[\s*pin\s*\]\]\s*/i.test(text);
+    if (pinRequested) text = text.replace(/\[\[\s*pin\s*\]\]\s*/gi, '').trim();
+    const threadRequested = /\n?\[\[\s*thread\s*\]\]\s*/i.test(text);
+    if (threadRequested) text = text.replace(/\[\[\s*thread\s*\]\]\s*/gi, '').trim();
+
+    const withoutDirectives = stripResidualDirectives(text);
+    if (withoutDirectives !== text) {
+      this.deps.logger.warn(
+        { channelId, sample: truncate(text, 180) },
+        'Se descartaron directivas crudas del mensaje',
+      );
+      text = withoutDirectives;
+    }
+    const withoutMeta = stripMetaSilence(text);
+    if (withoutMeta !== text) {
+      this.deps.logger.info(
+        { channelId },
+        'Se quitó una explicación de silencio generada por el modelo',
+      );
+      text = withoutMeta;
+    }
+    if (!text.trim() && voiceForOther && !actionVoice) {
+      text =
+        'No pude mandarle el audio a esa persona. Necesito su ID o que me autoricen a escribirle por privado.';
     }
     if (actionSent && !text.trim()) {
       this.deps.memory.markReply(channelId);
@@ -1065,23 +1181,6 @@ export class ResponseService {
         toolsUsed,
       };
     }
-
-    const selfAction = parseSelfAction(text);
-    if (selfAction) {
-      const outcome = await this.applySelfAction(message, selfAction);
-      if (outcome) return { ...outcome, proposals: extracted.proposals.length };
-      text = selfAction.text;
-    }
-    const pollDirective = extractPollDirective(text);
-    text = pollDirective.text;
-    const forwardDirective = extractForwardDirective(text);
-    text = forwardDirective.text;
-    const inviteRequested = /\n?\[\[\s*invite\s*\]\]\s*/i.test(text);
-    if (inviteRequested) text = text.replace(/\[\[\s*invite\s*\]\]\s*/gi, '').trim();
-    const pinRequested = /\n?\[\[\s*pin\s*\]\]\s*/i.test(text);
-    if (pinRequested) text = text.replace(/\[\[\s*pin\s*\]\]\s*/gi, '').trim();
-    const threadRequested = /\n?\[\[\s*thread\s*\]\]\s*/i.test(text);
-    if (threadRequested) text = text.replace(/\[\[\s*thread\s*\]\]\s*/gi, '').trim();
     if (
       !text.trim() &&
       !hasMedia &&
