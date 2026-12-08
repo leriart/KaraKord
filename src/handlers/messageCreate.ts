@@ -808,9 +808,10 @@ export async function handleMessageCreate(
   // conversacional solo informa al juez; no debe saltarse cooldowns ni límites.
   const hardDirect = isDM || mentioned || replyToBot;
   const direct = hardDirect || continuingConversation;
-  // Un mensaje directo, una mención o una respuesta al bot no esperan turno:
-  // la persona claramente le está hablando a Kara.
-  const urgent = direct || mentioned || replyToBot;
+  // Solo lo verdaderamente dirigido (DM, mención o respuesta al bot) se salta
+  // la espera de turno; una continuación casual puede esperar a que el canal
+  // quede quieto.
+  const urgent = hardDirect;
   const repliesLastHour = deps.memory.botResponseCountSince(message.channelId, now - 60 * 60_000);
   const overBudget = deps.cost.budgetExceeded();
   const inQuietHours =
