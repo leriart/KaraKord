@@ -148,7 +148,27 @@ function build(
       ]),
     },
     members: {
-      cache: new Map([['user-1', { voice: { channelId: 'voice-1' } }]]),
+      cache: new Map([
+        ['user-1', { voice: { channelId: 'voice-1' } }],
+        [
+          '222',
+          {
+            id: '222',
+            displayName: 'Héctor',
+            user: { id: '222', username: 'hector', globalName: 'Héctor' },
+          },
+        ],
+      ]),
+      fetch: async (id: string) => {
+        if (id === '222') {
+          return {
+            id: '222',
+            displayName: 'Héctor',
+            user: { id: '222', username: 'hector', globalName: 'Héctor' },
+          };
+        }
+        return null;
+      },
     },
     voiceStates: {
       cache: new Map([['user-1', { channelId: 'voice-1' }]]),
@@ -168,6 +188,7 @@ function build(
     },
   };
   const dms: Array<{ userId: string; content: unknown }> = [];
+  const dmPayloads: Array<Record<string, unknown>> = [];
   const client = {
     user: { id: 'bot', username: 'KaraKord' },
     guilds: { cache: new Map([['guild-1', guild]]) },
@@ -179,6 +200,7 @@ function build(
         displayName: 'Alex',
         send: async (payload: Record<string, unknown>) => {
           dms.push({ userId: id, content: payload.content });
+          dmPayloads.push(payload);
           return { id: `dm-${dms.length}`, channelId: `dm-channel-${id}` };
         },
       }),
@@ -208,7 +230,7 @@ function build(
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
   });
-  return { agent, brain, reactions, dms, replies, humanState };
+  return { agent, brain, reactions, dms, dmPayloads, replies, humanState };
 }
 
 describe('agente autónomo', () => {
@@ -1078,6 +1100,101 @@ describe('agente autónomo', () => {
     expect(result.sent).toBe(true);
     expect(sent[0]?.files).toHaveLength(1);
     expect(sent[0]?.flags).toBeTruthy();
+  });
+
+  it('manda la nota de voz por MD a la persona indicada', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const tts: AgentTtsPort = {
+      async synthesize() {
+        return {
+          path: '/tmp/fake.ogg',
+          durationMs: 1_000,
+          voiceMessage: true,
+          provider: 'fake',
+        };
+      },
+    };
+    const { agent, dms, dmPayloads } = build(
+      sent,
+      '{"thought":"mando el audio","actions":[{"tool":"send_voice_note","args":{"text":"Hola, Héctor","userId":"222"}}]}',
+      undefined,
+      { tts },
+    );
+    env.settings.update({ agent: { allowMedia: true }, voice: { ttsEnabled: true } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      goal: 'mándale un audio a Héctor',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent).toHaveLength(0);
+    expect(dms.map((entry) => entry.userId)).toEqual(['222']);
+    expect(dmPayloads[0]?.flags).toBeTruthy();
+    expect(dmPayloads[0]?.files).toHaveLength(1);
+  });
+
+  it('dirige la nota en el canal mencionando a la persona', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const tts: AgentTtsPort = {
+      async synthesize() {
+        return {
+          path: '/tmp/fake.ogg',
+          durationMs: 1_000,
+          voiceMessage: true,
+          provider: 'fake',
+        };
+      },
+    };
+    const { agent } = build(
+      sent,
+      '{"thought":"mando el audio","actions":[{"tool":"send_voice_note","args":{"text":"Hola, Héctor","mentionUserId":"222"}}]}',
+      undefined,
+      { tts },
+    );
+    env.settings.update({ agent: { allowMedia: true }, voice: { ttsEnabled: true } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      goal: 'mándale un audio a Héctor en el canal',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent.some((payload) => payload.content === '<@222>')).toBe(true);
+    expect(sent[0]?.content).toBeUndefined();
+  });
+
+  it('no publica en el canal un audio pedido para otra persona sin destinatario', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const tts: AgentTtsPort = {
+      async synthesize() {
+        return {
+          path: '/tmp/fake.ogg',
+          durationMs: 1_000,
+          voiceMessage: true,
+          provider: 'fake',
+        };
+      },
+    };
+    const { agent, dms } = build(
+      sent,
+      '{"thought":"mando el audio","actions":[{"tool":"send_voice_note","args":{"text":"Hola, Héctor"}}]}',
+      undefined,
+      { tts },
+    );
+    env.settings.update({ agent: { allowMedia: true }, voice: { ttsEnabled: true } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      goal: 'mándale un audio a Héctor',
+    });
+    expect(result.sent).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(dms).toHaveLength(0);
   });
 
   it('expone las herramientas humanas al modelo', () => {

@@ -362,7 +362,7 @@ El agente decide con `voice_status` si ya está conectado y usa:
 | `voice_play` | Reproducir una pista local de `data/music`. |
 | `voice_soundboard` | Reproducir un sonido del soundboard del servidor. |
 | `voice_status` | Consultar conexión, canal, escucha, reproducción y proveedores. |
-| `send_voice_note` | Generar una nota de voz real y enviarla al canal de texto, sin entrar a un VC. |
+| `send_voice_note` | Generar una nota de voz real y enviarla al canal de texto o por MD a una persona autorizada, sin entrar a un VC. |
 
 Para habilitarlas, en el dashboard activa **Humanidad → Agente → Permitir
 herramientas de voz**. Sin esa opción el agente no puede usar voz. Las notas de

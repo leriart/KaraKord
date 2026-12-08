@@ -110,6 +110,30 @@ describe('ResponseService', () => {
     expect(system?.content).toContain('<:pog:111111111111111111>');
   });
 
+  it('entiende que una mención a otra persona no es para el bot', async () => {
+    const brain = new FakeBrain('Entendido.');
+    const { responder } = build('', { brain });
+    const fake = createFakeMessage({
+      content: '<@222>',
+      mentionedUsers: [{ id: '222', name: 'Astro' }],
+    });
+    await responder.respond(fake.message, 'reply', { isMentioned: false });
+    const system = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
+    expect(system?.content).toContain('Astro');
+    expect(system?.content).toContain('no a ti');
+    expect(system?.content).toContain('no respondas como si la mención fuera para ti');
+  });
+
+  it('no publica en el canal un audio pedido para otra persona', async () => {
+    const { responder } = build('Ahí va el audio.');
+    const fake = createFakeMessage({ content: 'Pues mándale un audio a Héctor' });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: false });
+    expect(outcome.sent).toBe(true);
+    expect(outcome.voiceNote).toBe(false);
+    expect(fake.sent[0]?.options.files).toBeUndefined();
+    expect(fake.sent[0]?.content).toContain('No pude mandarle el audio');
+  });
+
   it('nunca publica la directiva interna de búsqueda', async () => {
     const { responder } = build(
       '{"text":"[[search:node]]","voice":false,"mention":false,"mentions":[]}',

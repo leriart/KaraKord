@@ -11,8 +11,10 @@ import {
   type Client,
   type Guild,
   type Message,
+  type User,
 } from 'discord.js';
 import { BrainError, type Brain, type ChatMessage, type ChatTool } from '../brain/types.js';import type { CostService } from '../observability/cost.js';
+import { HUMAN_CHAT_RULES } from '../brain/context.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { Logger } from '../logger.js';
 import type { MemoryStore } from '../memory/store.js';
@@ -38,6 +40,7 @@ import { truncate } from '../util/text.js';
 import { sleep } from '../util/async.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
+import { requestsVoiceNoteForOther } from '../actions/mentions.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import type { AgentToolPort, ToolOutcome } from './port.js';
 
@@ -55,6 +58,10 @@ export interface AgentEvent {
   actions?: string[];
   /** Iniciativa del propio bot, no una petición de un usuario. */
   autonomous?: boolean;
+  /** Otras personas mencionadas en el mensaje que disparó el turno. */
+  addressedToOthers?: string[];
+  /** El mensaje que disparó el turno menciona al bot. */
+  mentionsBot?: boolean;
 }
 
 export interface AgentIntentInput {
@@ -152,7 +159,7 @@ Reglas:
 - Para datos actuales, noticias, precios, versiones, resultados o cualquier cosa que pueda haber cambiado, usa web_search antes de opinar. Si la búsqueda falla o no hay resultados, dilo; no inventes.
 - El contexto incluye currentDate y currentYear. Para datos actuales, usa ese año en la consulta (por ejemplo "2026") y no asumas años anteriores. Si el usuario pide "hoy" o "actual", incluye la fecha/año actual.
 - Si necesitas el detalle de un resultado, usa read_link con su URL.
-- Si te piden un audio o una nota de voz, usa send_voice_note con el texto hablado. No afirmes que mandaste un audio si la herramienta no devolvió ok=true.
+- Si te piden un audio o una nota de voz, usa send_voice_note con el texto hablado. Si es para una persona concreta, usa userId (MD) o mentionUserId (canal); si no sabes su ID, búscalo con search_server. No publiques el audio en el canal como si fuera un MD ni afirmes que le llegó a alguien si deliveredVia no lo confirma. No digas que mandaste un audio si la herramienta no devolvió ok=true.
 - Si te piden un sticker, GIF o meme, o si tu última respuesta prometió enviarlo, usa send_media con el recurso real. No vuelvas a prometerlo sin enviarlo. Para stickers usa kind="sticker" con un id de availableStickers; para memes, una plantilla de availableMemeTemplates; para GIFs, una query.
 - Para reaccionar usa react. Por defecto reacciona al mensaje actual. Si usas un emoji personalizado, copia el mention exacto de availableEmojis; no inventes IDs.
 - Para voz usa voice_join/voice_speak/voice_listen/voice_leave solo cuando se refiera a un canal de voz. Las notas de voz del chat de texto se mandan con send_voice_note. Si no estás conectado, voice_speak puede entrar al canal del usuario. Para música local usa voice_play; para sonidos del servidor, voice_soundboard. Usa availableVoiceChannels y voice_status para decidir. No digas que hablas o escuchas si voiceStatus.connected es false.
@@ -178,9 +185,13 @@ Reglas:
 - Si una herramienta devuelve error u ok=false, no la des por hecha. Dile la verdad a la persona con naturalidad, sin inventar que se envió algo.
 - Si quieres seguir hablando con alguien, hazlo por el canal donde estaban o por MD si con esa persona ya hay confianza y está autorizada. Decide tú el momento con schedule_intent; no esperes un temporizador fijo. En un MD también puedes iniciar tú la conversación cuando tengas algo que decir.
 - Si el contexto trae el campo quoted, el mensaje citado marca a quién va dirigido: tu nombre puede ser solo el tema de la pregunta, no el destinatario. Decide si aportar, quedarte callada o responder de otra forma. Para citar un mensaje usa reply_message con messageId (y ping:true solo si de verdad quieres mencionar al autor).
+- Si el contexto trae addressedToOthers y no te mencionan, el mensaje va para otras personas: no lo trates como si fuera para ti. Si te mencionan junto a otros, responde solo la parte que te toca.
 - Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, termina sin llamar a nada. No repitas ni interrumpas.
 - Si te preguntan si eres un bot, responde con honestidad según disclosure.
+
+Estilo humano:
+${HUMAN_CHAT_RULES}
 
 Vida interior y memoria humana:
 - Tienes un estado persistente (energía, disponibilidad, foco, recuerdos salientes y pensamientos pendientes). Consúltalo con get_human_state cuando retomes un tema o no recuerdes cómo estabas.
@@ -621,6 +632,8 @@ export class AgentService implements AgentToolPort {
       })),
       triggerMessageId: event.messageId ?? null,
       quoted,
+      addressedToOthers: event.addressedToOthers ?? [],
+      mentionsBot: event.mentionsBot ?? false,
       personalContext,
       availableChannels: guild
         ? [...guild.channels.cache.values()]
@@ -1025,19 +1038,38 @@ export class AgentService implements AgentToolPort {
           }
         }
         if (guild && (kind === 'members' || kind === 'all')) {
-          value.members = [...guild.members.cache.values()]
-            .filter((member) =>
-              [member.user.username, member.displayName, member.nickname]
-                .filter((name): name is string => Boolean(name))
-                .some((name) => name.toLowerCase().includes(needle)),
-            )
-            .slice(0, limit)
-            .map((member) => ({
-              id: member.id,
-              username: member.user.username,
-              displayName: member.displayName,
-              nickname: member.nickname,
-            }));
+          const cached = [...guild.members.cache.values()].filter((member) =>
+            [member.user.username, member.displayName, member.nickname]
+              .filter((name): name is string => Boolean(name))
+              .some((name) => name.toLowerCase().includes(needle)),
+          );
+          let fetched: typeof cached = [];
+          // La caché no siempre tiene a todos los miembros (sobre todo en
+          // servidores grandes). Para poder identificar a la persona de un
+          // audio o un MD, se consulta también al servidor.
+          try {
+            const found = await guild.members.fetch({
+              query: truncate(query, 100),
+              limit,
+            });
+            fetched = [...found.values()];
+          } catch (error) {
+            this.deps.logger.debug(
+              { err: error, guildId: event.guildId },
+              'search_server: no se pudieron buscar miembros fuera de caché',
+            );
+          }
+          const members = [
+            ...new Map(
+              [...fetched, ...cached].map((member) => [member.id, member]),
+            ).values(),
+          ];
+          value.members = members.slice(0, limit).map((member) => ({
+            id: member.id,
+            username: member.user.username,
+            displayName: member.displayName,
+            nickname: member.nickname,
+          }));
         }
         if (guild && (kind === 'channels' || kind === 'all')) {
           value.channels = [...guild.channels.cache.values()]
@@ -2129,13 +2161,139 @@ export class AgentService implements AgentToolPort {
         }
         const text = stringArg(args.text);
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'falta text' };
-        const channel = await this.resolveTextChannel(
-          stringArg(args.channelId) ?? event.channelId,
-          event,
-        );
-        if (!channel) {
+
+        const rawUserId = args.userId;
+        const dmUserId = idArg(rawUserId);
+        if (
+          rawUserId !== undefined &&
+          rawUserId !== null &&
+          String(rawUserId).trim() !== '' &&
+          !dmUserId
+        ) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'userId inválido; no se envió nada al canal',
+          };
+        }
+        const rawMentionId = args.mentionUserId;
+        const mentionUserId = idArg(rawMentionId);
+        if (
+          rawMentionId !== undefined &&
+          rawMentionId !== null &&
+          String(rawMentionId).trim() !== '' &&
+          !mentionUserId
+        ) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'mentionUserId inválido; no se envió nada',
+          };
+        }
+        if (dmUserId && mentionUserId) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'elige userId (MD) o mentionUserId (canal), no ambos',
+          };
+        }
+        if (requestsVoiceNoteForOther(event.goal) && !dmUserId) {
+          const explicitlyInChannel =
+            /(?:aqu[ií]|ac[aá])|\b(?:en|por|al)\s+(?:(?:el|este|ese|mi)\s+)?(?:canal|chat|servidor|grupo)\b/iu.test(
+              event.goal ?? '',
+            );
+          if (!explicitlyInChannel || !mentionUserId) {
+            return {
+              kind: 'write',
+              sent: false,
+              ok: false,
+              error:
+                'esta nota es para otra persona: indica userId para enviarla por MD. Si de verdad debe quedar en el canal, dilo explícitamente y usa mentionUserId. ' +
+                'Si no tienes el ID, búscalo con search_server; no la publiques en el canal como si ya se la hubieras mandado.',
+            };
+          }
+        }
+
+        let dmTarget: User | null = null;
+        if (dmUserId) {
+          const isAdminTarget =
+            settings.access.ownerUsers.includes(dmUserId) ||
+            settings.access.adminUsers.includes(dmUserId);
+          const dmDisabled = settings.access.dmPolicy === 'off';
+          const policyAllows =
+            !dmDisabled &&
+            (settings.access.dmPolicy === 'all' ||
+              settings.access.dmWhitelist.includes(dmUserId));
+          const privilegedDm = isAdminTarget || policyAllows;
+          if (dmDisabled && !isAdminTarget) {
+            return { kind: 'write', sent: false, ok: false, error: 'los MD están desactivados' };
+          }
+          if (!settings.agent.allowDm && !privilegedDm) {
+            return {
+              kind: 'write',
+              sent: false,
+              ok: false,
+              error: 'DMs desactivados para el agente',
+            };
+          }
+          if (!privilegedDm) {
+            return {
+              kind: 'write',
+              sent: false,
+              ok: false,
+              error:
+                'no tengo autorización para escribirle por MD a esa persona; el owner puede autorizarme con allow_dm_contact. ' +
+                'No publiques la nota en el canal como si se la hubieras mandado.',
+            };
+          }
+          dmTarget = await this.deps.client.users.fetch(dmUserId).catch(() => null);
+          if (!dmTarget) {
+            return { kind: 'write', sent: false, ok: false, error: 'usuario no encontrado' };
+          }
+        }
+
+        let mentionName: string | undefined;
+        if (mentionUserId) {
+          if (!event.guildId) {
+            return {
+              kind: 'write',
+              sent: false,
+              ok: false,
+              error: 'en un MD no puedo mencionar a otra persona; usa userId',
+            };
+          }
+          const guild = this.deps.client.guilds.cache.get(event.guildId);
+          const cachedMember = guild?.members.cache.get(mentionUserId);
+          const member =
+            cachedMember ??
+            (guild
+              ? await guild.members.fetch(mentionUserId).catch(() => null)
+              : null);
+          if (!member) {
+            return {
+              kind: 'write',
+              sent: false,
+              ok: false,
+              error: 'miembro no encontrado para mentionUserId',
+            };
+          }
+          mentionName =
+            member.displayName ?? member.user.globalName ?? member.user.username;
+        }
+
+        const channel = dmUserId
+          ? null
+          : await this.resolveTextChannel(
+              stringArg(args.channelId) ?? event.channelId,
+              event,
+            );
+        if (!dmUserId && !channel) {
           return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
         }
+
         try {
           const style = speechStyleArg(stringArg(args.style)) ?? detectStyle(text);
           const audio = await this.deps.tts.synthesize(truncate(text, 600), undefined, {
@@ -2148,32 +2306,111 @@ export class AgentService implements AgentToolPort {
             Math.max(1, Math.round(audio.durationMs / 1_000)),
           );
           if (audio.waveform) attachment.setWaveform(audio.waveform);
-          const sent = await channel.send({
+
+          if (dmTarget) {
+            const sent = await dmTarget.send({
+              files: [attachment],
+              flags: MessageFlags.IsVoiceMessage,
+              allowedMentions: { parse: [] },
+            } as never);
+            this.deps.memory.recordMessage({
+              id: sent.id,
+              channelId: sent.channelId,
+              guildId: undefined,
+              userId: this.deps.client.user?.id ?? 'bot',
+              authorName: settings.identity.name,
+              role: 'assistant',
+              content: `[nota de voz por MD para ${
+                dmTarget.globalName ?? dmTarget.displayName ?? dmTarget.username
+              }] ${truncate(text, 500)}`,
+              isDm: true,
+            });
+            this.deps.memory.audit({
+              actor: settings.identity.name,
+              action: 'agent.send_voice_note',
+              target: sent.id,
+              detail: {
+                userId: dmUserId,
+                deliveredVia: 'dm',
+                durationMs: audio.durationMs,
+              },
+            });
+            return {
+              kind: 'write',
+              sent: true,
+              ok: true,
+              result: {
+                messageId: sent.id,
+                durationMs: audio.durationMs,
+                deliveredVia: 'dm',
+                deliveredTo: {
+                  id: dmUserId,
+                  name: dmTarget.globalName ?? dmTarget.displayName ?? dmTarget.username,
+                },
+              },
+            };
+          }
+
+          const sent = await channel!.send({
             files: [attachment],
             flags: MessageFlags.IsVoiceMessage,
             allowedMentions: { parse: [] },
           } as never);
+          let mentionMessageId: string | undefined;
+          if (mentionUserId) {
+            try {
+              // Las notas de voz no admiten texto en el mismo mensaje, así
+              // que la mención va en un mensaje aparte después del audio.
+              const ping = await channel!.send({
+                content: `<@${mentionUserId}>`,
+                allowedMentions: { parse: [], users: [mentionUserId] },
+              });
+              mentionMessageId = ping.id;
+            } catch (error) {
+              this.deps.logger.debug(
+                { err: error, channelId: channel!.id },
+                'No se pudo mencionar a la persona después de la nota de voz',
+              );
+            }
+          }
           this.deps.memory.recordMessage({
             id: sent.id,
-            channelId: channel.id,
+            channelId: channel!.id,
             guildId: event.guildId,
             userId: this.deps.client.user?.id ?? 'bot',
             authorName: settings.identity.name,
             role: 'assistant',
-            content: `[nota de voz] ${truncate(text, 500)}`,
+            content: mentionName
+              ? `[nota de voz para ${mentionName}] ${truncate(text, 500)}`
+              : `[nota de voz] ${truncate(text, 500)}`,
             isDm: !event.guildId,
           });
           this.deps.memory.audit({
             actor: settings.identity.name,
             action: 'agent.send_voice_note',
             target: sent.id,
-            detail: { channelId: channel.id, durationMs: audio.durationMs },
+            detail: {
+              channelId: channel!.id,
+              deliveredVia: 'channel',
+              mentionedUserId: mentionUserId,
+              mentionMessageId,
+              durationMs: audio.durationMs,
+            },
           });
           return {
             kind: 'write',
             sent: true,
             ok: true,
-            result: { messageId: sent.id, durationMs: audio.durationMs },
+            result: {
+              messageId: sent.id,
+              ...(mentionMessageId ? { mentionMessageId } : {}),
+              durationMs: audio.durationMs,
+              deliveredVia: 'channel',
+              channelId: channel!.id,
+              ...(mentionMessageId && mentionUserId && mentionName
+                ? { mentioned: { id: mentionUserId, name: mentionName } }
+                : {}),
+            },
           };
         } catch (error) {
           return {

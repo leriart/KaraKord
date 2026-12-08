@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatDuration, jaccard, normalize, splitMessage, splitParagraphs, stripMarkdown, stripRepeatedPrefix, tokenize, truncate } from '../src/util/text.js';
+import { humanizeReplyText } from '../src/util/humanity.js';
 import { dayKey, isQuietNow, minutesInTimeZone, parseQuietHours } from '../src/util/ids.js';
 
 describe('texto', () => {
@@ -47,6 +48,33 @@ describe('texto', () => {
     expect(formatDuration(500)).toContain('ms');
     expect(formatDuration(2_000)).toContain('s');
     expect(formatDuration(120_000)).toContain('min');
+  });
+
+  it('quita aperturas de asistente y repeticiones de muletilla', () => {
+    expect(humanizeReplyText('Como asistente, no puedo hacer eso.')).toBe(
+      'no puedo hacer eso.',
+    );
+    expect(
+      humanizeReplyText('Claro, ya está.', { previousBotText: 'Claro, lo dejé ahí.' }),
+    ).toBe('ya está.');
+    expect(
+      humanizeReplyText('Listo, ya está.', { previousBotText: 'Listo, lo mandé.' }),
+    ).toBe('ya está.');
+  });
+
+  it('no repite el nombre del autor si el mensaje anterior ya lo usó', () => {
+    expect(
+      humanizeReplyText('Lerit, te dejo el audio.', {
+        authorName: 'Lerit',
+        previousBotText: 'Listo, Lerit. Ya lo mandé.',
+      }),
+    ).toBe('te dejo el audio.');
+    expect(
+      humanizeReplyText('Lerit, ¿cómo estás?', {
+        authorName: 'Lerit',
+        previousBotText: 'Buenos días a todos.',
+      }),
+    ).toBe('Lerit, ¿cómo estás?');
   });
 });
 

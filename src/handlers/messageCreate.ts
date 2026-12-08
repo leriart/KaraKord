@@ -9,7 +9,7 @@ import {
 } from '../filter/participation.js';
 import { formatParticipationHistory, summarizeChannelActivity } from '../filter/conversation.js';
 import { enrichMessage } from '../actions/attachments.js';
-import { describeMentions } from '../actions/mentions.js';
+import { describeMentions, mentionAudience } from '../actions/mentions.js';
 import { referenceContext } from '../actions/reference.js';
 import {
   createInvite,
@@ -797,7 +797,30 @@ export async function handleMessageCreate(
   const recent = deps.memory
     .recentMessages(message.channelId, 20)
     .filter((entry) => !turns.some((turn) => turn.id === entry.id));
-  const mentionedContext = describeMentions(lastTurn, recent);
+  const mentionedContext = describeMentions(lastTurn, recent, {
+    botId: deps.client.user?.id,
+  });
+  const audience = mentionAudience(
+    lastTurn,
+    deps.client.user?.id,
+  );
+  const addressedToOthers = audience.others.map((entry) => entry.name);
+  const replyToOther = Boolean(lastTurn.reference?.messageId) && !replyToBot;
+  const addressedElsewhere = (audience.onlyOthers || replyToOther) && !mentioned;
+  // Un mensaje compuesto solo por la mención a otra persona no es una
+  // invitación a hablar: es un llamado a esa persona. El bot no se mete.
+  const onlyOtherMention =
+    audience.onlyOthers &&
+    !mentioned &&
+    !replyToBot &&
+    rawText.replace(/<@[!&]?\d+>|[\s.,;:!?¿¡…\p{Extended_Pictographic}\u200d\uFE0F]+/gu, '') === '';
+  if (onlyOtherMention) {
+    deps.logger.debug(
+      { channelId: message.channelId, addressedToOthers },
+      'Mensaje compuesto solo por una mención a otra persona; se ignora',
+    );
+    return;
+  }
   const quotedContext = await referenceContext(lastTurn, {
     stt: deps.stt,
     ffmpeg: deps.ffmpeg,
@@ -852,6 +875,7 @@ export async function handleMessageCreate(
     stickerCount > 0 || message.attachments.size > 0 || hasCustomEmoji;
   const conversationFollowUp =
     continuingConversation &&
+    !addressedElsewhere &&
     !looksLikeClosure(rawText) &&
     (rawText.trim().length >= 3 || hasVisualContent);
   const effectiveReplyCooldownMs = conversationFollowUp
@@ -967,6 +991,7 @@ export async function handleMessageCreate(
     })),
     typing: deps.typingTracker?.isTyping(message.author.id, message.channelId, now) ?? false,
     mentionedContext,
+    addressedToOthers,
     quotedContext,
     disclosure: settings.humanity.disclosure,
     availableEmojis,
@@ -979,6 +1004,7 @@ export async function handleMessageCreate(
     decision.action === 'silent' &&
     (conversationParticipant || newParticipant) &&
     !hardDirect &&
+    !addressedElsewhere &&
     !replyCooling &&
     !proactiveCooling &&
     activity.channelActivity !== 'quiet' &&
@@ -1200,6 +1226,8 @@ export async function handleMessageCreate(
           goal: message.content,
           reason: decision.reason,
           actions: result.ok ? ['react'] : undefined,
+          addressedToOthers,
+          mentionsBot: mentioned,
         })
         .catch((error: unknown) => {
           deps.logger.debug({ err: error, messageId: message.id }, 'Agente: turno tras reacción falló');
@@ -1380,6 +1408,8 @@ export async function handleMessageCreate(
           goal: enriched.text || message.content,
           reason: decision.reason,
           actions: outcome.toolsUsed,
+          addressedToOthers,
+          mentionsBot: mentioned,
         })
         .catch((error: unknown) => {
           deps.logger.debug({ err: error, messageId: message.id }, 'Agente: turno autónomo falló');

@@ -83,6 +83,8 @@ export interface ContextualDecisionInput {
   conversationParticipant?: boolean;
   /** A quién menciona el mensaje actual y qué dijo por última vez. */
   mentionedContext?: string;
+  /** Nombres de otras personas mencionadas; si el bot no está mencionado, no va dirigido a él. */
+  addressedToOthers?: string[];
   /** Texto del mensaje citado si el autor respondió a otro mensaje. */
   quotedContext?: string;
   /** Política de divulgación sobre ser un bot. */
@@ -133,6 +135,8 @@ Usa la hora, la zona horaria, el perfil consentido y la relación con el autor p
 Si el mensaje incluye imágenes, stickers, emojis personalizados o GIFs, los estás viendo además del texto: úsalos para entender de qué hablan y decide si aportan una respuesta, una reacción o silencio.
 
 Si mentionedContext o quotedContext están presentes, lee a quién mencionan y a qué mensaje responden antes de decidir. No confundas una mención con una conversación dirigida a ti.
+
+Si addressedToOthers no está vacío y explicitlyMentioned es false y replyToBot es false, el mensaje menciona solo a otras personas: es una conversación entre ellas. Mantente en silent salvo que el mensaje pida explícitamente la opinión del canal o del bot. No respondas como si la mención fuera para ti ni te metas como mensajera. Si el bot también está mencionado o addressedToBot es true, responde solo la parte que le corresponde y no secuestres la mención a otros.
 
 Responde (reply) cuando:
 a) lo mencionan con @, lo llaman por su nombre o un apodo, o addressedByName/addressedToBot son true;
@@ -367,6 +371,7 @@ export async function decideContextually(
         typing: input.typing === true,
         conversationParticipant: input.conversationParticipant === true,
         mentionedContext: input.mentionedContext ?? null,
+        addressedToOthers: input.addressedToOthers ?? [],
         quotedContext: input.quotedContext ?? null,
         disclosure: input.disclosure ?? null,
         availableEmojis: (input.availableEmojis ?? []).slice(0, 40),
@@ -408,6 +413,17 @@ export async function decideContextually(
       0,
       minProactiveScore - (input.conversationParticipant ? 0.1 : 0),
     );
+    const addressedElsewhere =
+      !input.isMentioned &&
+      !input.isReplyToBot &&
+      !addressedByName &&
+      (input.addressedToOthers?.length ?? 0) > 0;
+    if (decision.action === 'reply' && addressedElsewhere && decision.score < 0.8) {
+      return {
+        ...SILENT('menciona a otras personas; no va dirigido al bot'),
+        score: decision.score,
+      };
+    }
     const clearlyAddressed =
       input.isMentioned ||
       input.isReplyToBot ||

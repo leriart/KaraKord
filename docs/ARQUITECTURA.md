@@ -122,7 +122,9 @@ Las mismas herramientas están disponibles **durante la redacción de una
 respuesta normal**, así que una petición como «mándame un audio» se resuelve en
 el mismo turno: el modelo llama a `send_voice_note`, recibe el resultado y
 después escribe (o calla). Nunca se anuncia una acción como hecha si la
-herramienta devolvió error.
+herramienta devolvió error. Si el audio es para otra persona, la herramienta
+exige `userId` (MD) o `mentionUserId` (canal); si falta el destinatario, falla
+en vez de publicar el audio en el canal y fingir que se envió.
 
 Las herramientas permiten buscar memoria, consultar perfiles, recordar, enviar
 mensajes o DMs consentidos, reaccionar con emojis, crear encuestas/hilos, enviar

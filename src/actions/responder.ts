@@ -20,6 +20,7 @@ import type { SettingsService } from '../settings/service.js';
 import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import type { HumanStateService } from '../human/state.js';
 import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate } from '../util/text.js';
+import { humanizeReplyText } from '../util/humanity.js';
 import { safeTimezone } from '../util/ids.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
@@ -31,7 +32,7 @@ import { detectConversationMood, formatMood } from '../util/mood.js';
 import { sleep } from '../util/async.js';
 import { computeTypingMs, planResponseTurn } from '../human/rhythm.js';
 import { collectQuotedImageParts, collectRecentImageParts, enrichMessage } from './attachments.js';
-import { describeMentions } from './mentions.js';
+import { describeMentions, mentionAudience, requestsVoiceNoteForOther } from './mentions.js';
 import { createInvite, createNativePoll, forwardMessage, pinMessage } from './discordActions.js';
 import { isSafeMediaUrl } from './media.js';
 import { avatarRecognitionCues, getAvatarSnapshot, matchImageToAvatar } from './selfImage.js';
@@ -197,6 +198,11 @@ export class ResponseService {
       ffmpeg: this.deps.ffmpeg,
     });
     const content = options.contentOverride?.trim() ? options.contentOverride : enriched.text || message.content;
+    const explicitlyInChannel =
+      /(?:aqu[ií]|ac[aá])|\b(?:en|por|al)\s+(?:(?:el|este|ese|mi)\s+)?(?:canal|chat|servidor|grupo)\b/iu.test(
+        content,
+      );
+    const voiceForOther = requestsVoiceNoteForOther(content) && !explicitlyInChannel;
     const held = (): boolean => options.shouldHold?.() === true;
     const personalMemoryAllowed =
       !this.deps.social || this.deps.social.canRemember(authorId, guildId ?? '');
@@ -215,7 +221,15 @@ export class ResponseService {
     const history = this.deps.memory
       .recentMessages(channelId, settings.behavior.historyWindow + 1)
       .filter((record) => record.id !== message.id);
-    const mentionedContext = describeMentions(message, history);
+    const mentionedContext = describeMentions(message, history, {
+      botId: message.client.user?.id,
+    });
+    const audience = mentionAudience(message, message.client.user?.id);
+    const addressedToOthers = audience.others.map((entry) => entry.name);
+    const mentionsBot =
+      options.isMentioned === true || audience.self;
+    const messageOnlyMentionsOthers =
+      audience.onlyOthers && !mentionsBot && options.replyToBot !== true;
 
     const guildKey = guildId ?? '';
     const socialConsent = personalMemoryAllowed;
@@ -351,8 +365,10 @@ export class ResponseService {
       guildName: message.inGuild() ? message.guild?.name : undefined,
       guildDescription: message.inGuild() ? message.guild?.description ?? undefined : undefined,
       isDM,
-      isMentioned: options.isMentioned ?? Boolean(message.mentions.users.has(message.client.user?.id ?? '')),
+      isMentioned: mentionsBot,
       replyToBot: options.replyToBot ?? Boolean(message.reference?.messageId),
+      addressedToOthers,
+      mentionsBot,
       recallContext: recall.context,
       privateContext: privateContext || undefined,
       personalContext,
@@ -488,6 +504,12 @@ export class ResponseService {
     if (systemMessage && selfAvatarNote) {
       systemMessage.content += '\n' + selfAvatarNote;
     }
+    if (systemMessage && messageOnlyMentionsOthers) {
+      const names = addressedToOthers.join(', ');
+      systemMessage.content +=
+        `\nEste mensaje menciona a ${names} y no a ti. No te están llamando: no respondas como si la mención fuera para ti. ` +
+        'Si contestas, que sea porque aportas algo al canal, sin hacerte el destinatario ni hablar en nombre de esas personas.';
+    }
     if (systemMessage) {
       const tools = [
         '[[send:#canal|texto]] para publicar en otro canal del mismo servidor',
@@ -524,7 +546,9 @@ export class ResponseService {
       if (available.has('search_memory')) hints.push('para recuerdos, search_memory');
       if (available.has('web_search')) hints.push('para internet, web_search');
       if (available.has('send_voice_note')) {
-        hints.push('si pide explícitamente un audio o una nota de voz, llama a send_voice_note con lo que dirías');
+        hints.push(
+          'si pide un audio o una nota de voz, llama a send_voice_note con lo que dirías; si es para otra persona, usa userId para MD o mentionUserId para el canal',
+        );
       }
       if (available.has('send_media')) {
         hints.push('si pide un sticker, GIF o meme, llama a send_media');
@@ -586,12 +610,14 @@ export class ResponseService {
 
     if (systemMessage) {
       systemMessage.content +=
-        '\nFORMATO DE RESPUESTA OBLIGATORIO: devuelve SOLO un objeto JSON válido, sin markdown ni texto fuera de él: {"text":"lo que dices","voice":false,"mention":false,"mentions":[],"reason":"breve"}. REGLA DE MENCIÓN: mention=false por defecto; escribe los nombres en texto normal. Si el usuario pide mencionar a alguien, pon sus nombres o usernames en mentions y el bot los buscará y convertirá en @. Usa mention=true solo para notificar al autor cuando sea necesario. REGLA DE VOZ: usa voice=true si el usuario pide mandar o probar un audio, si la conversación trata de audio o voz, o si tu propio text menciona audio, voz, escuchar, sonar o probando. Si voice=false, NO menciones audio ni voz. Cuando voice=true, text es exactamente lo que dirá el audio. Puedes separar mensajes con dos saltos de línea en text, pero usa como máximo dos mensajes y solo si el segundo aporta información nueva; nunca repitas la misma idea, el mismo remate ni el mismo chiste. El JSON debe ser válido: si tu text lleva comillas, usa comillas simples o escápalas, y no metas saltos de línea literales dentro del string. Si decides no hablar, devuelve el mismo JSON con text vacío; nunca escribas NO_REPLY ni otro token de silencio. Si el usuario dice que un audio, sticker, GIF o mensaje no llegó, no insistas en que sí lo enviaste: compruébalo con la herramienta y, si falló, dilo una sola vez con naturalidad.';
+        '\nFORMATO DE RESPUESTA OBLIGATORIO: devuelve SOLO un objeto JSON válido, sin markdown ni texto fuera de él: {"text":"lo que dices","voice":false,"mention":false,"mentions":[],"reason":"breve"}. REGLA DE MENCIÓN: mention=false por defecto; escribe los nombres en texto normal. Si el usuario pide mencionar a alguien, pon sus nombres o usernames en mentions y el bot los buscará y convertirá en @. Usa mention=true solo para notificar al autor cuando sea necesario. Si el mensaje menciona a otras personas y no a ti, no es para ti: no respondas como si te hubieran llamado. REGLA DE VOZ: usa voice=true si el usuario pide mandar o probar un audio, si la conversación trata de audio o voz, o si tu propio text menciona audio, voz, escuchar, sonar o probando. Si voice=false, NO menciones audio ni voz. Cuando voice=true, text es exactamente lo que dirá el audio. Puedes separar mensajes con dos saltos de línea en text, pero usa como máximo dos mensajes y solo si el segundo aporta información nueva; nunca repitas la misma idea, el mismo remate ni el mismo chiste. El JSON debe ser válido: si tu text lleva comillas, usa comillas simples o escápalas, y no metas saltos de línea literales dentro del string. Si decides no hablar, devuelve el mismo JSON con text vacío; nunca escribas NO_REPLY ni otro token de silencio. Si el usuario dice que un audio, sticker, GIF o mensaje no llegó, no insistas en que sí lo enviaste: compruébalo con la herramienta y, si falló, dilo una sola vez con naturalidad. No afirmes que le mandaste algo a alguien si la herramienta no confirma ese destinatario.';
     }
 
     if (systemMessage && nativeTools.some((tool) => tool.function.name === 'send_voice_note')) {
       systemMessage.content +=
-        '\nTienes send_voice_note: úsala para las notas de voz y deja voice=false en el JSON. No envíes audio solo porque el tema sea audio o música.';
+        '\nTienes send_voice_note: úsala para las notas de voz y deja voice=false en el JSON. No envíes audio solo porque el tema sea audio o música. ' +
+        'Si te piden mandarle un audio a una persona concreta, identifícala y usa userId para enviarlo por MD (o mentionUserId para dirigirlo en el canal); no lo publiques en el canal como si ya se lo hubieras mandado. ' +
+        'Si la herramienta devuelve deliveredVia "channel" sin deliveredTo, di que lo dejaste en el canal, no que le llegó por privado. Si falla, dilo una vez con naturalidad.';
     }
 
     if (
@@ -735,6 +761,8 @@ export class ResponseService {
                 messageId: message.id,
                 goal: content,
                 reason: 'respuesta',
+                addressedToOthers,
+                mentionsBot,
               });
             } catch (error) {
               outcome = {
@@ -998,6 +1026,10 @@ export class ResponseService {
     }
     const resolvedMentions = envelope ? await resolveMentionIds(message, envelope.mentions) : new Map<string, string>();
     if (resolvedMentions.size > 0) text = applyResolvedMentions(text, resolvedMentions);
+    text = humanizeReplyText(text, {
+      authorName,
+      previousBotText: lastBot ?? undefined,
+    });
     const voiceRequested = parseVoiceMarker(text);
     const wantsVoice =
       !actionVoice &&
@@ -1070,7 +1102,8 @@ export class ResponseService {
       (wantsVoice || options.useVoice === true) &&
       settings.voice.ttsEnabled &&
       this.deps.tts !== undefined &&
-      text.length <= settings.voice.maxChars;
+      text.length <= settings.voice.maxChars &&
+      !voiceForOther;
     if (canVoice && /\b(no puedo|no tengo (mano|permiso)|sin agarrarme|el audio (no|sigue)|no me sale el audio)\b/i.test(text)) {
       text = 'Claro que sí. Aquí va.';
     }
@@ -1103,6 +1136,18 @@ export class ResponseService {
     if (canVoice && !voiceNote && /\b(audio|nota de voz|aqu[ií] va|lo mand[eé])\b/i.test(text)) {
       // El TTS falló: no dejamos que el texto afirme que el audio salió.
       text = 'No pude mandar el audio esta vez; el TTS no respondió. Te lo digo por texto.';
+    }
+    if (voiceForOther && !voiceNote) {
+      // La nota era para otra persona y no se entregó con destinatario:
+      // jamás se publica en el canal como si ya se la hubieran mandado.
+      const alreadyHonest =
+        /\b(?:no pude|no puedo|no tengo|no encontr[eé]|no s[eé]|sin permiso|no autoriz|fall[oó]|imposible)\b/i.test(
+          text,
+        );
+      if (!alreadyHonest) {
+        text =
+          'No pude mandarle el audio a esa persona. Necesito su ID o que me autoricen a escribirle por privado.';
+      }
     }
 
     if (forwardDirective.target && settings.humanity.actions.forwards) {

@@ -574,7 +574,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'send_voice_note',
     description:
-      'Grabar y enviar una nota de voz real al canal de texto. Úsalo cuando pidan un audio o cuando de verdad quieras hablar en vez de escribir. Devuelve ok=true solo si el audio se envió.',
+      'Grabar y enviar una nota de voz real. Si es para una persona concreta, usa userId para enviarla por MD. Si el pedido indica que debe quedar en el canal, usa mentionUserId para dirigirla allí. No la publiques en el canal como si fuera un MD. Devuelve ok=true y deliveredVia solo si el audio se envió; revisa ese resultado antes de afirmar que le llegó a alguien.',
     reply: true,
     parameters: object(
       {
@@ -584,6 +584,8 @@ export const AGENT_TOOLS: ToolDefinition[] = [
           enum: ['neutral', 'warm', 'excited', 'tired', 'serious'],
           description: 'Estilo de la voz.',
         },
+        userId: string('ID de Discord de la persona que debe recibir la nota por MD.'),
+        mentionUserId: string('ID de la persona a mencionar cuando la nota se queda en el canal.'),
         channelId: string('Canal destino; por defecto el actual.'),
       },
       ['text'],

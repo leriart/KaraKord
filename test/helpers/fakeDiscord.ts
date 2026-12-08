@@ -19,6 +19,8 @@ export interface FakeMessageOptions {
   guildId?: string;
   isDM?: boolean;
   mentioned?: boolean;
+  /** Otras personas mencionadas además del bot. */
+  mentionedUsers?: Array<{ id: string; name: string }>;
   withThreads?: boolean;
   reference?: { messageId: string } | null;
   referenceAuthorId?: string;
@@ -98,6 +100,16 @@ export function createFakeMessage(options: FakeMessageOptions = {}): FakeDiscord
     },
   };
 
+  const mentionedUsers = new Map<string, Record<string, unknown>>();
+  if (options.mentioned) mentionedUsers.set(bot.id, bot);
+  for (const mentionedUser of options.mentionedUsers ?? []) {
+    mentionedUsers.set(mentionedUser.id, {
+      id: mentionedUser.id,
+      username: mentionedUser.name,
+      globalName: mentionedUser.name,
+      displayName: mentionedUser.name,
+    });
+  }
   const message = {
     id: options.id ?? 'message-1',
     content: options.content ?? 'hola KaraKord',
@@ -125,8 +137,16 @@ export function createFakeMessage(options: FakeMessageOptions = {}): FakeDiscord
         },
     client: { user: bot, guilds: { cache: new Map() } },
     mentions: {
-      users: new Map(options.mentioned ? [[bot.id, bot]] : []),
+      users: mentionedUsers,
+      members: {
+        get: (id: string) => {
+          const user = mentionedUsers.get(id);
+          return user ? { id, displayName: user.displayName } : undefined;
+        },
+      },
+      roles: new Map(),
       channels: { first: () => null },
+      everyone: false,
     },
     attachments: new Map(),
     reference: options.reference ?? null,

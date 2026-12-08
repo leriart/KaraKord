@@ -147,6 +147,18 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     );
   });
 
+  it('ignora un mensaje compuesto solo por la mención a otra persona', async () => {
+    const { deps, gateway } = await buildDeps(['No debería responder.']);
+    const fake = createFakeMessage({
+      id: 'm-other-mention',
+      content: '<@222>',
+      mentionedUsers: [{ id: '222', name: 'Astro' }],
+    });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(0);
+    expect(gateway.calls).toHaveLength(0);
+  });
+
   it('responde a una mencion, guarda memoria y no duplica el evento', async () => {
     const { deps, gateway } = await buildDeps(['Hola, ', 'Alex.']);
     const fake = createFakeMessage({

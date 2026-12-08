@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from 'discord.js';
-import { describeMentions } from '../src/actions/mentions.js';
+import {
+  describeMentions,
+  mentionAudience,
+  requestsVoiceNoteForOther,
+} from '../src/actions/mentions.js';
 
 function messageWithMentions(users: Array<[string, string]>): Message {
   const map = new Map(
@@ -16,6 +20,7 @@ function messageWithMentions(users: Array<[string, string]>): Message {
         },
       },
       roles: new Map(),
+      channels: { first: () => null },
       everyone: false,
     },
   } as unknown as Message;
@@ -42,5 +47,40 @@ describe('contexto de menciones', () => {
 
   it('no inventa contexto si no hay menciones', () => {
     expect(describeMentions(messageWithMentions([]), [])).toBeUndefined();
+  });
+
+  it('distingue una mención al bot de una mención a otra persona', () => {
+    const onlyOther = messageWithMentions([['user-2', 'Astro']]);
+    const audience = mentionAudience(onlyOther, 'bot-1');
+    expect(audience.onlyOthers).toBe(true);
+    expect(audience.self).toBe(false);
+    expect(audience.others).toEqual([{ id: 'user-2', name: 'Astro' }]);
+
+    const text = describeMentions(onlyOther, [], { botId: 'bot-1' });
+    expect(text).toContain('Astro');
+    expect(text).toContain('NO eres tú');
+    expect(text).toContain('no van dirigidas a ti');
+
+    const both = messageWithMentions([
+      ['bot-1', 'Kara'],
+      ['user-2', 'Astro'],
+    ]);
+    const bothAudience = mentionAudience(both, 'bot-1');
+    expect(bothAudience.self).toBe(true);
+    expect(bothAudience.onlyOthers).toBe(false);
+    const bothText = describeMentions(both, [], { botId: 'bot-1' });
+    expect(bothText).toContain('También te menciona a ti');
+    expect(bothText).toContain('Astro');
+    expect(bothText).toContain('no secuestres la conversación');
+  });
+});
+
+describe('peticiones de audio para otra persona', () => {
+  it('detecta cuando el audio va para alguien más', () => {
+    expect(requestsVoiceNoteForOther('Pues mándale un audio esta vez')).toBe(true);
+    expect(requestsVoiceNoteForOther('envíale una nota de voz a Héctor')).toBe(true);
+    expect(requestsVoiceNoteForOther('mándame un audio a mí')).toBe(false);
+    expect(requestsVoiceNoteForOther('mándame un audio')).toBe(false);
+    expect(requestsVoiceNoteForOther('¿te gusta el audio?')).toBe(false);
   });
 });

@@ -80,6 +80,10 @@ export interface DiscordContextInput {
   recentEvents?: string[];
   /** A quién menciona el mensaje actual y qué dijo por última vez. */
   mentionedContext?: string;
+  /** Nombres de otras personas mencionadas en el mensaje actual. */
+  addressedToOthers?: string[];
+  /** El mensaje menciona al bot directamente (por @ o por nombre). */
+  mentionsBot?: boolean;
   /** Texto del mensaje citado si el autor respondió a otro mensaje. */
   quotedContext?: string;
   /** Contexto privado de MD del autor; usar solo si aporta y no revelarlo. */
@@ -91,6 +95,21 @@ export interface DiscordContextInput {
     message: string;
   };
 }
+
+/**
+ * Reglas breves de estilo conversacional. Se comparten entre la respuesta
+ * normal y el agente para que ninguna superficie suene a asistente.
+ */
+export const HUMAN_CHAT_RULES = [
+  'Habla como una persona en un chat: mensajes cortos y naturales, sin listas ni encabezados salvo que te los pidan.',
+  'No repitas el nombre de quien te habla en cada mensaje ni empieces siempre con «Claro», «Listo» o «Entendido».',
+  'No narres el proceso ni digas «procedo a» o «como asistente»; actúa y comenta el resultado en una frase si aporta.',
+  'No respondas como si una mención a otra persona fuera para ti. Si la conversación es entre otras personas, no te metas.',
+  'No cierres todos tus mensajes con una pregunta; a veces una observación o una reacción breve basta.',
+  'No pongas emojis en todos los mensajes ni repitas el mismo; úsalos cuando aporten de verdad.',
+  'Habla de ti en primera persona; no te describas como «el bot» ni anuncies limitaciones técnicas sin que vengan al caso.',
+  'Puedes dudar, corregirte y decir que no sabés algo. No hace falta sonar perfecta ni explicar de más.',
+].join('\n');
 
 /**
  * Construye el contexto de superficie: estado de Discord, identidad
@@ -114,6 +133,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     `Rasgos de esta superficie: tono ${input.persona?.tone ?? 'natural'}.`,
     `Idioma del canal: ${language === 'en' ? 'inglés' : 'español'}. Responde en ese idioma y no cambies a otro a mitad del mensaje. Si el autor escribe claramente en otro idioma, responde en el idioma del autor; el idioma de una canción, un enlace o una cita no cambia el idioma de la conversación.`,
     'Reglas: responde al turno actual usando el hilo para entender referencias y continuidad; no repitas aperturas ni remates, no menciones a nadie por @ salvo que se te pida, no inventes memoria. Sé natural y proporcional: puedes usar varios párrafos o mensajes breves cuando ayude, pero no fragmentes cada oración ni alargues por obligación. Puedes dudar, corregirte o decir que no sabés algo; no hace falta sonar perfecta. No hagas crítica literaria formal de canciones, textos o imágenes salvo que te lo pidan; reacciona como una persona con una observación breve y natural.',
+    HUMAN_CHAT_RULES,
   ];
 
   if (input.time) {
@@ -192,6 +212,15 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   if (input.mentionedContext) {
     lines.push('', 'Menciones del mensaje actual:', truncate(input.mentionedContext, 900));
   }
+  if (input.addressedToOthers && input.addressedToOthers.length > 0) {
+    const names = input.addressedToOthers.slice(0, 5).join(', ');
+    const mentionsBot = input.mentionsBot === true || input.isMentioned;
+    lines.push(
+      mentionsBot
+        ? `El mensaje también menciona a ${names}. No todo va dirigido a ti: responde solo la parte que te toca y no secuestres la conversación.`
+        : `El mensaje menciona a ${names}, no a ti. Esas menciones son para otras personas: no respondas como si te hubieran llamado ni te metas en esa conversación.`,
+    );
+  }
   if (input.quotedContext) {
     lines.push('', 'Contexto del mensaje citado:', truncate(input.quotedContext, 900));
   }
@@ -246,6 +275,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
       : '';
   const flags: string[] = [];
   if (input.isMentioned) flags.push('mencion directa');
+  else if (input.mentionsBot) flags.push('te llaman por tu nombre');
   if (input.replyToBot) flags.push('responde a un mensaje tuyo');
   const flagText = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
 

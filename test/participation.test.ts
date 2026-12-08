@@ -288,6 +288,35 @@ describe('participación proactiva', () => {
     expect(result.score).toBe(0.3);
   });
 
+  it('no se mete cuando el mensaje menciona solo a otra persona', async () => {
+    const brain = new FakeBrain('{"action":"reply","reason":"aporto","score":0.7}');
+    const result = await decideContextually({
+      ...baseInput(brain),
+      content: '<@222>',
+      isMentioned: false,
+      isReplyToBot: false,
+      addressedByName: false,
+      addressedToOthers: ['Astro'],
+    });
+    expect(result.action).toBe('silent');
+    expect(result.reason).toContain('otras personas');
+    const payload = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as Record<string, unknown>;
+    expect(payload.addressedToOthers).toEqual(['Astro']);
+  });
+
+  it('deja responder si el mensaje menciona a otra persona pero invita al canal', async () => {
+    const brain = new FakeBrain('{"action":"reply","reason":"pregunta al grupo","score":0.9}');
+    const result = await decideContextually({
+      ...baseInput(brain),
+      content: '¿Ustedes qué opinan de lo de Astro?',
+      isMentioned: false,
+      isReplyToBot: false,
+      addressedByName: false,
+      addressedToOthers: ['Astro'],
+    });
+    expect(result.action).toBe('reply');
+  });
+
   it('permite una respuesta proactiva con score alto', async () => {
     const brain = new FakeBrain('{"action":"reply","score":0.8}');
     const result = await decideContextually({

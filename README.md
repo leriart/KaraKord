@@ -116,7 +116,7 @@ El agente usa **function calling nativo** cuando el proveedor lo soporta: el mod
 | `get_person` | Ver perfil, relación y hechos de una persona. |
 | `remember` | Guardar intereses, límites, notas o compromisos con consentimiento. |
 | `send_message` | Enviar a un canal o por DM; permite mencionar a alguien. |
-| `send_voice_note` | Generar y enviar una nota de voz real al chat de texto. |
+| `send_voice_note` | Generar y enviar una nota de voz real al chat de texto o por MD a una persona autorizada. |
 | `schedule_intent` | Programar un seguimiento en el momento que el agente elija. |
 | `react` | Reaccionar con un emoji. |
 | `create_poll` | Crear una encuesta nativa. |
