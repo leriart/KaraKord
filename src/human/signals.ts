@@ -234,12 +234,16 @@ export function extractProfileHints(text: string): ProfileHints {
   return hints;
 }
 
-export function extractCommitments(text: string, now = Date.now()): CommitmentHint[] {
+export function extractCommitments(
+  text: string,
+  now = Date.now(),
+  timeZone?: string,
+): CommitmentHint[] {
   const clean = normalizeText(text);
   if (!clean) return [];
   const hint = COMMITMENT_PATTERNS.find((entry) => entry.pattern.test(clean));
   if (!hint) return [];
-  const dueAt = estimateDueAt(clean, now);
+  const dueAt = estimateDueAt(clean, now, timeZone);
   return [
     {
       description: truncate(clean, 240),
@@ -250,7 +254,39 @@ export function extractCommitments(text: string, now = Date.now()): CommitmentHi
   ];
 }
 
-export function estimateDueAt(text: string, now = Date.now()): number | undefined {
+function localHour(now: number, timeZone: string): number {
+  return Number(
+    new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      hour12: false,
+      timeZone,
+    }).format(new Date(now)),
+  );
+}
+
+/** Próxima vez que sean las h:min en esa zona (hoy o mañana). */
+function nextLocalTime(
+  now: number,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): number | undefined {
+  try {
+    const currentHour = localHour(now, timeZone);
+    let delta = hour - currentHour;
+    if (delta < 0) delta += 24;
+    if (delta === 0) delta = 24;
+    return now + delta * 3_600_000 + minute * 60_000;
+  } catch {
+    return undefined;
+  }
+}
+
+export function estimateDueAt(
+  text: string,
+  now = Date.now(),
+  timeZone?: string,
+): number | undefined {
   const relative = RELATIVE_TIME.exec(text);
   if (relative) {
     const amount = Number(relative[1]);
@@ -262,6 +298,23 @@ export function estimateDueAt(text: string, now = Date.now()): number | undefine
     if (unit.startsWith('semana')) return now + amount * 7 * 86_400_000;
   }
 
+  if (timeZone) {
+    const exact = /\ba las? (\d{1,2})(?::(\d{2}))?\s*(?:de la (mañana|tarde|noche))?\b/i.exec(text);
+    if (exact) {
+      let hour = Number(exact[1]);
+      const minute = Number(exact[2] ?? '0');
+      const part = (exact[3] ?? '').toLowerCase();
+      if ((part === 'tarde' || part === 'noche') && hour < 12) hour += 12;
+      if (part === 'mañana' && hour === 12) hour = 0;
+      if (hour >= 0 && hour <= 23 && minute >= 0 && minute < 60) {
+        const at = nextLocalTime(now, hour, minute, timeZone);
+        if (at) return at;
+      }
+    }
+    if (/\bdespués de comer\b/i.test(text)) return nextLocalTime(now, 15, 0, timeZone);
+    if (/\bdespués de cenar\b/i.test(text)) return nextLocalTime(now, 21, 30, timeZone);
+    if (/\bdespués de desayunar\b/i.test(text)) return nextLocalTime(now, 10, 0, timeZone);
+  }
   if (/\ben un rato\b/i.test(text)) return now + 45 * 60_000;
   if (/\besta (?:noche|nochecita)\b/i.test(text)) return now + 6 * 3_600_000;
   if (/\besta (?:tarde|tardecita)\b/i.test(text)) return now + 4 * 3_600_000;

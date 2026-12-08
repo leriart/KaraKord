@@ -44,6 +44,20 @@ describe('señales sociales', () => {
     expect(estimateDueAt('esta tarde te aviso', NOW)).toBe(NOW + 4 * 3_600_000);
   });
 
+  it('entiende horas exactas en la zona horaria', () => {
+    const noon = Date.UTC(2026, 11, 8, 18, 0); // 12:00 en Ciudad de México
+    const tz = 'America/Mexico_City';
+    expect(estimateDueAt('te aviso a las 8 de la noche', noon, tz)).toBe(
+      Date.UTC(2026, 11, 9, 2, 0),
+    );
+    expect(estimateDueAt('te escribo a las 7:30 de la mañana', noon, tz)).toBe(
+      Date.UTC(2026, 11, 9, 13, 30),
+    );
+    expect(estimateDueAt('te llamo después de comer', noon, tz)).toBe(
+      Date.UTC(2026, 11, 8, 21, 0),
+    );
+  });
+
   it('detecta promesas de continuar la charla', () => {
     for (const phrase of [
       'te escribo luego con lo que me digas',

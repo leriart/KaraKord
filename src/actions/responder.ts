@@ -1561,7 +1561,7 @@ export class ResponseService {
         text.trim()
       ) {
         try {
-          const promises = extractCommitments(text, Date.now()).filter(
+          const promises = extractCommitments(text, Date.now(), timeZone).filter(
             (entry) => entry.kind === 'promise',
           );
           for (const promise of promises) {

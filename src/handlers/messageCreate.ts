@@ -719,7 +719,14 @@ export async function handleMessageCreate(
         ...hints,
       });
     }
-    const commitments = extractCommitments(text, message.createdTimestamp);
+    const commitments = extractCommitments(
+      text,
+      message.createdTimestamp,
+      safeTimezone(
+        settings.participation.quietHours.timezone || deps.config.karakord.timezone,
+        deps.config.karakord.timezone,
+      ),
+    );
     if (commitments.length > 0) {
       const existing = social.listOpenCommitments({
         userId: message.author.id,
