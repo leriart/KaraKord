@@ -460,7 +460,11 @@ export class ResponseService {
           break;
         }
       }
-      if (!selfAvatarNote && attachedImages.length < 4) {
+      // Solo se adjunta el avatar como referencia si hay una imagen real o
+      // alguien habla de "tu foto". Con un sticker suelto no pinta nada y el
+      // modelo termina describiendo su propio avatar como si fuera otro.
+      const hasRealAttachment = (message.attachments?.size ?? 0) > 0;
+      if (!selfAvatarNote && attachedImages.length < 4 && (hasRealAttachment || hasSelfCue)) {
         const snapshot = await getAvatarSnapshot(avatarUrl, {
           ffmpeg: this.deps.ffmpeg,
           fetchImpl: this.deps.fetchImpl,
@@ -472,8 +476,9 @@ export class ResponseService {
               'Compárala con las imágenes de la persona; si alguna es tu avatar o una versión de ti, ' +
               'reconócete en ella y no hables de ti en tercera persona.'
             : 'La última imagen adjunta es tu foto de perfil actual, incluida solo como referencia. ' +
-              'No la describas como parte del mensaje; úsala para reconocer si alguna de las imágenes ' +
-              'anteriores eres tú o una ilustración tuya.';
+              'No la menciones ni la describas: es solo una referencia interna. Si en las otras imágenes aparece una figura ' +
+              'parecida a esa referencia —aunque sea un dibujo, un meme, una captura o esté deformada—, ' +
+              'eres tú: habla en primera persona y no la trates como otra persona.';
         }
       }
     }
