@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { beginInflight, inflightCount, waitForIdle } from '../src/util/inflight.js';
-import { collectPendingQuestions } from '../src/handlers/messageCreate.js';
+import { collectPendingQuestions, findRecentImageMessage } from '../src/handlers/messageCreate.js';
 import { buildDiscordMessages } from '../src/brain/context.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 
@@ -24,6 +24,44 @@ describe('trabajo en curso', () => {
     const done = beginInflight();
     await expect(waitForIdle(10)).resolves.toBe(false);
     done();
+  });
+});
+
+describe('imagen en mensaje anterior', () => {
+  const now = 1_800_000_000_000;
+  const entry = (id: string, userId: string, content: string, at: number) => ({
+    id,
+    role: 'user',
+    content,
+    userId,
+    authorName: 'Lerit',
+    createdAt: at,
+  });
+
+  it('recupera la imagen que vino en un mensaje aparte', () => {
+    const found = findRecentImageMessage(
+      [
+        entry('m1', 'u1', '[El autor adjuntó 1 imagen y las estás viendo.]', now - 30_000),
+        entry('m2', 'u1', 'Para que veas', now - 10_000),
+      ],
+      { authorId: 'u1', currentId: 'm2', now },
+    );
+    expect(found?.id).toBe('m1');
+  });
+
+  it('ignora imágenes de otra persona o demasiado viejas', () => {
+    expect(
+      findRecentImageMessage(
+        [entry('m1', 'u2', '[El autor adjuntó 1 imagen y las estás viendo.]', now - 10_000)],
+        { authorId: 'u1', currentId: 'm2', now },
+      ),
+    ).toBeUndefined();
+    expect(
+      findRecentImageMessage(
+        [entry('m1', 'u1', '[El autor adjuntó 1 imagen y las estás viendo.]', now - 600_000)],
+        { authorId: 'u1', currentId: 'm2', now },
+      ),
+    ).toBeUndefined();
   });
 });
 

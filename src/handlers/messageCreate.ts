@@ -678,6 +678,33 @@ export async function handleMessageCreate(
   const lastTurn = turns[turns.length - 1] ?? message;
   const rawText = turns.map((turn) => turn.content).filter(Boolean).join('\n');
 
+  // Discord permite mandar la foto y la leyenda en mensajes distintos. Si el
+  // turno actual no trae imagen pero el mismo autor mandó una hace poco, se
+  // adjunta para no contestar a ciegas.
+  if (enriched.parts.length === 0 && 'messages' in message.channel) {
+    const previous = findRecentImageMessage(deps.memory.recentMessages(message.channelId, 10), {
+      authorId: message.author.id,
+      currentId: message.id,
+      now: Date.now(),
+    });
+    if (previous) {
+      const fetched = await message.channel.messages.fetch(previous.id).catch(() => null);
+      const carried = fetched
+        ? await enrichMessage(fetched, {
+            stt: deps.stt,
+            ffmpeg: deps.ffmpeg,
+            fetchImpl: deps.fetchImpl,
+          }).catch(() => null)
+        : null;
+      if (carried && carried.parts.length > 0) {
+        enriched.parts = carried.parts.slice(0, 4);
+        enriched.hasImages = true;
+        enriched.text += '\n[Imagen del mensaje anterior del mismo autor; la estás viendo.]';
+        deps.memory.updateMessageContent(lastTurn.id, enriched.text);
+      }
+    }
+  }
+
   if (settings.humanity.actions.linkReading) {
     const [url] = extractUrls(enriched.text || message.content, 1);
     if (url) {
@@ -1643,6 +1670,24 @@ function cleanMediaQuery(value: string | undefined, max = 60): string | undefine
     return undefined;
   }
   return clean.slice(0, max);
+}
+
+/** Mensaje reciente del mismo autor que traía una imagen (foto + leyenda aparte). */
+export function findRecentImageMessage(
+  entries: PendingHistoryEntry[],
+  options: { authorId: string; currentId: string; now: number; windowMs?: number },
+): PendingHistoryEntry | undefined {
+  const cutoff = options.now - (options.windowMs ?? 120_000);
+  return entries
+    .filter(
+      (entry) =>
+        entry.id !== options.currentId &&
+        entry.role === 'user' &&
+        entry.userId === options.authorId &&
+        entry.createdAt >= cutoff &&
+        /adjunt[oó]\s+\d+\s+imagen/i.test(entry.content),
+    )
+    .reverse()[0];
 }
 
 type PendingHistoryEntry = {
