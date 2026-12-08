@@ -51,7 +51,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '18';
+const TTS_PIPELINE_VERSION = '19';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 /** Supertonic no acepta velocidades menores a 0.7. */
@@ -90,9 +90,11 @@ export class TtsService {
     const clean = sanitizeTtsText(script?.text ?? text, config.maxChars);
     if (!clean) throw new Error('No hay texto para sintetizar');
     const voice = overrideVoice ?? config.voice;
+    const voiceIdentity =
+      config.provider === 'elevenlabs' ? config.elevenLabsVoiceId ?? voice : voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voiceIdentity}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -189,7 +191,7 @@ export class TtsService {
         metaPath,
         JSON.stringify({
           provider: config.provider,
-          voice,
+          voice: voiceIdentity,
           text: clean,
           prosody: edgeProsody,
           style: options.style ?? null,
