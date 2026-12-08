@@ -31,12 +31,12 @@ describe('mentionsOtherName', () => {
 
 describe('mentionsBotName con variantes del STT', () => {
   it('reconoce variantes con prefijo y sufijo', () => {
-    expect(mentionsBotName('Hola Anaisa', { botName: 'Kara' })).toBe(true);
-    expect(mentionsBotName('Hola Niza', { botName: 'Kara', aliases: ['Niza'] })).toBe(true);
+    expect(mentionsBotName('Hola Karakor', { botName: 'KaraKord' })).toBe(true);
+    expect(mentionsBotName('Hola Karo', { botName: 'KaraKord', aliases: ['Karo'] })).toBe(true);
   });
 
   it('no confunde una mención casual a otra persona', () => {
-    expect(mentionsBotName('Hola Néstor', { botName: 'Kara' })).toBe(false);
+    expect(mentionsBotName('Hola Néstor', { botName: 'KaraKord' })).toBe(false);
   });
 });
 

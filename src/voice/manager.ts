@@ -79,15 +79,34 @@ const VOICE_STREAMING_TURN_QUIET_MS = 250;
 /** Cuánto vale un aviso de "te lo mando por privado". */
 const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
 /**
- * Variantes que el STT suele devolver para "Kara". Se usan solo en voz; en
- * texto el nombre se escribe bien y no queremos falsos positivos.
+ * Variantes que el STT suele devolver de un nombre. Se derivan del nombre
+ * configurado en vez de estar fijas, para que sirvan a cualquier identidad.
+ * Solo se usan en voz; en texto el nombre se escribe bien.
  */
-const VOICE_NAME_VARIANTS = [
-  'Anaisa', 'Anaísa', 'Niza', 'Nisa', 'Nice', 'Neissa', 'Nesa',
-  'Ney', 'Neysa', 'Nisson', 'Nisher', 'Nissan', 'Zeniza',
-];
-/** Variantes que también son palabras comunes: solo cuentan como vocativo. */
-const VOICE_VOCATIVE_VARIANTS = ['mesa', 'aiza', 'liza'];
+export function buildVoiceNameVariants(name: string): string[] {
+  const base = name
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^a-zñ ]+/g, '')
+    .trim();
+  if (base.length < 3) return [];
+  const variants = new Set<string>([base]);
+  const add = (value: string): void => {
+    const clean = value.replace(/\s+/g, ' ').trim();
+    if (clean.length >= 3) variants.add(clean);
+  };
+  add(base.replace(/ll/g, 'y'));
+  add(base.replace(/y/g, 'll'));
+  add(base.replace(/[sz]/g, 'c'));
+  add(base.replace(/c(?=[ei])/g, 's'));
+  add(base.replace(/v/g, 'b'));
+  add(base.replace(/h/g, ''));
+  add(base.replace(/(.)\1+/g, '$1'));
+  add(base.replace(/ei/g, 'e').replace(/ai/g, 'a'));
+  if (base.length >= 4) add(base.replace(/i/g, 'e').replace(/e/g, 'i'));
+  return [...variants];
+}
 
 const require = createRequire(import.meta.url);
 const { opus } = require('prism-media') as {
@@ -1367,14 +1386,12 @@ export class VoiceManager {
     const runtime = this.deps.settings.get();
     const identity = runtime.identity;
     const aliases = [
-      ...VOICE_NAME_VARIANTS,
+      ...buildVoiceNameVariants(identity.name),
       identity.nickname,
       this.deps.client.user?.username,
       this.deps.client.user?.globalName,
     ].filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
-    const addressed =
-      mentionsBotName(clean, { botName: identity.name, aliases }) ||
-      mentionsVoiceVocative(clean, VOICE_VOCATIVE_VARIANTS);
+    const addressed = mentionsBotName(clean, { botName: identity.name, aliases });
     const guild = this.deps.client.guilds.cache.get(session.guildId);
     let humans = 0;
     for (const state of guild?.voiceStates.cache.values() ?? []) {
@@ -1605,12 +1622,12 @@ export class VoiceManager {
           {
             role: 'system',
             content:
-              'Eres el planificador de acciones de Kara en una llamada de voz. ' +
-              'Recibes lo que dijo el usuario y la respuesta que Kara va a decir. ' +
-              'Decide si Kara debe salir del canal de voz después de hablar. ' +
+              `Eres el planificador de acciones de ${this.deps.settings.get().identity.name} en una llamada de voz. ` +
+              `Recibes lo que dijo el usuario y la respuesta que ${this.deps.settings.get().identity.name} va a decir. ` +
+              `Decide si ${this.deps.settings.get().identity.name} debe salir del canal de voz después de hablar. ` +
               'Devuelve solo JSON: {"leave": true|false, "reason": "breve"}. ' +
-              'leave=true solo si el usuario pidió explícitamente que Kara salga, se desconecte o cuelgue, ' +
-              'o si Kara dice que se va porque se lo pidieron. Si hay duda, false.',
+              'leave=true solo si el usuario pidió explícitamente que salga, se desconecte o cuelgue, ' +
+              'o si ella dice que se va porque se lo pidieron. Si hay duda, false.',
           },
           {
             role: 'user',
@@ -1806,7 +1823,7 @@ export class VoiceManager {
       const query = transcript.text;
       const identity = runtime.identity;
       const aliases = [
-        ...VOICE_NAME_VARIANTS,
+        ...buildVoiceNameVariants(identity.name),
         identity.nickname,
         this.deps.client.user?.username,
         this.deps.client.user?.globalName,
@@ -1845,11 +1862,10 @@ export class VoiceManager {
         }
         if (id !== botId && id !== userId) otherNames.push(...entry.names);
       }
-      const addressed =
-        mentionsBotName(query, {
-          botName: identity.name,
-          aliases,
-        }) || mentionsVoiceVocative(query, VOICE_VOCATIVE_VARIANTS);
+      const addressed = mentionsBotName(query, {
+        botName: identity.name,
+        aliases,
+      });
       const addressedToOther = !addressed && mentionsOtherPerson(query, otherNames);
       // En una llamada 1:1 no hace falta que lo nombre: no hay otro humano al
       // que le esté hablando. En grupo solo interviene si la nombran o si la
@@ -2584,7 +2600,7 @@ const REQUEST_TO_OTHER_RE =
 
 /**
  * true si el texto nombra a otra persona del VC cerca del inicio o dentro de un
- * pedido en segunda persona. Evita que Kara se apropie de instrucciones como
+ * pedido en segunda persona. Evita que el bot se apropie de instrucciones como
  * "Néstor, te puedes salir de la llamada".
  */
 export function mentionsOtherPerson(text: string, names: string[]): boolean {

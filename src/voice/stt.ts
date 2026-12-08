@@ -313,7 +313,7 @@ function fuzzyNameMatch(text: string, name: string): boolean {
     ) {
       return true;
     }
-    // El STT puede agregar un arranque ("Kara" → "Anaisa"); comparar también
+    // El STT puede agregar un arranque ("Kara" → "Cara"); comparar también
     // las ventanas del token que tengan un largo parecido al nombre.
     for (let start = 0; start <= Math.max(0, token.length - name.length + 1); start += 1) {
       const window = token.slice(start, start + name.length);
