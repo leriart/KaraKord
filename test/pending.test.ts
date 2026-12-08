@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { beginInflight, inflightCount, waitForIdle } from '../src/util/inflight.js';
-import { collectPendingQuestions, findRecentImageMessage } from '../src/handlers/messageCreate.js';
+import { collectPendingQuestions, findRecentImageMessage, looksLikeClosure } from '../src/handlers/messageCreate.js';
 import { buildDiscordMessages } from '../src/brain/context.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 
@@ -24,6 +24,14 @@ describe('trabajo en curso', () => {
     const done = beginInflight();
     await expect(waitForIdle(10)).resolves.toBe(false);
     done();
+  });
+});
+
+describe('cierres de conversación', () => {
+  it('no trata una risa con pregunta como cierre', () => {
+    expect(looksLikeClosure('jajajaja a qué te refieres con formalidades raras?')).toBe(false);
+    expect(looksLikeClosure('jajaja')).toBe(true);
+    expect(looksLikeClosure('gracias!')).toBe(true);
   });
 });
 

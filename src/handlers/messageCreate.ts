@@ -1777,9 +1777,15 @@ function hasSubstantiveText(text: string): boolean {
   return letters >= 8 && words >= 2;
 }
 
-function looksLikeClosure(text: string): boolean {
+export function looksLikeClosure(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  // Una risa al principio no convierte en cierre una pregunta: "jajajaja
+  // ¿a qué te refieres?" es una pregunta y debe contestarse.
+  if (/[?¿]/.test(clean)) return false;
+  if (clean.length > 30) return false;
   return /^(?:ok(?:ay)?|vale|gracias|thanks|thx|jaja(?:ja)*|lol|xd+|👍|❤️|💜|🙌|nos vemos|hasta luego|buenas noches)\b/iu.test(
-    text.trim(),
+    clean,
   );
 }
 
