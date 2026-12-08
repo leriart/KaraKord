@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
 import { AgentService, parseAgentPlan, type AgentTtsPort } from '../src/agent/service.js';
+import { AGENT_TOOLS } from '../src/agent/tools.js';
 import { HumanStateService } from '../src/human/state.js';
 import type { GifService } from '../src/actions/gifs.js';
 import type { MemeService } from '../src/actions/memes.js';
@@ -1360,6 +1361,13 @@ describe('agente autónomo', () => {
     expect(result.sent).toBe(false);
     expect(sent).toHaveLength(0);
     expect(dms).toHaveLength(0);
+  });
+
+  it('expone medios, voz y reacciones como herramientas de respuesta', () => {
+    const replyTools = AGENT_TOOLS.filter((tool) => tool.reply === true).map((tool) => tool.name);
+    expect(replyTools).toEqual(
+      expect.arrayContaining(['send_media', 'send_voice_note', 'react']),
+    );
   });
 
   it('expone las herramientas humanas al modelo', () => {

@@ -595,6 +595,30 @@ export class ResponseService {
         'No esperes a que el juez adjunte el recurso: la herramienta es tuya y el resultado vuelve a ti.';
     }
 
+    if (
+      systemMessage &&
+      nativeTools.some((tool) =>
+        ['send_media', 'send_voice_note', 'react'].includes(tool.function.name),
+      )
+    ) {
+      const formats = ['texto'];
+      if (nativeTools.some((tool) => tool.function.name === 'send_media')) {
+        if (settings.behavior.stickersEnabled) formats.push('sticker');
+        if (settings.behavior.gifsEnabled) formats.push('GIF');
+        if (settings.behavior.memesEnabled) formats.push('meme');
+      }
+      if (nativeTools.some((tool) => tool.function.name === 'send_voice_note')) {
+        formats.push('nota de voz');
+      }
+      if (nativeTools.some((tool) => tool.function.name === 'react')) {
+        formats.push('reacción con emoji');
+      }
+      systemMessage.content +=
+        `\nFORMATO: tú eliges cómo responder. Formatos disponibles: ${formats.join(', ')}. ` +
+        'No respondas siempre con texto: si un sticker, GIF, meme, emoji o nota de voz expresa mejor lo que quieres decir o lo que sientes, úsalo. ' +
+        'No esperes a que te lo pidan y no repitas el mismo formato siempre. El director de interacción puede haber sugerido un recurso; tómalo como sugerencia, no como orden. No uses un recurso solo por llenar el silencio.';
+    }
+
     if (systemMessage && nativeTools.some((tool) => tool.function.name === 'send_media')) {
       const catalog: string[] = [];
       if (settings.behavior.memesEnabled) {

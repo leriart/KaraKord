@@ -531,7 +531,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'react',
     description:
-      'Reaccionar con un emoji Unicode o con uno de availableEmojis. Por defecto reacciona al mensaje actual.',
+      'Reaccionar con un emoji Unicode o con uno de availableEmojis. Por defecto reacciona al mensaje actual. Úsalo por decisión propia cuando un emoji aporte más que un mensaje; no repitas siempre el mismo.',
     reply: true,
     parameters: object(
       {
@@ -570,7 +570,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'send_media',
     description:
-      'Enviar un GIF, un meme o un sticker del servidor al canal actual. GIF: kind="gif" y query. Meme: kind="meme", template de availableMemeTemplates, topText y bottomText. Sticker: kind="sticker" y stickerId o query de availableStickers.',
+      'Enviar un GIF, un meme o un sticker del servidor al canal actual. GIF: kind="gif" y query. Meme: kind="meme", template de availableMemeTemplates, topText y bottomText. Sticker: kind="sticker" y stickerId o query de availableStickers. Úsalo también por decisión propia cuando un recurso exprese mejor la respuesta; no solo cuando te lo pidan.',
     reply: true,
     parameters: object(
       {
@@ -588,7 +588,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'send_voice_note',
     description:
-      'Grabar y enviar una nota de voz real. Si es para una persona concreta, usa userId para enviarla por MD. Si el pedido indica que debe quedar en el canal, usa mentionUserId para dirigirla allí. No la publiques en el canal como si fuera un MD. Devuelve ok=true y deliveredVia solo si el audio se envió; revisa ese resultado antes de afirmar que le llegó a alguien.',
+      'Grabar y enviar una nota de voz real. Si es para una persona concreta, usa userId para enviarla por MD. Si el pedido indica que debe quedar en el canal, usa mentionUserId para dirigirla allí. No la publiques en el canal como si fuera un MD. Devuelve ok=true y deliveredVia solo si el audio se envió; revisa ese resultado antes de afirmar que le llegó a alguien. Úsala también por decisión propia si una nota de voz encaja mejor que el texto; no solo cuando te la pidan.',
     reply: true,
     parameters: object(
       {

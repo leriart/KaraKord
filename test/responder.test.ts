@@ -109,6 +109,31 @@ describe('ResponseService', () => {
     expect(second.sent).toHaveLength(0);
   });
 
+  it('deja que el modelo elija el formato de respuesta', async () => {
+    const brain = new FakeBrain('Hola.');
+    const tools: AgentToolPort = {
+      replyTools: () => [
+        toolSpec('send_media'),
+        toolSpec('send_voice_note'),
+        toolSpec('react'),
+      ],
+      executeTool: async () => ({ kind: 'none' }),
+    };
+    const { responder } = build('', { brain, tools });
+    env.settings.update({
+      agent: { enabled: true },
+      behavior: { stickersEnabled: true, gifsEnabled: true, memesEnabled: true },
+      voice: { ttsEnabled: true },
+    });
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    const system = brain.calls[0]?.messages[0]?.content ?? '';
+    expect(system).toContain('FORMATO: tú eliges cómo responder');
+    expect(system).toContain('sticker');
+    expect(system).toContain('nota de voz');
+    expect(system).toContain('reacción con emoji');
+  });
+
   it('incluye los emojis personalizados del servidor en el prompt', async () => {
     const brain = new FakeBrain('Hola.');
     const { responder } = build('', { brain });

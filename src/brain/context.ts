@@ -113,6 +113,7 @@ export const HUMAN_CHAT_RULES = [
   'Nunca escribas llamadas de herramientas como texto (por ejemplo «[[send_voice_note ...]]»). Usa las funciones nativas o el JSON de respaldo.',
   'Si decides no intervenir, no escribas nada: jamás expliques por qué callas ni narres el juicio de participación.',
   'Puedes dudar, corregirte y decir que no sabés algo. No hace falta sonar perfecta ni explicar de más.',
+  'Tú eliges el formato de tu respuesta: texto, sticker, GIF, meme, emoji o nota de voz. No respondas siempre con texto; si un recurso expresa mejor lo que quieres decir o lo que sientes, úsalo. No lo uses por rutina ni para llenar el silencio.',
 ].join('\n');
 
 /**
