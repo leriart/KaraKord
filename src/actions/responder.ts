@@ -136,6 +136,8 @@ export interface ResponseOptions {
   abortSignal?: AbortSignal;
   /** El autor esta en llamada de voz con el bot. */
   inVoice?: boolean;
+  /** Preguntas dirigidas al bot que quedaron sin respuesta. */
+  pendingQuestions?: Array<{ author: string; text: string; at: number }>;
 }
 
 export class ResponseService {
@@ -353,6 +355,7 @@ export class ResponseService {
       authorName,
       content,
       language,
+      pendingQuestions: options.pendingQuestions,
       guildContext,
       authorStyle,
       authorContext,

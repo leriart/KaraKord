@@ -29,6 +29,7 @@ import { Scheduler } from './scheduler/scheduler.js';
 import { ReminderService } from './scheduler/reminders.js';
 import { PresenceService } from './scheduler/presence.js';
 import { scheduleDaily, scheduleInterval, type Stoppable } from './scheduler/recurring.js';
+import { inflightCount, waitForIdle } from './util/inflight.js';
 import { SummaryService } from './memory/summaries.js';
 import { CapabilityRegistry } from './capabilities/registry.js';
 import { createBuiltinCapabilities } from './capabilities/builtin.js';
@@ -721,6 +722,14 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, 'Apagando KaraKord');
+    // No cortar una respuesta a medio enviar: un despliegue no debe comerse
+    // el mensaje que el modelo ya generó.
+    const pending = inflightCount();
+    if (pending > 0) {
+      logger.info({ pending }, 'Esperando respuestas en curso antes de apagar');
+      const drained = await waitForIdle(8_000);
+      if (!drained) logger.warn({ pending: inflightCount() }, 'Se agotó la espera de apagado');
+    }
     presence.stop();
     await scheduler.stop();
     for (const timer of timers) timer.stop();

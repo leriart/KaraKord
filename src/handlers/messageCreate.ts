@@ -30,6 +30,7 @@ import type { SttService } from '../voice/stt.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { sleep } from '../util/async.js';
 import { truncate } from '../util/text.js';
+import { beginInflight } from '../util/inflight.js';
 import {
   extractFacts,
   PREDICATE_LABEL,
@@ -821,6 +822,13 @@ export async function handleMessageCreate(
     );
     return;
   }
+  const pendingQuestions = collectPendingQuestions(recent, {
+    ...(deps.client.user?.id ? { botId: deps.client.user.id } : {}),
+    botName: personaName,
+    aliases: botAliases,
+    excludeId: message.id,
+    now,
+  });
   const quotedContext = await referenceContext(lastTurn, {
     stt: deps.stt,
     ffmpeg: deps.ffmpeg,
@@ -1353,6 +1361,7 @@ export async function handleMessageCreate(
     return true;
   };
 
+  const finishInflight = beginInflight();
   try {
     const outcome = await deps.responder.respond(lastTurn, 'reply', {
       isMentioned: mentioned,
@@ -1369,6 +1378,7 @@ export async function handleMessageCreate(
       thread: decision.thread === true,
       contentOverride: enriched.text,
       partsOverride: enriched.parts,
+      pendingQuestions,
       shouldHold: deps.bursts
         ? () => deps.bursts!.hasNewerSince(burstKey, turnStartedAt)
         : undefined,
@@ -1423,6 +1433,7 @@ export async function handleMessageCreate(
     deps.memory.releaseClaim(message.id);
     deps.logger.error({ err: error, messageId: message.id }, 'Fallo al responder');
   } finally {
+    finishInflight();
     if (deps.bursts) deps.bursts.deactivate(burstKey, turnAbort);
   }
 }
@@ -1623,6 +1634,48 @@ function cleanMediaQuery(value: string | undefined, max = 60): string | undefine
     return undefined;
   }
   return clean.slice(0, max);
+}
+
+type PendingHistoryEntry = {
+  id: string;
+  role: string;
+  content: string;
+  authorName?: string | null;
+  userId: string;
+  createdAt: number;
+};
+
+/** Última pregunta dirigida al bot que no tuvo respuesta después. */
+export function collectPendingQuestions(
+  history: PendingHistoryEntry[],
+  options: {
+    botId?: string;
+    botName: string;
+    aliases?: string[];
+    excludeId?: string;
+    now: number;
+    maxAgeMs?: number;
+  },
+): Array<{ author: string; text: string; at: number }> {
+  const maxAge = options.maxAgeMs ?? 30 * 60_000;
+  const names = [options.botName, ...(options.aliases ?? [])]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
+  let open: { author: string; text: string; at: number } | null = null;
+  for (const entry of history) {
+    if (entry.id === options.excludeId) continue;
+    if (entry.role === 'assistant') {
+      open = null;
+      continue;
+    }
+    const addressed =
+      Boolean(options.botId && entry.content.includes(options.botId)) ||
+      mentionsPersona(entry.content, names);
+    if (addressed) {
+      open = { author: entry.authorName ?? entry.userId, text: entry.content, at: entry.createdAt };
+    }
+  }
+  if (!open || options.now - open.at > maxAge) return [];
+  return [open];
 }
 
 function hasSubstantiveText(text: string): boolean {

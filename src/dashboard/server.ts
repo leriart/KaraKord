@@ -1233,8 +1233,19 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
                 recipientId?: string;
               }
             | null;
-          partnerId = dm?.recipient?.id ?? dm?.recipientId ?? '';
-          user = dm?.recipient ?? (partnerId ? deps.client.users.cache.get(partnerId) : undefined);
+          // Los DM parciales (recién reiniciado) revientan al leer recipient:
+          // discord.js recorre recipients y encuentra nulls.
+          let recipient: { id: string; username: string; displayName?: string } | null = null;
+          let recipientId: string | undefined;
+          try {
+            recipient = dm?.recipient ?? null;
+            recipientId = dm?.recipientId;
+          } catch {
+            recipient = null;
+            recipientId = undefined;
+          }
+          partnerId = recipient?.id ?? recipientId ?? '';
+          user = recipient ?? (partnerId ? deps.client.users.cache.get(partnerId) : undefined);
         }
         const allowedSource = access.ownerUsers.includes(partnerId)
           ? 'owner'

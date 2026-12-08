@@ -86,6 +86,8 @@ export interface DiscordContextInput {
   mentionsBot?: boolean;
   /** Texto del mensaje citado si el autor respondió a otro mensaje. */
   quotedContext?: string;
+  /** Preguntas dirigidas al bot que quedaron sin responder. */
+  pendingQuestions?: Array<{ author: string; text: string; at: number }>;
   /** Contexto privado de MD del autor; usar solo si aporta y no revelarlo. */
   privateContext?: string;
   /** Política de divulgación sobre ser un bot. */
@@ -277,6 +279,15 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     for (const message of history) {
       const who = message.role === 'assistant' ? botName : (message.authorName ?? message.userId);
       lines.push(`${who} (${ago(message.createdAt)}): ${truncate(message.content, 280)}`);
+    }
+  }
+
+  if (input.pendingQuestions && input.pendingQuestions.length > 0) {
+    lines.push('', 'Preguntas que te hicieron y quedaron sin respuesta (retómalas si aporta):');
+    for (const pending of input.pendingQuestions.slice(0, 3)) {
+      const minutes = Math.max(0, Math.round((Date.now() - pending.at) / 60_000));
+      const when = minutes < 1 ? 'ahora' : minutes < 60 ? `hace ${minutes} min` : `hace ${Math.round(minutes / 60)} h`;
+      lines.push(`- ${pending.author} (${when}): ${truncate(pending.text, 220)}`);
     }
   }
 
