@@ -33,6 +33,22 @@ describe('parseWhen', () => {
     expect(() => parseWhen('hoy a las 17:00', now, 'UTC')).toThrow(TimeParseError);
   });
 
+  it('entiende partes del día naturales', () => {
+    expect(parseWhen('mañana por la tarde', now, 'UTC').at).toBe(
+      Date.parse('2026-12-04T15:00:00Z'),
+    );
+    expect(parseWhen('mañana en la mañana', now, 'UTC').at).toBe(
+      Date.parse('2026-12-04T10:00:00Z'),
+    );
+    expect(parseWhen('hoy por la noche', now, 'UTC').at).toBe(
+      Date.parse('2026-12-03T21:00:00Z'),
+    );
+    expect(parseWhen('esta noche', now, 'UTC').at).toBe(
+      Date.parse('2026-12-03T21:00:00Z'),
+    );
+    expect(() => parseWhen('esta tarde', now, 'UTC')).toThrow(TimeParseError);
+  });
+
   it('parsea horas y dias de la semana', () => {
     expect(parseWhen('a las 20:00', now, 'UTC').at).toBe(Date.parse('2026-12-03T20:00:00Z'));
     expect(parseWhen('a las 9', now, 'UTC').at).toBe(Date.parse('2026-12-04T09:00:00Z'));

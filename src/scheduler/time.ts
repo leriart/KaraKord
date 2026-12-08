@@ -133,6 +133,36 @@ export function parseWhen(
     return { at, description: new Date(at).toISOString() };
   }
 
+  const partOfDay = '(mañana|manana|tarde|noche)';
+  const hoyPart = new RegExp(`^hoy\\s+(?:por|en)\\s+la\\s+${partOfDay}$`).exec(text);
+  if (hoyPart) {
+    const hour = partHour(hoyPart[1]);
+    const parts = zonedParts(now, timezone);
+    const at = zonedTimeToUtc(parts.year, parts.month, parts.day, hour, 0, timezone);
+    assertFuture(at, now, 'Esa hora ya pasó hoy; usa "mañana por la ..."');
+    return { at, description: `hoy por la ${hoyPart[1]}` };
+  }
+
+  const mananaPart = new RegExp(
+    `^(?:mañana|manana)\\s+(?:por|en)\\s+la\\s+${partOfDay}$`,
+  ).exec(text);
+  if (mananaPart) {
+    const hour = partHour(mananaPart[1]);
+    const base = new Date(now.getTime() + 86_400_000);
+    const parts = zonedParts(base, timezone);
+    const at = zonedTimeToUtc(parts.year, parts.month, parts.day, hour, 0, timezone);
+    return { at, description: `mañana por la ${mananaPart[1]}` };
+  }
+
+  const estaPart = new RegExp(`^esta\\s+${partOfDay}$`).exec(text);
+  if (estaPart) {
+    const hour = partHour(estaPart[1]);
+    const parts = zonedParts(now, timezone);
+    const at = zonedTimeToUtc(parts.year, parts.month, parts.day, hour, 0, timezone);
+    assertFuture(at, now, 'Esa hora ya pasó; usa "mañana por la ..."');
+    return { at, description: `esta ${estaPart[1]}` };
+  }
+
   const today = /^hoy(?:\s+a\s+las\s+)?(?:\s*(\d{1,2})(?::(\d{2}))?)?$/.exec(text);
   if (today) {
     const time = parseTime(today[1], today[2]);
@@ -196,6 +226,12 @@ export function parseWhen(
   throw new TimeParseError(
     'No entendi la fecha. Usa "en 10 minutos", "hoy a las 18:30", "mañana a las 9", "el lunes a las 8" o "2026-12-04 09:00".',
   );
+}
+
+function partHour(part: string | undefined): number {
+  if (part === 'mañana' || part === 'manana') return 10;
+  if (part === 'tarde') return 15;
+  return 21;
 }
 
 function parseTime(hourText?: string, minuteText?: string): { hour: number; minute: number } | null {

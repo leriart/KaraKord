@@ -339,7 +339,7 @@ async function main(): Promise<void> {
           channelId: input.channelId,
           userId: input.userId,
           goal:
-            'Revisa la conversación: si la persona no respondió a tu último mensaje y la charla te interesa, decide si insistir una vez con un mensaje breve que retome el tema o pregunte algo concreto. Si ya respondió, si el silencio es natural o si ya insististe, no_action.',
+            'Revisa la conversación: si la persona no respondió a tu último mensaje y la charla te interesa, decide ahora si insistir una vez con un mensaje breve que retome el tema o pregunte algo concreto. Si vas a insistir, manda el mensaje en este turno con send_message o reply_message; no programes otro chequeo ni otro schedule_intent. Si ya respondió, si el silencio es natural o si ya insististe, no_action.',
           reason: 'chequeo de conversación',
           conversationCheck: true,
           replyMessageId: input.replyMessageId,
