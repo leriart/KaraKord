@@ -439,3 +439,33 @@ tbody tr:hover td { background: rgba(255, 255, 255, 0.022); }
   .top { margin: 0 -16px 18px; padding: 16px; }
 }
 
+
+/* ---------------------------------------------------- móvil · ajustes finos */
+@media (max-width: 720px) {
+  .content { padding: 0 12px 28px; }
+  .grid.two,
+  .grid.three,
+  .grid.cards {
+    grid-template-columns: 1fr;
+  }
+  .panel { padding: 14px; }
+  .dm-layout { grid-template-columns: 1fr; }
+  .dm-messages { max-height: 46vh; }
+  .dm-msg { max-width: 94%; }
+  .content table {
+    display: block;
+    width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .content input,
+  .content select,
+  .content textarea,
+  .content button {
+    min-height: 40px;
+    font-size: 16px;
+  }
+  .tabs button { padding: 10px 12px; }
+  .top { gap: 10px; }
+}
+
