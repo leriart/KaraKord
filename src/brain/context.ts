@@ -265,9 +265,18 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   const history = (input.history ?? []).slice(-Math.min(input.historyWindow ?? 12, 40));
   if (history.length > 0) {
     lines.push('', 'Últimos mensajes del canal (usa el hilo para continuidad y memoria; no los cites literalmente):');
+    const now = Date.now();
+    const ago = (at: number): string => {
+      const minutes = Math.max(0, Math.round((now - at) / 60_000));
+      if (minutes < 1) return 'ahora';
+      if (minutes < 60) return `hace ${minutes} min`;
+      const hours = Math.round(minutes / 60);
+      if (hours < 24) return `hace ${hours} h`;
+      return `hace ${Math.round(hours / 24)} d`;
+    };
     for (const message of history) {
       const who = message.role === 'assistant' ? botName : (message.authorName ?? message.userId);
-      lines.push(`${who}: ${truncate(message.content, 280)}`);
+      lines.push(`${who} (${ago(message.createdAt)}): ${truncate(message.content, 280)}`);
     }
   }
 

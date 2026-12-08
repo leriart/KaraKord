@@ -44,7 +44,38 @@ describe('identidad configurable', () => {
     });
     expect(messages[0]?.content).toContain('Tu nombre en esta superficie es Nova');
     expect(messages[0]?.content).toContain('Eres Nova, una persona digital con criterio.');
-    expect(messages[0]?.content).toContain('Nova: hola');
+    expect(messages[0]?.content).toContain('Nova (ahora): hola');
+  });
+
+  it('marca la antigüedad de los mensajes del historial', () => {
+    env = createTestEnv();
+    const settings = env.settings.get();
+    const messages = buildDiscordMessages({
+      authorId: 'u1',
+      authorName: 'Alex',
+      content: 'no me hables así',
+      channelId: 'c1',
+      channelName: 'general',
+      isDM: false,
+      isMentioned: false,
+      replyToBot: false,
+      persona: settings.identity,
+      botName: settings.identity.name,
+      history: [
+        {
+          id: 'm1',
+          channelId: 'c1',
+          guildId: 'g1',
+          userId: 'bot',
+          authorName: 'Kara',
+          role: 'assistant',
+          content: '[nota de voz] buenos días a todo el servidor',
+          createdAt: Date.now() - 25 * 60_000,
+          isDm: false,
+        },
+      ],
+    });
+    expect(messages[0]?.content).toContain('(hace 25 min)');
   });
 
   it('usa el nombre configurado como wake word de voz', () => {
