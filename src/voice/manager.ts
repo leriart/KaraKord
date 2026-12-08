@@ -256,6 +256,9 @@ export class VoiceManager {
       knownNames: new Map(),
     };
     this.sessions.set(guild.id, session);
+    for (const state of guild.voiceStates.cache.values()) {
+      if (state.channelId === channelId) this.rememberParticipant(session, guild, state.id);
+    }
     connection.receiver.speaking.on('start', session.speakingListener);
     connection.receiver.speaking.on('end', session.speakingEndListener);
     player.on('error', (error) => {
@@ -994,6 +997,7 @@ export class VoiceManager {
     if (session.processing >= VOICE_MAX_CONCURRENT_UTTERANCES) return;
     session.activeUsers.add(userId);
     const guild = this.deps.client.guilds.cache.get(session.guildId);
+    this.rememberParticipant(session, guild, userId);
     const member = guild?.members.cache.get(userId);
     session.timeline.startSpeaking(
       userId,
@@ -1147,6 +1151,25 @@ export class VoiceManager {
     const timer = setTimeout(check, VOICE_BARGE_IN_GRACE_MS);
     timer.unref?.();
     session.bargeTimers.set(userId, timer);
+  }
+
+  private rememberParticipant(
+    session: VoiceSession,
+    guild: Guild | null | undefined,
+    userId: string,
+  ): void {
+    const botId = this.deps.client.user?.id;
+    if (!guild || !userId || userId === botId) return;
+    const member =
+      guild.members.cache.get(userId) ??
+      guild.voiceStates.cache.get(userId)?.member ??
+      null;
+    if (!member || member.user.bot) return;
+    const names = [member.displayName, member.user.username, member.user.globalName]
+      .filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
+    if (names.length > 0) {
+      session.knownNames.set(userId, { names, seenAt: Date.now() });
+    }
   }
 
   private onSpeakingEnd(session: VoiceSession, userId: string): void {

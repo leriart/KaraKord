@@ -480,7 +480,7 @@ async function main(): Promise<void> {
           channelId: candidate.channelId,
           userId: candidate.partnerId,
           goal:
-            `Estás en un MD con ${who}. Tenés la oportunidad de retomar o continuar la conversación en privado, como harías en un canal. Mirá el historial reciente y la memoria de esa persona. Podés escribir con send_message (userId o el canal actual), mandar 2-3 mensajes seguidos con send_consecutive, o programar otro momento con schedule_intent. Si no hay nada valioso que aportar, usá no_action; no repitas ni interrumpas.`,
+            `Estás en un MD con ${who}. Tienes la oportunidad de retomar o continuar la conversación en privado, como harías en un canal. Mira el historial reciente y la memoria de esa persona. Puedes escribir con send_message (userId o el canal actual), mandar 2-3 mensajes seguidos con send_consecutive, o programar otro momento con schedule_intent. Si no hay nada valioso que aportar, usa no_action; no repitas ni interrumpas.`,
           reason: 'pulso de iniciativa (MD)',
         })
         .catch((error: unknown) => {
@@ -525,7 +525,7 @@ async function main(): Promise<void> {
         channelId: candidate.channelId,
         userId: candidate.userId,
         goal:
-          'Tenés la oportunidad de tomar la iniciativa. Revisá la conversación reciente, la memoria y quién está en voz. Decidí con criterio si querés iniciar o continuar una conversación, en texto o en voz. Podés usar send_message, voice_join, voice_speak, voice_listen, list_voice, voice_status o schedule_intent. Si no hay algo valioso que aportar, usá no_action; no interrumpas ni repitas.',
+          'Tienes la oportunidad de tomar la iniciativa. Revisa la conversación reciente, la memoria y quién está en voz. Decide con criterio si quieres iniciar o continuar una conversación, en texto o en voz. Puedes usar send_message, voice_join, voice_speak, voice_listen, list_voice, voice_status o schedule_intent. Si no hay algo valioso que aportar, usa no_action; no interrumpas ni repitas.',
         reason: 'pulso de iniciativa',
       }).catch((error: unknown) => {
         logger.debug({ err: error, guildId: guild.id }, 'Pulso de iniciativa falló');
