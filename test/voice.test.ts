@@ -122,6 +122,34 @@ describe('TtsService', () => {
     expect(result.provider).toBe('elevenlabs');
   });
 
+  it('no reutiliza caché si cambia el voice id de ElevenLabs', async () => {
+    let calls = 0;
+    let voiceId = 'voice-a';
+    const config = ttsConfig({
+      provider: 'elevenlabs',
+      elevenLabsApiKey: 'test-key',
+      elevenLabsVoiceId: voiceId,
+      elevenLabsModel: 'eleven_turbo_v2_5',
+    });
+    const ogg = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(32, 1)]);
+    const service = new TtsService({
+      getConfig: () => ({ ...config, elevenLabsVoiceId: voiceId }),
+      logger,
+      fetchImpl: (async () => {
+        calls += 1;
+        return new Response(ogg, { status: 200, headers: { 'content-type': 'audio/ogg' } });
+      }) as typeof fetch,
+      runner: async (_bin, args) => {
+        if (args.includes('-show_entries')) return { stdout: '1.25\n', stderr: '', code: 0 };
+        return { stdout: '', stderr: '', code: 0 };
+      },
+    });
+    await service.synthesize('la misma frase');
+    voiceId = 'voice-b';
+    await service.synthesize('la misma frase');
+    expect(calls).toBe(2);
+  });
+
   it('sintetiza con un endpoint compatible con OpenAI', async () => {
     const config = ttsConfig({
       provider: 'openai',
