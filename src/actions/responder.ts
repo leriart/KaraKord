@@ -33,6 +33,7 @@ import { createInvite, createNativePoll, forwardMessage, pinMessage } from './di
 import { isSafeMediaUrl } from './media.js';
 import { referenceContext } from './reference.js';
 import type { SttService } from '../voice/stt.js';
+import { detectStyle, type SpeechStyle } from '../voice/prosody.js';
 import { SendQueue } from './queue.js';
 import {
   formatWebSearchContext,
@@ -44,6 +45,7 @@ export interface TtsPort {
   synthesize(
     text: string,
     overrideVoice?: string,
+    options?: { style?: SpeechStyle },
   ): Promise<{ path: string; durationMs: number; voiceMessage: boolean; provider: string; waveform?: string }>;
 }
 
@@ -693,7 +695,12 @@ export class ResponseService {
         // La voz se elige por el texto que se va a leer, no por el idioma
         // dominante del canal: un canal mixto no debe leer español con voz inglesa.
         const ttsVoice = ttsVoiceForText(text, language, config.tts.provider);
-        const audio = await this.deps.tts?.synthesize(humanizeMentions(text, message), ttsVoice);
+        const spoken = humanizeMentions(text, message);
+        // Misma prosodia que en llamada: el estilo decide rate/pitch/volume en
+        // vez de usar siempre el +20% de las notas de voz.
+        const audio = await this.deps.tts?.synthesize(spoken, ttsVoice, {
+          style: detectStyle(spoken),
+        });
         if (audio) {
           voicePath = audio.path;
           voiceDurationMs = audio.durationMs;

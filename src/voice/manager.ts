@@ -1263,9 +1263,9 @@ export class VoiceManager {
     if (this.deps.config.stt.streamingProvider !== 'sherpa') return;
     const clean = text.replace(/\s+/g, ' ').trim();
     // Sherpa suele devolver parciales sin puntuación. Esperar el signo final
-    // hacía que la respuesta especulativa casi nunca arrancara; con 10+ caracteres
+    // hacía que la respuesta especulativa casi nunca arrancara; con 7+ caracteres
     // ya hay contexto suficiente para adelantar el LLM y descartarlo si cambia.
-    if (clean.length < 10) return;
+    if (clean.length < 7) return;
     const runtime = this.deps.settings.get();
     const identity = runtime.identity;
     const aliases = [
@@ -1282,8 +1282,12 @@ export class VoiceManager {
       const member = state.member ?? guild?.members.cache.get(state.id);
       if (!member?.user?.bot) humans += 1;
     }
-    // En grupo, sin mención y sin respondToAll, no gastamos una especulación.
-    if (!addressed && !runtime.voice.respondToAll && humans !== 1) return;
+    // En grupo, sin mención, solo especulamos si el parcial ya es una
+    // pregunta en segunda persona; las conversaciones laterales no gastan LLM.
+    if (!addressed && humans > 1) {
+      const directQuestion = /[?¿]/u.test(clean) && SECOND_PERSON_TO_BOT_RE.test(clean);
+      if (!directQuestion) return;
+    }
     const current = session.speculation;
     if (current) {
       if (
@@ -1688,8 +1692,10 @@ export class VoiceManager {
       });
       const addressedToOther = !addressed && mentionsOtherPerson(query, otherNames);
       // En una llamada 1:1 no hace falta que lo nombre: no hay otro humano al
-      // que le esté hablando. En grupo sigue haciendo falta el nombre.
-      const soloCall = humanParticipants === 1;
+      // que le esté hablando. En grupo solo interviene si la nombran o si la
+      // pregunta es claramente para ella (segunda persona).
+      const soloCall = humanParticipants <= 1;
+      const groupCall = humanParticipants > 1;
       const kind = classifyUserUtterance(query);
       const backchannel = isBackchannelTranscript(query);
       if (
@@ -1759,8 +1765,11 @@ export class VoiceManager {
         }
       }
 
+      const directQuestion =
+        groupCall && kind === 'question' && SECOND_PERSON_TO_BOT_RE.test(query);
       const respond =
-        !addressedToOther && (addressed || voiceSettings.respondToAll || soloCall);
+        !addressedToOther &&
+        (addressed || soloCall || (groupCall && (voiceSettings.respondToAll || directQuestion)));
       if (!respond) {
         this.deps.logger.debug(
           {
@@ -2377,6 +2386,10 @@ function normalizeVoiceText(text: string): string {
 function escapeVoiceRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+/** Pregunta o pedido en segunda persona que puede ir dirigido al bot. */
+const SECOND_PERSON_TO_BOT_RE =
+  /\b(?:tú|usted|te|ti|contigo|opinas|piensas|crees|dices|quieres|puedes|tienes|sabes|ves|escuchas|prefieres|recomiendas)\b/iu;
 
 /** Pedido en segunda persona que suele ir dirigido a otra persona del VC. */
 const REQUEST_TO_OTHER_RE =
