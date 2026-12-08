@@ -91,6 +91,15 @@ export interface HandlerDeps {
   ffmpeg?: string;
   fetchImpl?: typeof fetch;
   scheduleReply?: (input: ScheduledReplyInput) => void;
+  /** Programa un chequeo para decidir si retomar una conversación. */
+  scheduleConversationCheck?: (input: {
+    messageId: string;
+    replyMessageId?: string;
+    channelId: string;
+    guildId?: string;
+    userId: string;
+    at: number;
+  }) => void;
   typingTracker?: TypingTracker;
   /** Agrupa mensajes seguidos de la misma persona. */
   bursts?: BurstCoordinator;
@@ -1499,6 +1508,19 @@ export async function handleMessageCreate(
       deps.memory.releaseClaim(message.id);
     }
     if (outcome.sent && !direct) deps.memory.markChime(message.channelId);
+    // Chequeo posterior: si nadie responde y la charla sigue abierta, el bot
+    // puede decidir si insistir una vez. El contenido y la decisión son del
+    // agente; esto solo le da el momento y el contexto.
+    if (outcome.sent && settings.agent.enabled && settings.agent.followUps) {
+      deps.scheduleConversationCheck?.({
+        messageId: lastTurn.id,
+        ...(outcome.messageIds[0] ? { replyMessageId: outcome.messageIds[0] } : {}),
+        channelId: message.channelId,
+        guildId,
+        userId: message.author.id,
+        at: Date.now() + 12 * 60_000,
+      });
+    }
     deps.metrics.counter('karakord_actions_total', {
       action: 'reply',
       media: stickerId

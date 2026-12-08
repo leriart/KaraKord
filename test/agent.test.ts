@@ -432,13 +432,18 @@ describe('agente autónomo', () => {
     });
     const context = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as {
       recent?: Array<{ id?: string; authorId?: string }>;
-      silence?: { lastMessage?: { id?: string; authorId?: string }; lastHumanMessage?: unknown };
+      silence?: {
+        botSpokeLast?: boolean;
+        lastMessage?: { id?: string; authorId?: string };
+        lastHumanMessage?: unknown;
+      };
       continuation?: { allowed?: boolean; interest?: { humanMessagesRecently?: number } };
     };
     expect(context.continuation?.allowed).toBe(true);
     expect(context.continuation?.interest?.humanMessagesRecently).toBe(0);
     expect(context.recent?.[0]?.id).toBe('bot-reply');
     expect(context.recent?.[0]?.authorId).toBe('bot');
+    expect(context.silence?.botSpokeLast).toBe(true);
     expect(context.silence?.lastMessage?.id).toBe('bot-reply');
     expect(context.silence?.lastMessage?.authorId).toBe('bot');
   });

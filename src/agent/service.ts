@@ -189,6 +189,7 @@ Reglas:
 - Si alguien dice «al rato», «luego», «más tarde», «después» o similar, tómalo como un compromiso blando: recuérdalo y programa un retome con schedule_intent en un plazo natural (1-3 horas). Si el contexto ya trae un commitment para ese tema, no dupliques.
 - Para retomar con contexto, cita el mensaje original con reply_message usando el id de recent; si conviene llamar la atención de la persona, usa send_message con mentionUserId o reply_message con ping. No menciones por defecto ni en MD. Los mensajes de recent traen id y authorId reales: úsalos para citar o mencionar sin inventar.
 - Si el contexto trae silence y el canal está tranquilo, puedes tomar la iniciativa de retomar con la última persona: cita su último mensaje con reply_message (messageId = silence.lastHumanMessage.id) o menciónala con send_message (mentionUserId = silence.lastHumanMessage.authorId). No lo hagas si el silencio es natural (se despidieron, es tarde o la charla terminó); usa criterio.
+- Si tú hablaste al final (silence.botSpokeLast) y la persona no respondió, y la conversación te interesa, puedes insistir una vez: un mensaje breve que retome el tema, pregunte algo concreto o cierre con naturalidad. No insistas si el silencio es natural, si ya insististe o si la persona pidió espacio.
 - En send_followup también puedes citar o mencionar: usa replyToMessageId y mentionUserId si aclara a quién o a qué respondes. No cites ni menciones por rutina.
 - Si el contexto trae alreadyActed, esas herramientas ya se usaron en este turno. No vuelvas a enviar el mismo audio, sticker, GIF o meme, no repitas la reacción y no repitas la acción; si quieres aportar algo más, usa otra cosa o calla.
 - Si una herramienta devuelve error u ok=false, no la des por hecha. Dile la verdad a la persona con naturalidad, sin inventar que se envió algo.
@@ -597,6 +598,7 @@ export class AgentService implements AgentToolPort {
     const lastMessage = recent[recent.length - 1];
     const lastHuman = [...recent].reverse().find((entry) => entry.role === 'user');
     const silence = {
+      botSpokeLast: lastMessage?.role === 'assistant',
       minutesSinceLastMessage: lastMessage
         ? Math.max(0, Math.round((now - lastMessage.createdAt) / 60_000))
         : null,
