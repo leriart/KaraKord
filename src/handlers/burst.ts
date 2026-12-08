@@ -73,6 +73,12 @@ export class BurstCoordinator {
     const key = BurstCoordinator.keyOf(message);
     const now = Date.now();
     this.latest.set(key, now);
+    if (this.latest.size > 5_000) {
+      const cutoff = now - 60 * 60_000;
+      for (const [entryKey, at] of this.latest) {
+        if (at < cutoff) this.latest.delete(entryKey);
+      }
+    }
     const recent = this.recentByChannel.get(message.channelId) ?? [];
     recent.push({ at: now, authorId: message.author.id });
     if (recent.length > 20) recent.shift();

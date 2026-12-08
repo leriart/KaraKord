@@ -49,10 +49,26 @@ export function isQuietNow(
 ): boolean {
   const range = parseQuietHours(quietHours);
   if (!range) return false;
-  const current = minutesInTimeZone(now, timeZone);
+  const current = minutesInTimeZone(now, safeTimezone(timeZone));
   if (range.start === range.end) return false;
   if (range.start < range.end) {
     return current >= range.start && current < range.end;
   }
   return current >= range.start || current < range.end;
+}
+
+/** Devuelve una zona IANA válida o el fallback; nunca lanza. */
+export function safeTimezone(value: string | undefined, fallback = 'UTC'): string {
+  const candidate = value?.trim() || fallback;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format(new Date());
+    return candidate;
+  } catch {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: fallback }).format(new Date());
+      return fallback;
+    } catch {
+      return 'UTC';
+    }
+  }
 }

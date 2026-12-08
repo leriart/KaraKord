@@ -6,6 +6,7 @@ import {
   ButtonStyle,
   EmbedBuilder,
   MessageFlags,
+  PermissionsBitField,
   type Client,
   type Guild,
   type Message,
@@ -30,10 +31,10 @@ import type { WebSearchPort } from '../actions/webSearch.js';
 import type { SpeechStyle } from '../voice/prosody.js';
 import { detectStyle } from '../voice/prosody.js';
 import { parseWhen } from '../scheduler/time.js';
-import { isQuietNow } from '../util/ids.js';
+import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { truncate } from '../util/text.js';
 import { sleep } from '../util/async.js';
-import { isAdmin } from '../security/access.js';
+import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import type { AgentToolPort, ToolOutcome } from './port.js';
@@ -50,6 +51,8 @@ export interface AgentEvent {
   reason?: string;
   /** Herramientas que ya se ejecutaron en este turno (para no duplicarlas). */
   actions?: string[];
+  /** Iniciativa del propio bot, no una petición de un usuario. */
+  autonomous?: boolean;
 }
 
 export interface AgentIntentInput {
@@ -76,6 +79,7 @@ export interface AgentDeps {
   tts?: AgentTtsPort;
   webSearch?: WebSearchPort;
   tenorApiKey?: string;
+  ignoredChannels?: ReadonlySet<string>;
   scheduleIntent?: (input: AgentIntentInput) => { id: string; at: number } | null;
   fetchImpl?: typeof fetch;
 }
@@ -161,7 +165,7 @@ Reglas:
 - Si te preguntan si eres un bot, responde con honestidad según disclosure.
 
 Herramientas disponibles (referencia para proveedores sin function calling):
-${JSON.stringify(AGENT_TOOLS, null, 2)}
+${AGENT_TOOLS.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}
 
 Si el proveedor admite herramientas nativas, úsalas llamándolas y NO devuelvas el JSON de abajo. Solo si no puedes llamar herramientas, devuelve SOLO un objeto JSON válido:
 {"thought":"razón breve","actions":[{"tool":"nombre","args":{}}]}
@@ -172,12 +176,36 @@ const AUTONOMY_OFF_RULE = `
 Autonomía desactivada: solo puedes usar herramientas para cumplir una petición explícita del último mensaje del usuario que tu respuesta anterior no haya resuelto (por ejemplo, enviar el audio o el sticker que pidió). No inicies conversaciones, no envíes mensajes no solicitados y no programes intenciones.`;
 
 export class AgentService implements AgentToolPort {
+  private readonly queue = new KeyedQueue();
+
   constructor(private readonly deps: AgentDeps) {}
 
   /** Herramientas que el modelo puede usar mientras redacta una respuesta. */
   replyTools(): ChatTool[] {
     const settings = this.deps.settings.get();
     return replyToolSpecs((tool) => this.isToolAllowed(tool.name, settings, true));
+  }
+
+  /**
+   * Encola un turno de agente por canal. No se descartan turnos: un after_reply
+   * explícito espera a que termine el pulso anterior. El timeout evita que un
+   * tool colgado bloquee la cola para siempre.
+   */
+  async run(event: AgentEvent, now = Date.now()): Promise<AgentRunResult> {
+    const key = `${event.guildId ?? 'dm'}:${event.channelId ?? 'global'}`;
+    return this.queue.run(key, async () => {
+      try {
+        return await withTimeout(this.runInner(event, now), 180_000, 'turno de agente');
+      } catch (error) {
+        this.deps.logger.warn({ err: error, event }, 'Agente: turno interrumpido');
+        return {
+          planned: 0,
+          executed: 0,
+          sent: false,
+          skipped: 'tiempo de agente agotado o error',
+        };
+      }
+    });
   }
 
   /** Ejecuta una herramienta desde el bucle de respuesta. */
@@ -204,7 +232,7 @@ export class AgentService implements AgentToolPort {
     return result;
   }
 
-  async run(event: AgentEvent, now = Date.now()): Promise<AgentRunResult> {
+  private async runInner(event: AgentEvent, now = Date.now()): Promise<AgentRunResult> {
     const settings = this.deps.settings.get();
     if (!settings.agent.enabled) return { planned: 0, executed: 0, sent: false, skipped: 'agente desactivado' };
     // Sin autonomía se permiten acciones reactivas (por ejemplo, cumplir un
@@ -288,9 +316,11 @@ export class AgentService implements AgentToolPort {
 
       const nativeCalls = reply.toolCalls ?? [];
       if (nativeCalls.length > 0) {
-        planned += nativeCalls.length;
-        messages.push({ role: 'assistant', content: reply.text, toolCalls: nativeCalls });
-        for (const call of nativeCalls.slice(0, MAX_ACTIONS_PER_PLAN)) {
+        const callsToRun = nativeCalls.slice(0, MAX_ACTIONS_PER_PLAN);
+        planned += callsToRun.length;
+        messages.push({ role: 'assistant', content: reply.text, toolCalls: callsToRun });
+        let wroteThisStep = false;
+        for (const call of callsToRun) {
           if (!allowedNames.has(call.name)) {
             messages.push({
               role: 'tool',
@@ -310,6 +340,15 @@ export class AgentService implements AgentToolPort {
             continue;
           }
           const args = parseToolArguments(call.arguments);
+          if (!args) {
+            messages.push({
+              role: 'tool',
+              toolCallId: call.id,
+              name: call.name,
+              content: JSON.stringify({ ok: false, error: 'argumentos JSON inválidos' }),
+            });
+            continue;
+          }
           let result: ToolOutcome;
           try {
             result = await this.runToolAction(
@@ -328,8 +367,11 @@ export class AgentService implements AgentToolPort {
           }
           executed += 1;
           if (result.kind === 'write') {
-            writes += 1;
-            sent = sent || result.sent === true;
+            wroteThisStep = true;
+            if (result.sent) {
+              writes += 1;
+              sent = true;
+            }
             this.logAction(event, { tool: call.name, args }, result, settings);
           }
           messages.push({
@@ -340,7 +382,7 @@ export class AgentService implements AgentToolPort {
           });
           if (writes >= settings.agent.maxMessagesPerRun) break;
         }
-        if (writes > 0) break;
+        if (wroteThisStep) break;
         continue;
       }
 
@@ -375,9 +417,20 @@ export class AgentService implements AgentToolPort {
           continue;
         }
         if (result.kind === 'write') {
-          writes += 1;
           wroteThisStep = true;
-          sent = sent || result.sent === true;
+          if (result.sent) {
+            writes += 1;
+            sent = true;
+          } else {
+            // recordar, programar o reaccionar no es un mensaje enviado:
+            // devolver el resultado al modelo y dejar que continúe.
+            readResults.push({
+              tool: action.tool,
+              ok: result.ok,
+              result: result.result,
+              error: result.error,
+            });
+          }
           this.logAction(event, action, result, settings);
           if (settings.agent.maxMessagesPerRun <= writes) break;
         }
@@ -418,6 +471,15 @@ export class AgentService implements AgentToolPort {
     return true;
   }
 
+  /** Las acciones de voz las pide un admin o las decide el propio bot. */
+  private canMutateVoice(
+    event: AgentEvent,
+    settings: ReturnType<SettingsService['get']>,
+  ): boolean {
+    if (event.autonomous === true && settings.agent.autonomy) return true;
+    return Boolean(event.userId && isAdmin(settings.access, event.userId));
+  }
+
   private async buildContext(event: AgentEvent, now: number, settings: ReturnType<SettingsService['get']>) {
     const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
     const channel = event.channelId
@@ -442,7 +504,7 @@ export class AgentService implements AgentToolPort {
             botName: settings.identity.name,
           })
         : undefined;
-    const relationship = event.userId
+    const relationship = event.userId && memoryAllowed
       ? this.deps.social.getRelationshipForContext(event.userId, guildKey)
       : null;
     const commitments = event.userId && memoryAllowed
@@ -455,8 +517,10 @@ export class AgentService implements AgentToolPort {
     const recent = event.channelId
       ? this.deps.memory.recentMessages(event.channelId, 20)
       : [];
-    const timeZone =
-      profile?.timezone?.trim() || settings.participation.quietHours.timezone;
+    const timeZone = safeTimezone(
+      profile?.timezone?.trim() || settings.participation.quietHours.timezone,
+      this.deps.memory.timezone,
+    );
     const currentDate = new Intl.DateTimeFormat('es-AR', {
       dateStyle: 'long',
       timeZone,
@@ -573,9 +637,6 @@ export class AgentService implements AgentToolPort {
     if (!live.access.dmPolicy || live.access.dmPolicy === 'off') {
       return { ok: false, error: 'los MD están desactivados para el agente' };
     }
-    if (!live.access.dmWhitelist.includes(targetId)) {
-      return { ok: false, error: 'esa persona no está en la lista de MD autorizados del owner' };
-    }
     const target = await this.deps.client.users.fetch(targetId).catch(() => null);
     if (!target) return { ok: false, error: 'usuario no encontrado' };
     const targetName =
@@ -641,7 +702,7 @@ export class AgentService implements AgentToolPort {
         { name: 'Para', value: targetName + ' (' + targetId + ')', inline: true },
         { name: 'Motivo', value: truncate(reason ?? 'conversación', 300), inline: false },
       )
-      .setFooter({ text: 'Solo el owner puede aprobar · Código ' + approval.id });
+      .setFooter({ text: 'Solo owner/admin puede aprobar · Código ' + approval.id });
     const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId('dmapproval:approve:' + approval.id)
@@ -738,14 +799,24 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'get_person': {
-        const userId = stringArg(args.userId) ?? event.userId;
+        const userId = idArg(args.userId) ?? event.userId;
         if (!userId) return { kind: 'read', value: { error: 'falta userId' } };
         if (!this.deps.social.canRemember(userId, event.guildId ?? '')) {
           return { kind: 'read', value: { error: 'sin consentimiento de memoria' } };
         }
         const profile = this.deps.social.getProfileForContext(userId, event.guildId ?? '');
         const relationship = this.deps.social.getRelationshipForContext(userId, event.guildId ?? '');
-        const facts = this.deps.memory.listFacts({ userId, limit: 12, includeExpired: false });
+        const facts = [
+          ...this.deps.memory.listFacts({
+            userId,
+            ...(event.guildId ? { guildId: event.guildId } : { channelId: event.channelId }),
+            limit: 12,
+            includeExpired: false,
+          }),
+          ...this.deps.memory.listGlobalFacts(userId, 8),
+        ].filter(
+          (fact, index, all) => all.findIndex((candidate) => candidate.id === fact.id) === index,
+        );
         return {
           kind: 'read',
           value: {
@@ -761,7 +832,7 @@ export class AgentService implements AgentToolPort {
                 }
               : null,
             relationship,
-            facts: facts.map((fact) => truncate(fact.text, 200)),
+            facts: facts.slice(0, 16).map((fact) => truncate(fact.text, 200)),
           },
         };
       }
@@ -1002,7 +1073,7 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'remember': {
-        const userId = stringArg(args.userId) ?? event.userId;
+        const userId = idArg(args.userId) ?? event.userId;
         if (!userId) return { kind: 'write', sent: false, ok: false, error: 'falta userId' };
         if (!this.deps.social.canRemember(userId, event.guildId ?? '')) {
           return { kind: 'write', sent: false, ok: false, error: 'sin consentimiento de memoria' };
@@ -1049,8 +1120,8 @@ export class AgentService implements AgentToolPort {
         return { kind: 'write', sent: false, ok: true, result: { saved: true } };
       }
       case 'allow_dm_contact': {
-        const targetId = stringArg(args.userId);
-        if (!targetId || !/^\d{10,25}$/.test(targetId)) {
+        const targetId = idArg(args.userId);
+        if (!targetId) {
           return { kind: 'write', sent: false, ok: false, error: 'userId inválido' };
         }
         const ownerDm =
@@ -1206,22 +1277,27 @@ export class AgentService implements AgentToolPort {
         }
       }
       case 'request_dm': {
-        const targetId = stringArg(args.userId);
+        const targetId = idArg(args.userId);
         const dmText = stringArg(args.text);
         if (!targetId || !dmText) {
-          return { kind: 'write', sent: false, ok: false, error: 'faltan userId y text' };
+          return { kind: 'write', sent: false, ok: false, error: 'faltan userId válido y text' };
         }
-        const authorized =
+        const isAdminTarget =
           settings.access.ownerUsers.includes(targetId) ||
-          settings.access.adminUsers.includes(targetId) ||
-          settings.access.dmWhitelist.includes(targetId);
+          settings.access.adminUsers.includes(targetId);
+        const dmDisabled = settings.access.dmPolicy === 'off';
+        const policyAllows =
+          !dmDisabled &&
+          (settings.access.dmPolicy === 'all' ||
+            settings.access.dmWhitelist.includes(targetId));
+        const authorized = isAdminTarget || policyAllows;
         if (!settings.agent.allowDm && !authorized) {
           return { kind: 'write', sent: false, ok: false, error: 'DMs desactivados para el agente' };
         }
-        if (
-          settings.access.ownerUsers.includes(targetId) ||
-          settings.access.adminUsers.includes(targetId)
-        ) {
+        if (dmDisabled && !isAdminTarget) {
+          return { kind: 'write', sent: false, ok: false, error: 'los MD están desactivados' };
+        }
+        if (isAdminTarget) {
           return {
             kind: 'write',
             sent: false,
@@ -1229,7 +1305,7 @@ export class AgentService implements AgentToolPort {
             error: 'para el owner usa send_message; request_dm es para otras personas',
           };
         }
-        if (settings.access.dmWhitelist.includes(targetId)) {
+        if (policyAllows) {
           const direct = await this.sendDmDirect(targetId, dmText, settings, event);
           return direct.ok
             ? {
@@ -1264,14 +1340,38 @@ export class AgentService implements AgentToolPort {
       case 'send_message': {
         const text = stringArg(args.text);
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
-        const dmUserId = stringArg(args.userId);
+        const rawUserId = args.userId;
+        const dmUserId = idArg(rawUserId);
+        if (
+          rawUserId !== undefined &&
+          rawUserId !== null &&
+          String(rawUserId).trim() !== '' &&
+          !dmUserId
+        ) {
+          // Nunca caer al canal actual si el modelo quiso mandar un MD pero
+          // el ID llegó como número o con basura: sería una fuga pública.
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'userId inválido; no se envió nada al canal',
+          };
+        }
         if (dmUserId) {
           // El owner ya autorizó a esta persona al meterla en la whitelist de
           // MD: no tiene sentido volver a pedir permiso por cada mensaje.
-          const privilegedDm =
+          const isAdminTarget =
             settings.access.ownerUsers.includes(dmUserId) ||
-            settings.access.adminUsers.includes(dmUserId) ||
-            settings.access.dmWhitelist.includes(dmUserId);
+            settings.access.adminUsers.includes(dmUserId);
+          const dmDisabled = settings.access.dmPolicy === 'off';
+          const policyAllows =
+            !dmDisabled &&
+            (settings.access.dmPolicy === 'all' ||
+              settings.access.dmWhitelist.includes(dmUserId));
+          const privilegedDm = isAdminTarget || policyAllows;
+          if (dmDisabled && !isAdminTarget) {
+            return { kind: 'write', sent: false, ok: false, error: 'los MD están desactivados' };
+          }
           if (!settings.agent.allowDm && !privilegedDm) {
             return { kind: 'write', sent: false, ok: false, error: 'DMs desactivados para el agente' };
           }
@@ -1299,13 +1399,25 @@ export class AgentService implements AgentToolPort {
           }
           return this.sendDmDirect(dmUserId, text, settings, event);
         }
-        const channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
+        const rawChannelId = args.channelId;
+        const targetChannelId = idArg(rawChannelId);
+        if (
+          rawChannelId !== undefined &&
+          rawChannelId !== null &&
+          String(rawChannelId).trim() !== '' &&
+          !targetChannelId
+        ) {
+          return { kind: 'write', sent: false, ok: false, error: 'channelId inválido' };
+        }
+        const channel = await this.resolveTextChannel(targetChannelId ?? event.channelId, event);
         if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
-        const mentionUserId = stringArg(args.mentionUserId);
+        const mentionUserId = idArg(args.mentionUserId);
         let mentionId: string | undefined;
         if (mentionUserId && event.guildId) {
           const guild = this.deps.client.guilds.cache.get(event.guildId);
-          const member = guild?.members.cache.get(mentionUserId);
+          const member =
+            guild?.members.cache.get(mentionUserId) ??
+            (await guild?.members.fetch(mentionUserId).catch(() => null));
           if (!member) return { kind: 'write', sent: false, ok: false, error: 'miembro no encontrado' };
           mentionId = member.id;
         }
@@ -1337,6 +1449,12 @@ export class AgentService implements AgentToolPort {
         return { kind: 'write', sent: true, ok: true, result: { messageId: sent.id } };
       }
       case 'list_dm_contacts': {
+        if (!event.userId || !isAdmin(settings.access, event.userId) || event.guildId) {
+          return {
+            kind: 'read',
+            value: { error: 'solo el owner/admin puede ver los contactos de MD, y solo por DM' },
+          };
+        }
         const access = settings.access;
         const ids = [
           ...new Set([...access.dmWhitelist, ...access.adminUsers, ...access.ownerUsers]),
@@ -1446,6 +1564,9 @@ export class AgentService implements AgentToolPort {
         return { kind: 'write', sent: false, ok: true, result: scheduled };
       }
       case 'create_poll': {
+        if (!settings.humanity.actions.polls) {
+          return { kind: 'write', sent: false, ok: false, error: 'encuestas desactivadas' };
+        }
         const question = stringArg(args.question);
         const answers = stringList(args.answers);
         if (!question || !answers || answers.length < 2) {
@@ -1458,6 +1579,9 @@ export class AgentService implements AgentToolPort {
         return { kind: 'write', sent: true, ok: true, result: { messageId: poll.id } };
       }
       case 'create_thread': {
+        if (!settings.humanity.actions.threads) {
+          return { kind: 'write', sent: false, ok: false, error: 'hilos desactivados' };
+        }
         const channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
         if (!channel || !('messages' in channel)) {
           return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
@@ -1687,17 +1811,8 @@ export class AgentService implements AgentToolPort {
         if (!settings.agent.allowVoice || !this.deps.voice) {
           return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
         }
-        const autonomous = event.type === 'scheduled' && settings.agent.autonomy;
-        if (event.userId && !isAdmin(settings.access, event.userId)) {
-          return {
-            kind: 'write',
-            sent: false,
-            ok: false,
-            error: 'solo un admin puede pedirme que entre al canal de voz',
-          };
-        }
-        if (!event.userId && !autonomous) {
-          return { kind: 'write', sent: false, ok: false, error: 'faltan permisos para entrar al canal de voz' };
+        if (!this.canMutateVoice(event, settings)) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo un admin puede controlar la voz' };
         }
         const guild = this.resolveVoiceGuild(event, args);
         if (!guild) {
@@ -1748,6 +1863,9 @@ export class AgentService implements AgentToolPort {
         if (!settings.agent.allowVoice || !this.deps.voice) {
           return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
         }
+        if (!this.canMutateVoice(event, settings)) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo un admin puede controlar la voz' };
+        }
         const guild = this.resolveVoiceGuild(event, args);
         if (!guild) {
           return {
@@ -1766,6 +1884,9 @@ export class AgentService implements AgentToolPort {
       case 'voice_speak': {
         if (!settings.agent.allowVoice || !this.deps.voice) {
           return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
+        }
+        if (!this.canMutateVoice(event, settings)) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo un admin puede controlar la voz' };
         }
         if (!this.deps.voice.canSpeak) {
           return { kind: 'write', sent: false, ok: false, error: 'TTS no configurado' };
@@ -1805,6 +1926,9 @@ export class AgentService implements AgentToolPort {
         if (!settings.agent.allowVoice || !this.deps.voice) {
           return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
         }
+        if (!this.canMutateVoice(event, settings)) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo un admin puede controlar la voz' };
+        }
         if (!this.deps.voice.canListen) {
           return { kind: 'write', sent: false, ok: false, error: 'STT no configurado' };
         }
@@ -1829,6 +1953,9 @@ export class AgentService implements AgentToolPort {
       case 'voice_play': {
         if (!settings.agent.allowVoice || !this.deps.voice) {
           return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
+        }
+        if (!this.canMutateVoice(event, settings)) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo un admin puede controlar la voz' };
         }
         if (!settings.humanity.voice.music) {
           return { kind: 'write', sent: false, ok: false, error: 'música desactivada' };
@@ -1867,6 +1994,9 @@ export class AgentService implements AgentToolPort {
       case 'voice_soundboard': {
         if (!settings.agent.allowVoice || !this.deps.voice) {
           return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
+        }
+        if (!this.canMutateVoice(event, settings)) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo un admin puede controlar la voz' };
         }
         if (!settings.humanity.voice.soundboard) {
           return { kind: 'write', sent: false, ok: false, error: 'soundboard desactivado' };
@@ -2262,13 +2392,37 @@ export class AgentService implements AgentToolPort {
     if (!channelId) return null;
     const channel = await this.deps.client.channels.fetch(channelId).catch(() => null);
     if (!channel || !('send' in channel)) return null;
+    if (this.deps.ignoredChannels?.has(channel.id)) return null;
     const guildId = 'guildId' in channel ? channel.guildId : event.guildId;
     if (guildId && event.guildId && guildId !== event.guildId) return null;
+    if (!guildId && event.guildId) return null;
     const access = this.deps.settings.get().access;
     if (guildId && access.guildPolicy === 'whitelist' && !access.guildWhitelist.includes(guildId)) {
       return null;
     }
     if (this.deps.memory.getChannel(channel.id)?.policy === 'off') return null;
+    const isAdminUser = event.userId ? isAdmin(access, event.userId) : true;
+    // Un usuario normal no puede usar al bot para publicar en un canal que no
+    // ve o donde no puede escribir. El owner/admin sí puede operar el bot.
+    if (event.userId && !isAdminUser && channel.id !== event.channelId) {
+      if (!event.guildId || !guildId || guildId !== event.guildId) return null;
+      const guild = this.deps.client.guilds.cache.get(event.guildId);
+      const member =
+        guild?.members.cache.get(event.userId) ??
+        (await guild?.members.fetch(event.userId).catch(() => null));
+      if (!member) return null;
+      const permissionsFor = (channel as unknown as {
+        permissionsFor?: (member: unknown) => { has: (flag: bigint) => boolean } | null;
+      }).permissionsFor;
+      if (typeof permissionsFor !== 'function') return null;
+      const permissions = permissionsFor.call(channel, member);
+      if (
+        !permissions?.has(PermissionsBitField.Flags.ViewChannel) ||
+        !permissions.has(PermissionsBitField.Flags.SendMessages)
+      ) {
+        return null;
+      }
+    }
     return channel as never;
   }
 
@@ -2278,7 +2432,7 @@ export class AgentService implements AgentToolPort {
     result: { ok: boolean; error?: string; result?: unknown; sent: boolean },
     settings: ReturnType<SettingsService['get']>,
   ): void {
-    const status = result.ok ? 'sent' : 'failed';
+    const status = result.ok ? (result.sent ? 'sent' : 'ok') : 'failed';
     try {
       this.deps.social.logInitiative({
         kind: `agent.${action.tool}`,
@@ -2355,6 +2509,16 @@ function stringArg(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+/** IDs de Discord: acepta string o número y exige un snowflake plausible. */
+function idArg(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+    value = String(value);
+  }
+  if (typeof value !== 'string') return undefined;
+  const clean = value.trim();
+  return /^\d{1,25}$/.test(clean) ? clean : undefined;
+}
+
 function inferMediaKind(args: Record<string, unknown>): string | undefined {
   if (stringArg(args.stickerId) || stringArg(args.sticker)) return 'sticker';
   if (stringArg(args.template) || stringArg(args.topText) || stringArg(args.bottomText)) {
@@ -2396,14 +2560,14 @@ function stringList(value: unknown): string[] | undefined {
 }
 
 /** Parsea los argumentos de un tool_call sin romper el turno si vienen mal. */
-export function parseToolArguments(raw: string): Record<string, unknown> {
+export function parseToolArguments(raw: string): Record<string, unknown> | null {
   const clean = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim();
   if (!clean) return {};
   try {
     const parsed = JSON.parse(clean) as unknown;
-    return isRecord(parsed) ? parsed : {};
+    return isRecord(parsed) ? parsed : null;
   } catch {
-    return {};
+    return null;
   }
 }
 

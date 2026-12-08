@@ -898,15 +898,33 @@ export class TypingTracker {
       this.byUser.set(userId, channels);
     }
     channels.set(channelId, now);
+    // Poda barata: un bot 24/7 no puede acumular un userId por cada persona
+    // que alguna vez empezó a escribir.
+    if (this.byUser.size > 2_000) this.prune(now - 10 * 60_000);
+  }
+
+  private prune(cutoff: number): void {
+    for (const [userId, channels] of this.byUser) {
+      for (const [channelId, at] of channels) {
+        if (at < cutoff) channels.delete(channelId);
+      }
+      if (channels.size === 0) this.byUser.delete(userId);
+    }
   }
 
   isTyping(userId: string, channelId: string, now = Date.now(), ttlMs = 8_000): boolean {
     if (!userId || !channelId || !Number.isFinite(now) || !Number.isFinite(ttlMs)) return false;
     if (ttlMs <= 0) return false;
-    const notedAt = this.byUser.get(userId)?.get(channelId);
+    const channels = this.byUser.get(userId);
+    const notedAt = channels?.get(channelId);
     if (notedAt === undefined) return false;
     const elapsed = now - notedAt;
-    return elapsed >= 0 && elapsed < ttlMs;
+    if (elapsed >= 0 && elapsed < ttlMs) return true;
+    if (channels) {
+      channels.delete(channelId);
+      if (channels.size === 0) this.byUser.delete(userId);
+    }
+    return false;
   }
 
   /** true si cualquier persona (salvo `exceptUserId`) está escribiendo en el canal. */
@@ -923,6 +941,8 @@ export class TypingTracker {
       if (notedAt === undefined) continue;
       const elapsed = now - notedAt;
       if (elapsed >= 0 && elapsed < ttlMs) return true;
+      channels.delete(channelId);
+      if (channels.size === 0) this.byUser.delete(userId);
     }
     return false;
   }

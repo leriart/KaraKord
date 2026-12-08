@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -95,13 +95,19 @@ export class TtsService {
     await mkdir(this.cacheDir, { recursive: true });
 
     if (await exists(target)) {
-      const durationMs = await this.durationMs(target, config.ffprobe);
-      const waveform = await this.waveform(target, config.ffmpeg);
-      return { path: target, durationMs, voiceMessage: true, provider: config.provider, cached: true, waveform };
+      if (await isValidOgg(target)) {
+        const durationMs = await this.durationMs(target, config.ffprobe);
+        const waveform = await this.waveform(target, config.ffmpeg);
+        return { path: target, durationMs, voiceMessage: true, provider: config.provider, cached: true, waveform };
+      }
+      // Una síntesis interrumpida pudo dejar un .ogg parcial. No se sirve.
+      await rm(target, { force: true }).catch(() => undefined);
     }
 
-    const tempDir = join(this.cacheDir, `tmp-${key}`);
-    await mkdir(tempDir, { recursive: true });
+    // Directorio único por llamada: dos síntesis simultáneas del mismo texto
+    // no comparten input ni se borran los archivos entre sí.
+    const tempDir = await mkdtemp(join(this.cacheDir, 'tmp-'));
+    const outputPath = join(tempDir, 'output.ogg');
     try {
       let audio: Buffer;
       let format: 'ogg' | 'wav' | 'mp3';
@@ -139,7 +145,7 @@ export class TtsService {
       }
 
       if (format === 'ogg' && audio.subarray(0, 4).equals(OGG_MAGIC)) {
-        await writeFile(target, audio);
+        await writeFile(outputPath, audio);
       } else {
         const inputPath = join(tempDir, `input.${format}`);
         await writeFile(inputPath, audio);
@@ -166,11 +172,13 @@ export class TtsService {
           'voip',
         ];
         if (filters) convertArgs.push('-af', filters);
-        convertArgs.push(target);
+        convertArgs.push(outputPath);
         const convert = await this.runner(config.ffmpeg, convertArgs, { timeoutMs: 30_000 });
         if (convert.code !== 0) throw new Error(`ffmpeg fallo: ${convert.stderr.slice(0, 300)}`);
       }
 
+      // El rename es atómico: nadie ve un archivo a medio escribir.
+      await rename(outputPath, target);
       const durationMs = await this.durationMs(target, config.ffprobe);
       const waveform = await this.waveform(target, config.ffmpeg);
       await writeFile(
@@ -202,8 +210,8 @@ export class TtsService {
         const path = join(this.cacheDir, file);
         try {
           const info = await stat(path);
-          if (info.isFile() && info.mtimeMs < cutoff) {
-            await rm(path, { force: true });
+          if (info.mtimeMs < cutoff && (info.isFile() || info.isDirectory())) {
+            await rm(path, { force: true, recursive: info.isDirectory() });
             removed += 1;
           }
         } catch {
@@ -564,6 +572,16 @@ async function exists(path: string): Promise<boolean> {
   try {
     const info = await stat(path);
     return info.isFile() && info.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Un Ogg válido empieza por "OggS"; evita servir restos de una síntesis rota. */
+async function isValidOgg(path: string): Promise<boolean> {
+  try {
+    const data = await readFile(path);
+    return data.byteLength > 4 && data.subarray(0, 4).equals(OGG_MAGIC);
   } catch {
     return false;
   }

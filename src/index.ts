@@ -38,6 +38,8 @@ import { warmupSileroVad } from './voice/sileroVad.js';
 import { warmupSmartTurn } from './voice/smartTurn.js';
 import { createDashboard } from './dashboard/server.js';
 import { applyNickname } from './actions/nickname.js';
+import { checkAccess } from './security/access.js';
+import { isQuietNow } from './util/ids.js';
 
 const VERSION = '0.3.0';
 
@@ -183,6 +185,7 @@ async function main(): Promise<void> {
     tts,
     webSearch,
     tenorApiKey: config.karakord.tenorApiKey,
+    ignoredChannels: config.karakord.ignoredChannels,
     scheduleIntent: (input) => {
       const job = jobs.add({
         type: 'agent.intent',
@@ -302,24 +305,67 @@ async function main(): Promise<void> {
     if (!messageId || !channelId) return;
     const channel = await client.channels.fetch(channelId).catch(() => null);
     if (!channel || !('messages' in channel)) return;
+    const authorId = typeof job.payload.authorId === 'string' ? job.payload.authorId : '';
+    if (!authorId) return;
+    const guildId =
+      typeof job.payload.guildId === 'string'
+        ? job.payload.guildId
+        : 'guildId' in channel && typeof channel.guildId === 'string'
+          ? channel.guildId
+          : undefined;
+    const isDM = !guildId;
+    const runtime = settings.get();
+    const access = checkAccess(runtime, { isDM, guildId, userId: authorId });
+    if (!access.allowed) {
+      logger.debug({ messageId, reason: access.reason }, 'Respuesta tardía cancelada: sin acceso');
+      memory.releaseClaim(messageId);
+      return;
+    }
+    if (memory.getChannel(channelId)?.policy === 'off') {
+      logger.debug({ messageId }, 'Respuesta tardía cancelada: canal desactivado');
+      memory.releaseClaim(messageId);
+      return;
+    }
+    if (
+      runtime.participation.quietHours.enabled &&
+      isQuietNow(
+        `${runtime.participation.quietHours.start}-${runtime.participation.quietHours.end}`,
+        new Date(),
+        runtime.participation.quietHours.timezone,
+      )
+    ) {
+      logger.debug({ messageId }, 'Respuesta tardía cancelada: horario silencioso');
+      memory.releaseClaim(messageId);
+      return;
+    }
+    if (cost.budgetExceeded()) {
+      logger.debug({ messageId }, 'Respuesta tardía cancelada: presupuesto agotado');
+      memory.releaseClaim(messageId);
+      return;
+    }
     const sinceCreated = memory.recentMessages(channelId, 8);
     if (sinceCreated.some((entry) => entry.role === 'user' && entry.createdAt > createdAt)) {
       logger.debug({ messageId }, 'Respuesta tardía cancelada: el usuario volvió a escribir');
+      memory.releaseClaim(messageId);
       return;
     }
     const message = await channel.messages.fetch(messageId).catch(() => null);
-    if (!message) return;
+    if (!message) {
+      memory.releaseClaim(messageId);
+      return;
+    }
     const outcome = await responder.respond(message, 'reply', options);
+    if (!outcome.sent) memory.releaseClaim(messageId);
     if (outcome.sent && job.payload.proactive === true) {
       memory.markChime(channelId);
     }
-    if (outcome.sent && settings.get().agent.enabled) {
+    if (outcome.sent && runtime.agent.enabled) {
       void agent
         .run({
           type: 'after_reply',
-          guildId: typeof job.payload.guildId === 'string' ? job.payload.guildId : undefined,
+          guildId,
           channelId,
-          userId: typeof job.payload.authorId === 'string' ? job.payload.authorId : undefined,
+          userId: authorId,
           messageId,
           actions: outcome.toolsUsed,
         })
@@ -448,7 +494,7 @@ async function main(): Promise<void> {
 
     /** Pulso de iniciativa en un MD ya abierto con alguien autorizado. */
     const runDmPulse = async (runtime: ReturnType<typeof settings.get>): Promise<boolean> => {
-      if (!runtime.humanity.initiative.dmEnabled) return false;
+      if (!runtime.humanity.initiative.enabled || !runtime.humanity.initiative.dmEnabled) return false;
       if (runtime.access.dmWhitelist.length === 0) return false;
       const nowMs = Date.now();
       if (nowMs - lastDmPulseAt < 90 * 60_000) return false;
@@ -465,6 +511,7 @@ async function main(): Promise<void> {
       const candidate = memory.listDmConversations(botId, 25).find((conversation) => {
         if (!conversation.partnerId) return false;
         if (!whitelist.has(conversation.partnerId)) return false;
+        if (!social.canProactive(conversation.partnerId, '')) return false;
         const age = nowMs - conversation.lastAt;
         if (age < 3 * 3_600_000) return false; // charla activa: no interrumpas
         if (age > 5 * 86_400_000) return false; // demasiado frío para retomar
@@ -482,6 +529,7 @@ async function main(): Promise<void> {
           type: 'scheduled',
           channelId: candidate.channelId,
           userId: candidate.partnerId,
+          autonomous: true,
           goal:
             `Estás en un MD con ${who}. Tienes la oportunidad de retomar o continuar la conversación en privado, como harías en un canal. Mira el historial reciente y la memoria de esa persona. Puedes escribir con send_message (userId o el canal actual), mandar 2-3 mensajes seguidos con send_consecutive, o programar otro momento con schedule_intent. Si no hay nada valioso que aportar, usa no_action; no repitas ni interrumpas.`,
           reason: 'pulso de iniciativa (MD)',
@@ -494,7 +542,9 @@ async function main(): Promise<void> {
 
     const runProactiveTick = async (): Promise<void> => {
       const runtime = settings.get();
-      if (!runtime.agent.enabled || !runtime.agent.autonomy) return;
+      if (!runtime.agent.enabled || !runtime.agent.autonomy || !runtime.humanity.initiative.enabled) {
+        return;
+      }
       const access = runtime.access;
       // Cada tres pulsos, dale prioridad a los MD para que no se queden
       // siempre detrás de los servidores con actividad.
@@ -513,6 +563,7 @@ async function main(): Promise<void> {
         const current = guilds[(proactiveGuildIndex + offset) % guilds.length];
         const found = findProactiveChannel(memory, current.id);
         if (!found) continue;
+        if (!social.canProactive(found.userId, current.id)) continue;
         guild = current;
         candidate = found;
         break;
@@ -527,6 +578,7 @@ async function main(): Promise<void> {
         guildId: guild.id,
         channelId: candidate.channelId,
         userId: candidate.userId,
+        autonomous: true,
         goal:
           'Tienes la oportunidad de tomar la iniciativa. Revisa la conversación reciente, la memoria y quién está en voz. Decide con criterio si quieres iniciar o continuar una conversación, en texto o en voz. Puedes usar send_message, voice_join, voice_speak, voice_listen, list_voice, voice_status o schedule_intent. Si no hay algo valioso que aportar, usa no_action; no interrumpas ni repitas.',
         reason: 'pulso de iniciativa',
@@ -543,8 +595,9 @@ async function main(): Promise<void> {
       scheduleDaily(4, memory.timezone, async () => {
         const pruned = memory.prune(settings.get().memory.retentionDays);
         const cached = await tts.cleanup();
+        const voiceFiles = await voice.cleanupMedia();
         const relationships = social.decayRelationships(1);
-        logger.info({ pruned, cached, relationships }, 'Mantenimiento diario');
+        logger.info({ pruned, cached, voiceFiles, relationships }, 'Mantenimiento diario');
       }),
       scheduleDaily(3, memory.timezone, async () => {
         const path = await backupDatabase(db, config.backupDir, config.backupKeep);
@@ -558,9 +611,23 @@ async function main(): Promise<void> {
       // continuar una conversación, en texto o voz. No hay guiones ni frases
       // predefinidas; solo contexto y herramientas.
       scheduleInterval(15 * 60_000, runProactiveTick),
+      // Iniciativa social clásica: cumpleaños, seguimientos, saludos y
+      // recordatorios de eventos. El servicio aplica sus propios límites,
+      // cooldowns y horas de silencio.
+      scheduleInterval(30 * 60_000, async () => {
+        await initiative.runAll();
+      }),
     );
     const firstProactiveTick = setTimeout(() => void runProactiveTick(), 60_000);
     firstProactiveTick.unref?.();
+    const firstInitiativeTick = setTimeout(
+      () =>
+        void initiative.runAll().catch((error: unknown) =>
+          logger.warn({ err: error }, 'Fallo la iniciativa social inicial'),
+        ),
+      120_000,
+    );
+    firstInitiativeTick.unref?.();
   });
 
   client.on('messageCreate', (message) => {
@@ -573,7 +640,9 @@ async function main(): Promise<void> {
     void handleDmApprovalButton(
       interaction,
       { client, memory, logger },
-      settings.get().access.ownerUsers,
+      settings.get().access.ownerUsers.length > 0
+        ? settings.get().access.ownerUsers
+        : settings.get().access.adminUsers,
     ).catch((error) => {
       logger.warn({ err: error }, 'Error en interacción de aprobación de MD');
     });

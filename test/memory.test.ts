@@ -232,8 +232,32 @@ describe('MemoryStore', () => {
     expect(env.memory.claimMessage('m1', 'c1', 'reply')).toBe(false);
   });
 
-  it('guarda resumenes y los recupera', async () => {
+  it('messagesSince devuelve la cola reciente, no los primeros mensajes', async () => {
     env = createTestEnv();
+    await seedUser(env);
+    for (let index = 1; index <= 10; index += 1) {
+      env.memory.recordMessage({
+        id: `m${index}`,
+        channelId: 'c1',
+        guildId: 'g1',
+        userId: 'u1',
+        authorName: 'Alex',
+        role: 'user',
+        content: `mensaje ${index}`,
+        createdAt: 1_000 + index,
+      });
+    }
+    const recent = env.memory.messagesSince('c1', 0, 5);
+    expect(recent.map((message) => message.content)).toEqual([
+      'mensaje 6',
+      'mensaje 7',
+      'mensaje 8',
+      'mensaje 9',
+      'mensaje 10',
+    ]);
+  });
+
+  it('guarda resumenes y los recupera', async () => {    env = createTestEnv();
     await seedUser(env);
     const episode = env.memory.saveEpisode({
       channelId: 'c1',

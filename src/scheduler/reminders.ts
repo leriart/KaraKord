@@ -66,10 +66,28 @@ export class ReminderService {
     if (!channel || !('send' in channel)) {
       throw new Error(`El canal ${channelId} ya no existe o no acepta mensajes`);
     }
-    await channel.send({
-      content: `<@${userId}> recordatorio: ${text}`,
+    if (this.memory.getChannel(channelId)?.policy === 'off') {
+      throw new Error(`El canal ${channelId} está desactivado en KaraKord`);
+    }
+    const content = `<@${userId}> recordatorio: ${text}`;
+    const sent = await channel.send({
+      content,
       allowedMentions: { users: [userId], parse: [] },
     });
+    const guildId = 'guildId' in channel && typeof channel.guildId === 'string'
+      ? channel.guildId
+      : undefined;
+    this.memory.recordMessage({
+      id: sent.id,
+      channelId,
+      guildId,
+      userId: this.client.user?.id ?? 'bot',
+      authorName: this.client.user?.username ?? 'KaraKord',
+      role: 'assistant',
+      content,
+      isDm: !guildId,
+    });
+    await this.memory.indexText('message', sent.id, content).catch(() => undefined);
     this.metrics?.counter('karakord_reminders_delivered_total');
     this.logger.info({ jobId: job.id, channelId, userId }, 'Recordatorio entregado');
   }

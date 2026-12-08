@@ -381,7 +381,7 @@ export async function decideContextually(
   ];
   try {
     const result = await input.brain.chat({
-      sessionKey: 'karakord:participation:judge',
+      sessionKey: `karakord:participation:judge:${input.channelId}`,
       maxTokens: 1_200,
       temperature: 0,
       timeoutMs: input.timeoutMs ?? 5_000,
@@ -432,7 +432,8 @@ export function parseContextualDecision(text: string): ContextualDecisionResult 
   } catch {
     return null;
   }
-  const rawAction = typeof value.action === 'string' ? value.action : '';
+  const rawAction =
+    typeof value.action === 'string' ? value.action.trim().toLowerCase() : '';
   const action: ParticipationAction =
     rawAction === 'silent' || rawAction === 'react'
       ? rawAction
@@ -443,9 +444,11 @@ export function parseContextualDecision(text: string): ContextualDecisionResult 
           rawAction === 'gif' ||
           rawAction === 'meme'
         ? 'reply'
-        : value.shouldReply === false
+        : rawAction.length > 0
           ? 'silent'
-          : 'reply';
+          : value.shouldReply === false
+            ? 'silent'
+            : 'reply';
   const wantsMention = rawAction === 'mention' || value.mentionAuthor === true;
   const wantsVoice = rawAction === 'voice' || value.useVoice === true;
   const score =

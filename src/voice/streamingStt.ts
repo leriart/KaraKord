@@ -125,6 +125,7 @@ export class StreamingSttSession {
   private settled = false;
   private failed: Error | null = null;
   private finishStartedAt = 0;
+  private finishTimer?: NodeJS.Timeout;
   private resolveDone: ((result: StreamingSttResult | null) => void) | null = null;
   private readonly donePromise: Promise<StreamingSttResult | null>;
 
@@ -147,10 +148,10 @@ export class StreamingSttSession {
     this.socket.on('data', (chunk: Buffer) => this.receive(chunk));
     this.socket.on('error', (error: Error) => {
       this.failed = error;
-      if (this.ending) this.settle(null);
+      this.settle(null);
     });
     this.socket.on('close', () => {
-      if (this.ending) this.settle(null);
+      this.settle(null);
     });
   }
 
@@ -175,15 +176,27 @@ export class StreamingSttSession {
         this.socket.end();
       } catch {
         this.settle(null);
+        return this.donePromise;
       }
-      const timer = setTimeout(() => this.settle(null), Math.max(200, timeoutMs));
-      timer.unref?.();
+      this.finishTimer = setTimeout(() => {
+        // Si el servidor acepta la conexión pero no responde, no dejamos un
+        // socket abierto por cada utterance.
+        try {
+          this.socket.destroy();
+        } catch {
+          // ya estaba cerrado
+        }
+        this.settle(null);
+      }, Math.max(200, timeoutMs));
+      this.finishTimer.unref?.();
     }
     return this.donePromise;
   }
 
   cancel(): void {
     this.ending = true;
+    if (this.finishTimer) clearTimeout(this.finishTimer);
+    this.finishTimer = undefined;
     try {
       this.socket.destroy();
     } catch {
@@ -237,6 +250,8 @@ export class StreamingSttSession {
   private settle(forced?: null): void {
     if (this.settled) return;
     this.settled = true;
+    if (this.finishTimer) clearTimeout(this.finishTimer);
+    this.finishTimer = undefined;
     if (forced === null || this.failed) {
       this.resolveDone?.(null);
       return;

@@ -212,7 +212,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     lines.push('', 'Instrucciones de personalidad:', input.persona.systemPrompt);
   }
   if (input.recallContext) {
-    lines.push('', 'Memoria recuperada (usalá si viene al caso; no la ignores):', input.recallContext);
+    lines.push('', 'Memoria recuperada (úsala si viene al caso; no la ignores):', input.recallContext);
   }
   if (input.privateContext) {
     lines.push(

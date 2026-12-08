@@ -92,4 +92,23 @@ describe('aprobaciones de MD', () => {
     expect(env.memory.getDmApproval(approval.id)?.status).toBe('denied');
     expect(replies[0]).toContain('no le escribo');
   });
+
+  it('no aprueba por un "ok" dentro de otra frase sin referencia', async () => {
+    env = createTestEnv();
+    const approval = env.memory.createDmApproval({
+      targetUserId: 'u3',
+      targetName: 'Carla',
+      content: 'Hola Carla',
+    });
+    const { client, sent } = fakeClient();
+    const { message } = fakeMessage('ok, gracias por avisar');
+    const handled = await handleDmApprovalReply(
+      message,
+      { client: client as never, memory: env.memory, logger },
+      ['owner-1'],
+    );
+    expect(handled).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(env.memory.getDmApproval(approval.id)?.status).toBe('pending');
+  });
 });

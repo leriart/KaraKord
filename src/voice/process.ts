@@ -53,6 +53,13 @@ export const runCommand: CommandRunner = (bin, args, options = {}) => {
       clearTimeout(timer);
       reject(error);
     });
+    // Un binario que sale antes de leer stdin (modelo inválido, crash) emite
+    // EPIPE. Sin listener, Node mata el proceso completo.
+    child.stdin.on('error', (error: Error) => {
+      if (settled) return;
+      const detail = `\n[stdin] ${error.message}`;
+      if (stderr.length + detail.length <= maxBytes) stderr += detail;
+    });
     child.on('close', (code) => {
       if (settled) return;
       settled = true;

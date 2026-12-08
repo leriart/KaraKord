@@ -1,5 +1,6 @@
 import type { Message } from 'discord.js';
 import type { ChatContentPart } from '../brain/types.js';
+import { sha256 } from '../util/text.js';
 import type { SttService } from '../voice/stt.js';
 import { transcribeAttachment } from './reference.js';
 import {
@@ -155,7 +156,8 @@ export function enrichMessage(message: Message, deps: AttachmentDeps = {}): Prom
   // contenido. La clave incluye texto y primer adjunto para no servir datos
   // de un mensaje distinto.
   const firstAttachment = message.attachments?.first?.()?.url ?? '';
-  const key = message.id + ':' + (message.content?.length ?? 0) + ':' + firstAttachment;
+  const key =
+    message.id + ':' + sha256(message.content ?? '') + ':' + firstAttachment;
   const cached = cache.get(key);
   if (cached) return cached;
   const promise = enrichInner(message, deps).catch((error: unknown) => {

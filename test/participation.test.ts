@@ -151,6 +151,13 @@ describe('evaluador contextual', () => {
     expect(result.reason).toContain('falló');
   });
 
+  it('interpreta acciones con mayúsculas sin convertirlas en respuesta', async () => {
+    const brain = new FakeBrain('{"action":"Silent","score":0.9,"reason":"ajena"}');
+    const result = await decideContextually(baseInput(brain));
+    expect(result.action).toBe('silent');
+    expect(result.reason).toContain('ajena');
+  });
+
   it('usa la decisión del modelo con historial y capacidades', async () => {
     const brain = new FakeBrain(
       '{"action":"reply","score":0.7,"mentionAuthor":true,"emoji":"✨","gifSearch":"celebración"}',
@@ -165,7 +172,7 @@ describe('evaluador contextual', () => {
     expect(result.emoji).toBe('✨');
     expect(result.gifSearch).toBe('celebración');
     const request = brain.calls[0];
-    expect(request?.sessionKey).toBe('karakord:participation:judge');
+    expect(request?.sessionKey).toBe('karakord:participation:judge:channel-1');
     expect(request?.maxRetries).toBe(0);
     const payload = String(request?.messages[1]?.content);
     expect(payload).toContain('oye, ¿qué opinas?');

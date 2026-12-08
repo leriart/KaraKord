@@ -27,7 +27,7 @@ import { listGuildEmojis } from '../actions/emojis.js';
 import { listGuildStickers } from '../actions/stickers.js';
 import type { VoiceManager } from '../voice/manager.js';
 import type { SttService } from '../voice/stt.js';
-import { isQuietNow } from '../util/ids.js';
+import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { sleep } from '../util/async.js';
 import { truncate } from '../util/text.js';
 import {
@@ -477,7 +477,9 @@ export async function handleMessageCreate(
     const handled = await handleDmApprovalReply(
       message,
       { client: deps.client, memory: deps.memory, logger: deps.logger },
-      settings.access.ownerUsers,
+      settings.access.ownerUsers.length > 0
+        ? settings.access.ownerUsers
+        : settings.access.adminUsers,
     );
     if (handled) return;
   }
@@ -535,6 +537,10 @@ export async function handleMessageCreate(
     }
   }
 
+  if (!isDM && deps.memory.getChannel(message.channelId)?.policy === 'off') {
+    // Un canal desactivado no debe ejecutar comandos ni publicar respuestas.
+    return;
+  }
   if (await handleReminderRequest(message, deps, settings)) return;
   if (await handleVoiceCommand(message, deps)) return;
 
@@ -594,6 +600,10 @@ export async function handleMessageCreate(
     const lastExtraction = llmExtractAt.get(extractionKey) ?? 0;
     if (shouldLlmExtract(message.content) && Date.now() - lastExtraction > 10 * 60_000) {
       llmExtractAt.set(extractionKey, Date.now());
+      if (llmExtractAt.size > 5_000) {
+        const cutoff = Date.now() - 60 * 60_000;
+        for (const [key, at] of llmExtractAt) if (at < cutoff) llmExtractAt.delete(key);
+      }
       void extractFactsWithBrain(deps, message, isDM).catch(
         (error: unknown) => deps.logger.debug({ err: error }, 'No se pudo extraer memoria con IA'),
       );
@@ -737,11 +747,16 @@ export async function handleMessageCreate(
     );
   }
 
-  const profile = social?.getProfileForContext(message.author.id, guildKey) ?? null;
-  const timeZone =
+  const contextConsent = !social || social.canRemember(message.author.id, guildKey);
+  const profile = contextConsent
+    ? social?.getProfileForContext(message.author.id, guildKey) ?? null
+    : null;
+  const timeZone = safeTimezone(
     profile?.timezone?.trim() ||
-    settings.participation.quietHours.timezone ||
-    deps.config.karakord.timezone;
+      settings.participation.quietHours.timezone ||
+      deps.config.karakord.timezone,
+    deps.config.karakord.timezone,
+  );
   if (social) {
     const energy = estimateEnergy(message.createdTimestamp, timeZone);
     social.upsertRelationship({
@@ -751,8 +766,10 @@ export async function handleMessageCreate(
       mood: moodForEnergy(energy),
     });
   }
-  const relationship = social?.getRelationshipForContext(message.author.id, guildKey) ?? null;
-  const commitments = social
+  const relationship = contextConsent
+    ? social?.getRelationshipForContext(message.author.id, guildKey) ?? null
+    : null;
+  const commitments = contextConsent && social
     ? social.listOpenCommitments({
         userId: message.author.id,
         ...(isDM ? { allGuilds: true } : { guildId: guildKey }),
@@ -760,7 +777,7 @@ export async function handleMessageCreate(
       })
     : [];
   const insideJokes =
-    social && settings.humanity.relationship.insideJokes
+    contextConsent && social && settings.humanity.relationship.insideJokes
       ? social.listJokes(guildKey, message.author.id, 3).map((joke) => joke.text)
       : [];
   const availableEmojis =
@@ -853,14 +870,14 @@ export async function handleMessageCreate(
     channelState.lastReactAt !== undefined &&
     now - channelState.lastReactAt < settings.participation.reactCooldownMs;
 
-  const policyAllowed = policy !== 'off' || hardDirect;
+  const policyAllowed = policy !== 'off';
   const quietAllowed = !inQuietHours || hardDirect;
   const contextualAllowed =
     hardDirect || (policy !== 'off' && settings.participation.contextualReplies);
   // El límite por hora frena la iniciativa, no una conversación dirigida.
   const rateAllowed =
     hardDirect || repliesLastHour < settings.participation.maxRepliesPerHour;
-  const budgetAllowed = !overBudget || hardDirect;
+  const budgetAllowed = !overBudget;
   const replyPossible = hardDirect || (!replyCooling && !proactiveCooling);
   const reactPossible = !reactCooling;
   const canRespond =
@@ -985,7 +1002,7 @@ export async function handleMessageCreate(
   }
   const judgeFailed =
     decision.action === 'silent' && /evaluador|no válida|sin contenido/i.test(decision.reason);
-  if (judgeFailed && hardDirect) {
+  if (judgeFailed && (hardDirect || conversationFollowUp)) {
     decision = {
       action: 'reply',
       reason: 'el juez falló; se responde con criterio mínimo para no ignorar',
@@ -1054,7 +1071,7 @@ export async function handleMessageCreate(
     settings.behavior.memesEnabled &&
     (isMemeImperative(message.content) ||
       (/memes?/i.test(lastUserText) && goAhead));
-  if (gifRequested && !memeRequested && canRespond) {
+  if (gifRequested && !memeRequested && canRespond && !replyCooling && !proactiveCooling) {
     const query =
       extractGifQuery(message.content) ??
       extractGifQuery(lastUserText) ??
@@ -1071,7 +1088,7 @@ export async function handleMessageCreate(
       meme: null,
       mediaOnly: true,
     };
-  } else if (memeRequested && canRespond) {
+  } else if (memeRequested && canRespond && !replyCooling && !proactiveCooling) {
     const text =
       extractMemeText(message.content) ??
       extractMemeText(lastUserText) ??
@@ -1167,6 +1184,10 @@ export async function handleMessageCreate(
         target: message.id,
         detail: { emoji: result.emoji, channelId: message.channelId, decision: decision.reason },
       });
+    } else {
+      // La reacción no se pudo enviar: liberar para que un evento posterior
+      // pueda reintentar el turno en vez de perder el mensaje.
+      deps.memory.releaseClaim(message.id);
     }
     if (settings.agent.enabled && deps.agent) {
       void deps.agent
@@ -1324,6 +1345,12 @@ export async function handleMessageCreate(
       abortSignal: turnAbort.signal,
       inVoice: Boolean(guildId && deps.voice?.status(guildId)),
     });
+    if (!outcome.sent) {
+      // El turno no llegó a enviar nada (modelo caído, retenido por typing,
+      // NO_REPLY, error de Discord...). Liberar el claim para no quemar el
+      // mensaje durante días.
+      deps.memory.releaseClaim(message.id);
+    }
     if (outcome.sent && !direct) deps.memory.markChime(message.channelId);
     deps.metrics.counter('karakord_actions_total', {
       action: 'reply',
@@ -1349,8 +1376,8 @@ export async function handleMessageCreate(
           guildId,
           channelId: message.channelId,
           userId: message.author.id,
-          messageId: message.id,
-          goal: message.content,
+          messageId: lastTurn.id,
+          goal: enriched.text || message.content,
           reason: decision.reason,
           actions: outcome.toolsUsed,
         })
@@ -1360,6 +1387,7 @@ export async function handleMessageCreate(
     }
   } catch (error) {
     deps.metrics.counter('karakord_handler_errors_total', { stage: 'respond' });
+    deps.memory.releaseClaim(message.id);
     deps.logger.error({ err: error, messageId: message.id }, 'Fallo al responder');
   } finally {
     if (deps.bursts) deps.bursts.deactivate(burstKey, turnAbort);
@@ -1473,7 +1501,7 @@ async function extractFactsWithBrain(
   message: Message,
   isDM: boolean,
 ): Promise<void> {
-  const brain = deps.judgeBrain ?? deps.brain;
+  const brain = deps.brain;
   const reply = await brain.chat({
     sessionKey: `karakord:factextract:${message.author.id}:${message.channelId}`,
     messages: [
@@ -1486,6 +1514,8 @@ async function extractFactsWithBrain(
     ],
     maxTokens: 500,
     temperature: 0.1,
+    timeoutMs: 8_000,
+    maxRetries: 0,
   });
   const facts = parseLlmFacts(reply.text);
   if (facts.length === 0) return;

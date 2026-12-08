@@ -127,6 +127,10 @@ describe('TtsService', () => {
         if (args.some((arg) => arg.includes('volumedetect'))) {
           return { stdout: '', stderr: 'mean_volume: -26.0 dB\n', code: 0 };
         }
+        await writeFile(
+          args[args.length - 1] as string,
+          Buffer.concat([Buffer.from('OggS'), Buffer.alloc(32, 1)]),
+        );
         return { stdout: '', stderr: '', code: 0 };
       },
     });

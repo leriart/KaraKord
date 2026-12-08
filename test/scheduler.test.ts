@@ -45,6 +45,9 @@ describe('parseWhen', () => {
   it('rechaza fechas invalidas o pasadas', () => {
     expect(() => parseWhen('el martes pasado', now, 'UTC')).toThrow(TimeParseError);
     expect(() => parseWhen('', now, 'UTC')).toThrow(TimeParseError);
+    expect(() => parseWhen('2020-01-01T09:00:00Z', now, 'UTC')).toThrow(TimeParseError);
+    expect(() => parseWhen('31/02 09:00', now, 'UTC')).toThrow(TimeParseError);
+    expect(() => parseWhen('12/12 99:99', now, 'UTC')).toThrow(TimeParseError);
   });
 
   it('respeta zonas horarias', () => {
@@ -99,6 +102,18 @@ describe('JobsRepo y Scheduler', () => {
     expect(jobs.list({ status: 'pending' })).toHaveLength(1);
   });
 
+  it('permite volver a programar una clave después de completarla', () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const first = jobs.add({ type: 'test', runAt: Date.now(), payload: {}, key: 'repeat' });
+    jobs.claim(first.id);
+    jobs.complete(first.id);
+    const second = jobs.add({ type: 'test', runAt: Date.now() + 1_000, payload: {}, key: 'repeat' });
+    expect(second).not.toBeNull();
+    expect(second.id).not.toBe(first.id);
+    expect(jobs.list({ status: 'pending' })).toHaveLength(1);
+  });
+
   it('ejecuta handlers y marca fallos', async () => {
     env = createTestEnv();
     const jobs = new JobsRepo(env.db);
@@ -111,8 +126,37 @@ describe('JobsRepo y Scheduler', () => {
     jobs.add({ type: 'ok', runAt: Date.now() - 1, payload: {} });
     const bad = jobs.add({ type: 'missing', runAt: Date.now() - 1, payload: {} });
     await scheduler.tick();
+    await scheduler.drain();
     expect(ran).toBe(true);
     expect(jobs.get(bad.id)?.status).toBe('failed');
+    await scheduler.stop();
+  });
+
+  it('no bloquea la cola con un job lento', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const scheduler = new Scheduler(jobs, logger, new Metrics(), {
+      pollMs: 10_000,
+      maxInFlight: 2,
+    });
+    let slowDone = false;
+    let fastDone = false;
+    scheduler.register('slow', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      slowDone = true;
+    });
+    scheduler.register('fast', async () => {
+      fastDone = true;
+    });
+    jobs.add({ type: 'slow', runAt: Date.now() - 1, payload: {} });
+    await scheduler.tick();
+    // El job lento ya está en vuelo; el siguiente tick debe arrancar el rápido
+    // sin esperar a que termine el lento.
+    jobs.add({ type: 'fast', runAt: Date.now() - 1, payload: {} });
+    await scheduler.tick();
+    await scheduler.drain();
+    expect(slowDone).toBe(true);
+    expect(fastDone).toBe(true);
     await scheduler.stop();
   });
 });
@@ -148,6 +192,9 @@ describe('ReminderService', () => {
     expect(sent[0]?.content).toContain('<@user-1>');
     expect(sent[0]?.allowedMentions).toMatchObject({ users: ['user-1'], parse: [] });
     expect(env.memory.listAudit(5).some((entry) => entry.action === 'reminder.create')).toBe(true);
+    expect(
+      env.memory.recentMessages('channel-1').some((message) => message.role === 'assistant'),
+    ).toBe(true);
   });
 
   it('falla si el canal ya no existe', async () => {

@@ -1164,8 +1164,10 @@ export class SocialMemory {
 
   /** Comprueba si una clave de iniciativa ya se registró (idempotencia). */
   hasInitiative(dedupeKey: string): boolean {
+    // Un fallo no debe envenenar la clave: solo cuenta como hecha si se envió
+    // o si está reservada. Así un error de red se puede reintentar.
     const row = this.stmt(
-      'SELECT 1 AS present FROM initiative_log WHERE dedupe_key = ? LIMIT 1',
+      "SELECT 1 AS present FROM initiative_log WHERE dedupe_key = ? AND status IN ('sent','planned','pending') LIMIT 1",
     ).get(requiredId(dedupeKey, 'dedupeKey')) as { present: number } | undefined;
     return row !== undefined;
   }

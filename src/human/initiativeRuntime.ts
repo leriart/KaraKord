@@ -52,6 +52,8 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
   const data = createDataPort(deps);
   const send = createSendPort(deps);
   const text = createTextPort(deps);
+  let running = false;
+  const welcomeInFlight = new Set<string>();
 
   const buildService = (guildId: string): InitiativeService => {
     const settings = deps.settings.get();
@@ -100,21 +102,33 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
 
   return {
     async runAll() {
-      const access = deps.settings.get().access;
-      for (const guild of deps.client.guilds.cache.values()) {
-        if (access.guildPolicy === 'whitelist' && !access.guildWhitelist.includes(guild.id)) {
-          continue;
+      if (running) return;
+      running = true;
+      try {
+        const access = deps.settings.get().access;
+        for (const guild of deps.client.guilds.cache.values()) {
+          if (access.guildPolicy === 'whitelist' && !access.guildWhitelist.includes(guild.id)) {
+            continue;
+          }
+          await runOne(guild.id);
         }
-        await runOne(guild.id);
+      } finally {
+        running = false;
       }
     },
 
     async runGuild(guildId: string) {
-      const access = deps.settings.get().access;
-      if (access.guildPolicy === 'whitelist' && !access.guildWhitelist.includes(guildId)) {
-        return;
+      if (running) return;
+      running = true;
+      try {
+        const access = deps.settings.get().access;
+        if (access.guildPolicy === 'whitelist' && !access.guildWhitelist.includes(guildId)) {
+          return;
+        }
+        await runOne(guildId);
+      } finally {
+        running = false;
       }
-      await runOne(guildId);
     },
 
     async welcome(event: MemberJoinEvent) {
@@ -122,27 +136,38 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
       if (!settings.humanity.initiative.enabled || !settings.humanity.initiative.welcome) {
         return false;
       }
+      if (
+        settings.participation.quietHours.enabled &&
+        isQuietNow(
+          `${settings.participation.quietHours.start}-${settings.participation.quietHours.end}`,
+          new Date(),
+          settings.participation.quietHours.timezone,
+        )
+      ) {
+        return false;
+      }
       if (event.userIsBot) return false;
       const key = `welcome:${event.guildId}:${event.userId}`;
-      if (deps.social.hasInitiative(key)) return false;
-      const guild = deps.client.guilds.cache.get(event.guildId);
-      const channelId = findDefaultChannel(guild);
-      if (!channelId) return false;
-      const profile = deps.social.getProfile(event.userId, event.guildId);
-      if (profile && !profile.memoryConsent) {
-        // Sin consentimiento no se personaliza, pero una bienvenida pública sigue
-        // siendo parte de la vida normal del servidor.
-      }
-      const service = buildService(event.guildId);
-      const text = service.welcomeMessage({
-        userId: event.userId,
-        guildId: event.guildId,
-        displayName: event.displayName,
-        channelId,
-        joinedAt: event.joinedAt,
-        isBot: event.userIsBot,
-      });
+      if (deps.social.hasInitiative(key) || welcomeInFlight.has(key)) return false;
+      welcomeInFlight.add(key);
       try {
+        const guild = deps.client.guilds.cache.get(event.guildId);
+        const channelId = findDefaultChannel(guild);
+        if (!channelId) return false;
+        const profile = deps.social.getProfile(event.userId, event.guildId);
+        if (profile && !profile.memoryConsent) {
+          // Sin consentimiento no se personaliza, pero una bienvenida pública sigue
+          // siendo parte de la vida normal del servidor.
+        }
+        const service = buildService(event.guildId);
+        const text = service.welcomeMessage({
+          userId: event.userId,
+          guildId: event.guildId,
+          displayName: event.displayName,
+          channelId,
+          joinedAt: event.joinedAt,
+          isBot: event.userIsBot,
+        });
         const sent = await send.sendMessage({
           channelId,
           guildId: event.guildId,
@@ -166,6 +191,8 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
       } catch (error) {
         deps.logger.debug({ err: error, guildId: event.guildId }, 'No se pudo enviar la bienvenida');
         return false;
+      } finally {
+        welcomeInFlight.delete(key);
       }
     },
   };
@@ -391,6 +418,19 @@ function createSendPort(deps: InitiativeRuntimeDeps): InitiativeSendPort {
           users: message.userId ? [message.userId] : [],
         },
       });
+      deps.memory.recordMessage({
+        id: sent.id,
+        channelId,
+        guildId: message.guildId,
+        userId: deps.client.user?.id ?? 'bot',
+        authorName: deps.client.user?.username ?? deps.settings.get().identity.name,
+        role: 'assistant',
+        content: message.text,
+        isDm: !message.guildId,
+      });
+      await deps.memory
+        .indexText('message', sent.id, message.text)
+        .catch(() => undefined);
       return { messageId: sent.id };
     },
 
@@ -401,6 +441,19 @@ function createSendPort(deps: InitiativeRuntimeDeps): InitiativeSendPort {
         content: message.text,
         allowedMentions: { parse: [] },
       });
+      deps.memory.recordMessage({
+        id: sent.id,
+        channelId: sent.channelId,
+        guildId: undefined,
+        userId: deps.client.user?.id ?? 'bot',
+        authorName: deps.client.user?.username ?? deps.settings.get().identity.name,
+        role: 'assistant',
+        content: message.text,
+        isDm: true,
+      });
+      await deps.memory
+        .indexText('message', sent.id, message.text)
+        .catch(() => undefined);
       return { messageId: sent.id };
     },
   };

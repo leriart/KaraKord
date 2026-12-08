@@ -308,6 +308,85 @@ describe('agente autónomo', () => {
     expect(dms.map((entry) => entry.userId)).toEqual(['222']);
   });
 
+  it('pide aprobación al owner para un MD a alguien no autorizado', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, dms } = build(
+      sent,
+      '{"thought":"pido permiso","actions":[{"tool":"request_dm","args":{"userId":"333","text":"Hola, ¿te escribo?","reason":"retomar"}}]}',
+    );
+    env.settings.update({
+      agent: { allowDm: true },
+      access: { ownerUsers: ['owner-1'], dmPolicy: 'whitelist', dmWhitelist: [] },
+    });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(result.executed).toBe(1);
+    // El mensaje al owner es la solicitud de aprobación, no el MD al destino.
+    expect(dms.map((entry) => entry.userId)).toEqual(['owner-1']);
+  });
+
+  it('envía por MD aunque el modelo devuelva el userId como número', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, dms } = build(
+      sent,
+      '{"thought":"retomo","actions":[{"tool":"send_message","args":{"userId":111,"text":"Hola por MD"}}]}',
+    );
+    env.settings.update({ access: { dmWhitelist: ['111'] } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: '111',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent).toHaveLength(0);
+    expect(dms).toEqual([{ userId: '111', content: 'Hola por MD' }]);
+  });
+
+  it('no publica en el canal si el userId del MD es inválido', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, dms } = build(
+      sent,
+      '{"thought":"retomo","actions":[{"tool":"send_message","args":{"userId":"no-es-un-id","text":"Hola por MD"}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(dms).toHaveLength(0);
+  });
+
+  it('no escribe por MD a alguien de la whitelist si los MD están apagados', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, dms } = build(
+      sent,
+      '{"thought":"retomo","actions":[{"tool":"send_message","args":{"userId":"222","text":"Hola"}}]}',
+    );
+    env.settings.update({
+      agent: { allowDm: true },
+      access: { dmPolicy: 'off', dmWhitelist: ['222'] },
+    });
+    const result = await agent.run({
+      type: 'scheduled',
+      guildId: undefined,
+      channelId: 'dm-channel-222',
+      userId: '222',
+    });
+    expect(result.sent).toBe(false);
+    expect(dms).toHaveLength(0);
+  });
+
   it('respeta no_action y no envía nada', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const { agent } = build(sent, '{"thought":"no aporta","actions":[{"tool":"no_action"}]}');
@@ -516,6 +595,26 @@ describe('agente autónomo', () => {
     ]);
   });
 
+  it('no permite a un usuario normal controlar la voz', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    const { agent } = build(
+      sent,
+      '{"thought":"hablo","actions":[{"tool":"voice_speak","args":{"text":"Hola por voz"}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(voice.spoken).toHaveLength(0);
+  });
+
   it('habla por voz y entra al canal del usuario si no está conectado', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const voice = fakeVoice();
@@ -525,7 +624,7 @@ describe('agente autónomo', () => {
       undefined,
       { voice: voice as unknown as VoiceManager },
     );
-    env.settings.update({ agent: { allowVoice: true } });
+    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
     const result = await agent.run({
       type: 'after_reply',
       guildId: 'guild-1',
@@ -567,7 +666,7 @@ describe('agente autónomo', () => {
       undefined,
       { voice: voice as unknown as VoiceManager },
     );
-    env.settings.update({ agent: { allowVoice: true } });
+    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
     await agent.run({
       type: 'after_reply',
       guildId: 'guild-1',
@@ -589,6 +688,7 @@ describe('agente autónomo', () => {
     );
     env.settings.update({
       agent: { allowVoice: true },
+      access: { ownerUsers: ['user-1'] },
       humanity: { voice: { music: true } },
     });
     await agent.run({
@@ -612,6 +712,7 @@ describe('agente autónomo', () => {
     );
     env.settings.update({
       agent: { allowVoice: true },
+      access: { ownerUsers: ['user-1'] },
       humanity: { voice: { soundboard: true } },
     });
     await agent.run({
@@ -675,7 +776,7 @@ describe('agente autónomo', () => {
       undefined,
       { voice: voice as unknown as VoiceManager },
     );
-    env.settings.update({ agent: { allowVoice: true } });
+    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
     await agent.run({
       type: 'after_reply',
       guildId: 'guild-1',
@@ -683,6 +784,26 @@ describe('agente autónomo', () => {
       userId: 'user-1',
     });
     expect(voice.calls).toContain('leave');
+  });
+
+  it('puede entrar a voz por iniciativa propia aunque el usuario no sea admin', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    const { agent } = build(
+      sent,
+      '{"thought":"entro","actions":[{"tool":"voice_join","args":{}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true, autonomy: true } });
+    await agent.run({
+      type: 'scheduled',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      autonomous: true,
+    });
+    expect(voice.calls).toContain('join:voice-1:true');
   });
 
   it('expone los canales de voz y el estado de voz al agente', async () => {
@@ -933,5 +1054,40 @@ describe('agente autónomo', () => {
     expect(result.sent).toBe(true);
     expect(sent[0]?.files).toHaveLength(1);
     expect(sent[0]?.flags).toBeTruthy();
+  });
+
+  it('encola dos turnos del agente en el mismo canal en vez de descartarlos', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain('');
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(brain, 'chat').mockImplementation(async () => {
+      await gate;
+      return {
+        text: '{"thought":"no aporta","actions":[{"tool":"no_action","args":{}}]}',
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      };
+    });
+    const { agent } = build(sent, '', undefined, { brain });
+    const first = agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    const second = agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    release?.();
+    const results = await Promise.all([first, second]);
+    expect(results.every((result) => !result.skipped)).toBe(true);
   });
 });

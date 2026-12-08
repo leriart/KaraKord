@@ -19,6 +19,7 @@ import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
 import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import { jaccard, splitMessage, splitParagraphs, truncate } from '../util/text.js';
+import { safeTimezone } from '../util/ids.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import { buildAuthorContext } from '../memory/authorContext.js';
@@ -36,6 +37,8 @@ import { referenceContext } from './reference.js';
 import type { SttService } from '../voice/stt.js';
 import { detectStyle, type SpeechStyle } from '../voice/prosody.js';
 import { SendQueue } from './queue.js';
+import { MEME_TEMPLATES } from './memes.js';
+import { listGuildStickers } from './stickers.js';
 import {
   formatWebSearchContext,
   type WebSearchPort,
@@ -176,6 +179,12 @@ export class ResponseService {
     let hasMedia = Boolean(stickerId || mediaUrl || mediaFile);
     const useQuote = options.quote === true && verdict !== 'chime';
     if (options.mediaOnly === true && hasMedia) {
+      if (options.shouldHold?.()) {
+        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+      }
+      if (options.beforeSend && !(await options.beforeSend())) {
+        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+      }
       return this.sendMediaOnly(message, { channelId, guildId, authorId, authorName, isDM, stickerId, mediaUrl, mediaFile, quote: useQuote, started });
     }
     const enriched = await enrichMessage(message, {
@@ -184,15 +193,19 @@ export class ResponseService {
     });
     const content = options.contentOverride?.trim() ? options.contentOverride : enriched.text || message.content;
     const held = (): boolean => options.shouldHold?.() === true;
-    const recall = await this.deps.memory.recall({
-      query: content,
-      topK: settings.memory.recallTopK,
-      minConfidence: settings.memory.minConfidence,
-      scope: isDM ? 'dm' : 'guild',
-      channelId,
-      guildId,
-      userId: authorId,
-    });
+    const personalMemoryAllowed =
+      !this.deps.social || this.deps.social.canRemember(authorId, guildId ?? '');
+    const recall = personalMemoryAllowed
+      ? await this.deps.memory.recall({
+          query: content,
+          topK: settings.memory.recallTopK,
+          minConfidence: settings.memory.minConfidence,
+          scope: isDM ? 'dm' : 'guild',
+          channelId,
+          guildId,
+          userId: authorId,
+        })
+      : { context: '' };
 
     const history = this.deps.memory
       .recentMessages(channelId, settings.behavior.historyWindow + 1)
@@ -200,9 +213,14 @@ export class ResponseService {
     const mentionedContext = describeMentions(message, history);
 
     const guildKey = guildId ?? '';
-    const profile = this.deps.social?.getProfileForContext(authorId, guildKey) ?? null;
-    const relationship = this.deps.social?.getRelationshipForContext(authorId, guildKey) ?? null;
-    const commitments = this.deps.social
+    const socialConsent = personalMemoryAllowed;
+    const profile = socialConsent
+      ? this.deps.social?.getProfileForContext(authorId, guildKey) ?? null
+      : null;
+    const relationship = socialConsent
+      ? this.deps.social?.getRelationshipForContext(authorId, guildKey) ?? null
+      : null;
+    const commitments = socialConsent && this.deps.social
       ? this.deps.social.listOpenCommitments({
           userId: authorId,
           ...(isDM ? { allGuilds: true } : { guildId: guildKey }),
@@ -210,13 +228,16 @@ export class ResponseService {
         })
       : [];
     const insideJokes =
-      this.deps.social && settings.humanity.relationship.enabled
+      socialConsent && this.deps.social && settings.humanity.relationship.enabled
         ? this.deps.social.listJokes(guildKey, authorId, 3).map((joke) => joke.text)
         : [];
     const timeZone =
-      profile?.timezone?.trim() ||
-      settings.participation.quietHours.timezone ||
-      config.karakord.timezone;
+      safeTimezone(
+        profile?.timezone?.trim() ||
+          settings.participation.quietHours.timezone ||
+          config.karakord.timezone,
+        config.karakord.timezone,
+      );
     const nowDate = new Date();
     const currentDate = new Intl.DateTimeFormat('es-AR', {
       dateStyle: 'long',
@@ -436,7 +457,7 @@ export class ResponseService {
       if (available.has('search_memory')) hints.push('para recuerdos, search_memory');
       if (available.has('web_search')) hints.push('para internet, web_search');
       if (available.has('send_voice_note')) {
-        hints.push('si pide un audio, llama a send_voice_note con lo que dirías');
+        hints.push('si pide explícitamente un audio o una nota de voz, llama a send_voice_note con lo que dirías');
       }
       if (available.has('send_media')) {
         hints.push('si pide un sticker, GIF o meme, llama a send_media');
@@ -445,8 +466,28 @@ export class ResponseService {
         `\nHERRAMIENTAS NATIVAS: tienes acceso real a ${names}. Úsalas tú misma cuando el pedido lo requiera: no anuncies que las vas a usar, no pidas permiso para una herramienta permitida y no escribas un plan. Haz la llamada y después contesta con naturalidad. ` +
         'Nunca afirmes que enviaste un audio, sticker, GIF o meme si la herramienta no devolvió ok=true; si falla, dilo con sencillez y sin inventar. ' +
         'Si ya enviaste el recurso con una herramienta, no lo repitas en el JSON final: deja text vacío o una frase corta que aporte. ' +
+        'No mandes una nota de voz solo porque la conversación mencione audio o música: solo si te la piden explícitamente o si el sistema marca una petición de voz. ' +
         (hints.length > 0 ? `Guía: ${hints.join('; ')}. ` : '') +
         'No esperes a que el juez adjunte el recurso: la herramienta es tuya y el resultado vuelve a ti.';
+    }
+
+    if (systemMessage && nativeTools.some((tool) => tool.function.name === 'send_media')) {
+      const catalog: string[] = [];
+      if (settings.behavior.memesEnabled) {
+        catalog.push(`Plantillas de meme válidas: ${MEME_TEMPLATES.join(', ')}.`);
+      }
+      if (settings.behavior.stickersEnabled && message.inGuild()) {
+        const stickers = await listGuildStickers(message.guild).catch(() => []);
+        if (stickers.length > 0) {
+          catalog.push(
+            `Stickers del servidor: ${stickers
+              .slice(0, 20)
+              .map((sticker) => `${sticker.name} (${sticker.id})`)
+              .join(', ')}.`,
+          );
+        }
+      }
+      if (catalog.length > 0) systemMessage.content += '\n' + catalog.join(' ');
     }
 
     if (systemMessage && options.availableEmojis && options.availableEmojis.length > 0) {
@@ -460,7 +501,12 @@ export class ResponseService {
 
     if (systemMessage) {
       systemMessage.content +=
-        '\nFORMATO DE RESPUESTA OBLIGATORIO: devuelve SOLO un objeto JSON válido, sin markdown ni texto fuera de él: {"text":"lo que dices","voice":false,"mention":false,"mentions":[],"reason":"breve"}. REGLA DE MENCIÓN: mention=false por defecto; escribe los nombres en texto normal. Si el usuario pide mencionar a alguien, pon sus nombres o usernames en mentions y el bot los buscará y convertirá en @. Usa mention=true solo para notificar al autor cuando sea necesario. REGLA DE VOZ: usa voice=true si el usuario pide mandar o probar un audio, si la conversación trata de audio o voz, o si tu propio text menciona audio, voz, escuchar, sonar o probando. Si voice=false, NO menciones audio ni voz. Cuando voice=true, text es exactamente lo que dirá el audio. Puedes separar mensajes con dos saltos de línea en text, pero usa como máximo dos mensajes y solo si el segundo aporta información nueva; nunca repitas la misma idea, el mismo remate ni el mismo chiste. El JSON debe ser válido: si tu text lleva comillas, usa comillas simples o escápalas, y no metas saltos de línea literales dentro del string. Si decides no hablar, devuelve el mismo JSON con text vacío; nunca escribas NO_REPLY ni otro token de silencio.';
+        '\nFORMATO DE RESPUESTA OBLIGATORIO: devuelve SOLO un objeto JSON válido, sin markdown ni texto fuera de él: {"text":"lo que dices","voice":false,"mention":false,"mentions":[],"reason":"breve"}. REGLA DE MENCIÓN: mention=false por defecto; escribe los nombres en texto normal. Si el usuario pide mencionar a alguien, pon sus nombres o usernames en mentions y el bot los buscará y convertirá en @. Usa mention=true solo para notificar al autor cuando sea necesario. REGLA DE VOZ: usa voice=true si el usuario pide mandar o probar un audio, si la conversación trata de audio o voz, o si tu propio text menciona audio, voz, escuchar, sonar o probando. Si voice=false, NO menciones audio ni voz. Cuando voice=true, text es exactamente lo que dirá el audio. Puedes separar mensajes con dos saltos de línea en text, pero usa como máximo dos mensajes y solo si el segundo aporta información nueva; nunca repitas la misma idea, el mismo remate ni el mismo chiste. El JSON debe ser válido: si tu text lleva comillas, usa comillas simples o escápalas, y no metas saltos de línea literales dentro del string. Si decides no hablar, devuelve el mismo JSON con text vacío; nunca escribas NO_REPLY ni otro token de silencio. Si el usuario dice que un audio, sticker, GIF o mensaje no llegó, no insistas en que sí lo enviaste: compruébalo con la herramienta y, si falló, dilo una sola vez con naturalidad.';
+    }
+
+    if (systemMessage && nativeTools.some((tool) => tool.function.name === 'send_voice_note')) {
+      systemMessage.content +=
+        '\nTienes send_voice_note: úsala para las notas de voz y deja voice=false en el JSON. No envíes audio solo porque el tema sea audio o música.';
     }
 
     if (
@@ -501,6 +547,7 @@ export class ResponseService {
     const actionMessageIds: string[] = [];
     const toolsUsed: string[] = [];
     const toolErrors: string[] = [];
+    let replyCostRecorded = false;
     try {
       const onToken = (): void => {
         if (firstTokenMs === undefined) firstTokenMs = Date.now() - started;
@@ -529,6 +576,7 @@ export class ResponseService {
             promptText: conversation.map((entry) => entry.content).join('\n'),
             responseText: reply.text,
           });
+          replyCostRecorded = true;
           const calls = reply.toolCalls ?? [];
           if (calls.length === 0) break;
           conversation.push({
@@ -577,7 +625,10 @@ export class ResponseService {
               call.name === 'send_voice_note' ||
               call.name === 'send_media' ||
               call.name === 'create_poll';
-            if (deliverable && held()) {
+            if (
+              deliverable &&
+              (held() || (options.beforeSend && !(await options.beforeSend())))
+            ) {
               conversation.push({
                 role: 'tool',
                 toolCallId: call.id,
@@ -647,6 +698,7 @@ export class ResponseService {
             promptText: conversation.map((entry) => entry.content).join('\n'),
             responseText: reply.text,
           });
+          replyCostRecorded = true;
         }
         if (toolErrors.length > 0) {
           this.deps.logger.warn(
@@ -1108,13 +1160,15 @@ export class ResponseService {
     } else if (mediaUrl) firstPayload.embeds = [{ color: 0x5865f2, image: { url: mediaUrl } }];
 
     const usage: ChatUsage = reply.usage;
-    this.deps.cost.record({
-      channelId,
-      kind: `reply.${verdict}`,
-      usage,
-      promptText: messages.map((entry) => entry.content).join('\n'),
-      responseText: text,
-    });
+    if (!replyCostRecorded) {
+      this.deps.cost.record({
+        channelId,
+        kind: `reply.${verdict}`,
+        usage,
+        promptText: messages.map((entry) => entry.content).join('\n'),
+        responseText: text,
+      });
+    }
 
     try {
       let sent: { id: string } | undefined;
@@ -1200,7 +1254,7 @@ export class ResponseService {
         );
       }
 
-      if (plannedSegments.length > 0) {
+      if (!voicePath && plannedSegments.length > 0) {
         const target = threadTarget ?? (channel as unknown as {
           id: string;
           send: (options: { content: string; allowedMentions: { parse: [] } }) => Promise<{ id: string }>;
@@ -1308,6 +1362,8 @@ export class ResponseService {
     if (corrected.length < 2 || corrected.length > original.length * 1.8) return;
     this.corrections.set(channelId, Date.now());
     await message.edit({ content: corrected, allowedMentions: { parse: [] } });
+    this.deps.memory.updateMessageContent(message.id, corrected);
+    await this.deps.memory.indexText('message', message.id, corrected).catch(() => undefined);
     this.deps.logger.info({ channelId, messageId: message.id }, 'Mensaje autocorregido');
   }
 
@@ -1430,6 +1486,19 @@ export class ResponseService {
           target: sent.id,
           detail: { channelId: target.id, channelName: raw },
         });
+        this.deps.memory.recordMessage({
+          id: sent.id,
+          channelId: target.id,
+          guildId: guild.id,
+          userId: message.client.user?.id ?? 'bot',
+          authorName: message.client.user?.username ?? this.deps.settings.get().identity.name,
+          role: 'assistant',
+          content: send.content,
+          isDm: false,
+        });
+        await this.deps.memory
+          .indexText('message', sent.id, send.content)
+          .catch(() => undefined);
       } catch (error) {
         this.deps.logger.warn({ err: error, channel: raw }, 'No se pudo enviar al canal');
       }
@@ -1451,6 +1520,7 @@ export class ResponseService {
 
     if (action.type === 'delete') {
       await target.delete();
+      this.deps.memory.deleteMessage(target.id);
       this.deps.memory.audit({
         actor: 'bot',
         action: 'message.self_delete',
@@ -1463,6 +1533,8 @@ export class ResponseService {
     const content = action.text.trim();
     if (!content) return null;
     await target.edit({ content, allowedMentions: { parse: [] } });
+    this.deps.memory.updateMessageContent(target.id, content);
+    await this.deps.memory.indexText('message', target.id, content).catch(() => undefined);
     this.deps.memory.audit({
       actor: 'bot',
       action: 'message.self_edit',
@@ -1672,7 +1744,9 @@ function applyResolvedMentions(text: string, mentions: Map<string, string>): str
   let output = text;
   for (const [id, name] of mentions) {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    output = output.replace(new RegExp(`@?${escaped}\\b`, 'gi'), `<@${id}>`);
+    // Solo se convierte una mención explícita (@Nombre). Sustituir el nombre
+    // suelto podía convertir palabras comunes ("sol", "al") en pings reales.
+    output = output.replace(new RegExp(`@${escaped}\\b`, 'gi'), `<@${id}>`);
   }
   return output;
 }

@@ -54,8 +54,20 @@ export function parseWhen(
 
   const iso = /^\d{4}-\d{2}-\d{2}t\d{2}:\d{2}(?::\d{2})?(?:z|[+-]\d{2}:\d{2})?$/.exec(text);
   if (iso) {
-    const at = Date.parse(input.trim());
+    // ISO sin zona: se interpreta en la zona del bot, no en la del proceso.
+    const local = /^(\d{4})-(\d{2})-(\d{2})t(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(text);
+    const at = local
+      ? zonedTimeToUtc(
+          Number(local[1]),
+          Number(local[2]),
+          Number(local[3]),
+          Number(local[4]),
+          Number(local[5]),
+          timezone,
+        )
+      : Date.parse(input.trim());
     if (Number.isNaN(at)) throw new TimeParseError('ISO invalida');
+    assertFuture(at, now);
     return { at, description: new Date(at).toISOString() };
   }
 
@@ -89,24 +101,24 @@ export function parseWhen(
   if (shortDate) {
     const current = zonedParts(now, timezone);
     let year = current.year;
-    let at = zonedTimeToUtc(
-      year,
-      Number(shortDate[2]),
-      Number(shortDate[1]),
-      Number(shortDate[3] ?? 9),
-      Number(shortDate[4] ?? 0),
-      timezone,
-    );
+    const day = Number(shortDate[1]);
+    const month = Number(shortDate[2]);
+    const hour = Number(shortDate[3] ?? 9);
+    const minute = Number(shortDate[4] ?? 0);
+    if (
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > daysInMonth(year, month) ||
+      hour > 23 ||
+      minute > 59
+    ) {
+      throw new TimeParseError('Fecha u hora inválida');
+    }
+    let at = zonedTimeToUtc(year, month, day, hour, minute, timezone);
     if (at <= now.getTime()) {
       year += 1;
-      at = zonedTimeToUtc(
-        year,
-        Number(shortDate[2]),
-        Number(shortDate[1]),
-        Number(shortDate[3] ?? 9),
-        Number(shortDate[4] ?? 0),
-        timezone,
-      );
+      at = zonedTimeToUtc(year, month, day, hour, minute, timezone);
     }
     return { at, description: new Date(at).toISOString() };
   }
@@ -176,6 +188,10 @@ function parseTime(hourText?: string, minuteText?: string): { hour: number; minu
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) return null;
   if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
   return { hour, minute };
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
 function formatTime(hour: number, minute: number): string {

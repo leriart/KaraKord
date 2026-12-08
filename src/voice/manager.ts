@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Client, Guild } from 'discord.js';
 import {
@@ -34,7 +34,7 @@ import { detectConversationMood, formatMood } from '../util/mood.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
 import { sha256 } from '../util/text.js';
 import { sleep, withTimeout } from '../util/async.js';
-import { PcmAccumulator, detectSpeech, preprocessPcm, shouldBargeIn, writeWav } from './audio.js';
+import { PcmAccumulator, computeRms, detectSpeech, preprocessPcm, shouldBargeIn, writeWav } from './audio.js';
 import { detectSpeechSilero } from './sileroVad.js';
 import { predictTurnComplete } from './smartTurn.js';
 import { isLikelyEcho } from './echo.js';
@@ -161,6 +161,8 @@ interface VoiceSession {
   lastSpokenAt?: number;
   /** Parciales de STT por hablante para confirmar barge-in real. */
   bargePartial: Map<string, string>;
+  /** Inicio de energía de voz por hablante cuando no hay STT parcial. */
+  bargeVoice: Map<string, number>;
   /** Nombres vistos en el VC, incluso después de que alguien se salga. */
   knownNames: Map<string, { names: string[]; seenAt: number }>;
 }
@@ -218,6 +220,9 @@ export class VoiceManager {
     }
     const channel = guild.channels.cache.get(channelId);
     if (!channel || !channel.isVoiceBased()) throw new Error('Canal de voz no encontrado');
+    // El canal de voz también es un canal de memoria: sin esta fila, recall,
+    // hechos y costos de la llamada quedan fuera de las consultas por guild.
+    this.deps.memory.ensureChannel(channelId, guild.id, channel.name);
 
     const connection = joinVoiceChannel({
       channelId,
@@ -263,6 +268,7 @@ export class VoiceManager {
       turnEpoch: 0,
       dmExpectations: new Map(),
       bargePartial: new Map(),
+      bargeVoice: new Map(),
       knownNames: new Map(),
     };
     this.sessions.set(guild.id, session);
@@ -276,8 +282,17 @@ export class VoiceManager {
       this.deps.metrics.counter('karakord_voice_player_errors_total');
     });
     connection.on(VoiceConnectionStatus.Disconnected, () => {
-      this.deps.logger.warn({ guildId: guild.id }, 'Conexion de voz desconectada; se limpia');
-      void this.leave(guild.id);
+      // Una desconexión puede ser transitoria. Se da margen a que el
+      // adaptador reconecte antes de destruir la sesión y sacar al bot.
+      void (async () => {
+        try {
+          await entersState(connection, VoiceConnectionStatus.Ready, 8_000);
+        } catch {
+          if (session.destroyed) return;
+          this.deps.logger.warn({ guildId: guild.id }, 'Voz no reconectó; se abandona el canal');
+          await this.leave(guild.id);
+        }
+      })();
     });
 
     const settings = this.deps.settings.get().voice;
@@ -309,6 +324,7 @@ export class VoiceManager {
     for (const timer of session.bargeTimers.values()) clearTimeout(timer);
     session.bargeTimers.clear();
     session.dmExpectations.clear();
+    session.bargeVoice.clear();
     session.speculation?.controller.abort();
     session.speculation = undefined;
     session.turnEpoch += 1;
@@ -380,6 +396,30 @@ export class VoiceManager {
     await Promise.all([...this.sessions.keys()].map((guildId) => this.leave(guildId)));
   }
 
+  /** Borra WAV temporales de utterances que quedaron tras un cierre brusco. */
+  async cleanupMedia(maxAgeMs = 7 * 24 * 60 * 60_000): Promise<number> {
+    try {
+      const files = await readdir(this.mediaDir);
+      const cutoff = Date.now() - maxAgeMs;
+      let removed = 0;
+      for (const file of files) {
+        const path = join(this.mediaDir, file);
+        try {
+          const info = await stat(path);
+          if (info.isFile() && info.mtimeMs < cutoff) {
+            await rm(path, { force: true });
+            removed += 1;
+          }
+        } catch {
+          // archivo ya borrado
+        }
+      }
+      return removed;
+    } catch {
+      return 0;
+    }
+  }
+
   isConnected(guildId: string): boolean {
     return this.sessions.has(guildId);
   }
@@ -394,6 +434,15 @@ export class VoiceManager {
     if (!session || session.destroyed) return false;
     if (enabled && !this.canListen) return false;
     session.listening = enabled;
+    if (!enabled) {
+      session.speculation?.controller.abort();
+      session.speculation = undefined;
+      for (const timer of session.bargeTimers.values()) clearTimeout(timer);
+      session.bargeTimers.clear();
+      session.bargePartial.clear();
+      session.bargeVoice.clear();
+      session.turnEpoch += 1;
+    }
     this.deps.metrics.counter('karakord_voice_listening_total', {
       enabled: enabled ? 'true' : 'false',
     });
@@ -527,7 +576,11 @@ export class VoiceManager {
     }
   }
 
-  async speakFile(guildId: string, path: string): Promise<boolean> {
+  async speakFile(
+    guildId: string,
+    path: string,
+    options: { waitForEnd?: boolean; timeoutMs?: number } = {},
+  ): Promise<boolean> {
     const session = this.sessions.get(guildId);
     if (!session) return false;
     const play = async (): Promise<boolean> => {
@@ -535,23 +588,24 @@ export class VoiceManager {
       try {
         session.player.play(createAudioResource(path, { inputType: StreamType.OggOpus }));
         await entersState(session.player, AudioPlayerStatus.Playing, 5_000);
-        const timeout = 60_000;
+        // La música se lanza y se devuelve el control: no debe bloquear una
+        // respuesta de voz durante minutos. La siguiente frase la interrumpe.
+        if (options.waitForEnd === false) return true;
+        let cleanup = (): void => undefined;
         await withTimeout(
           new Promise<void>((resolve, reject) => {
-            const onIdle = (): void => {
-              session.player.off('error', onError);
-              resolve();
-            };
-            const onError = (error: Error): void => {
+            const onIdle = (): void => resolve();
+            const onError = (error: Error): void => reject(error);
+            cleanup = (): void => {
               session.player.off(AudioPlayerStatus.Idle, onIdle);
-              reject(error);
+              session.player.off('error', onError);
             };
             session.player.once(AudioPlayerStatus.Idle, onIdle);
             session.player.once('error', onError);
           }),
-          timeout,
+          options.timeoutMs ?? 60_000,
           'reproduccion de voz',
-        );
+        ).finally(() => cleanup());
         return true;
       } catch (error) {
         this.deps.logger.warn({ err: error, guildId }, 'No se pudo reproducir audio');
@@ -785,7 +839,7 @@ export class VoiceManager {
           return { ok: false, title: track.name };
         }
       }
-      const played = await this.speakFile(guildId, target);
+      const played = await this.speakFile(guildId, target, { waitForEnd: false });
       if (played) {
         this.deps.metrics.counter('karakord_voice_music_played_total');
         this.deps.logger.info({ guildId, track: track.name }, 'Música local reproducida');
@@ -1004,7 +1058,13 @@ export class VoiceManager {
 
     if (!session.listening || !this.canListen) return;
     if (session.activeUsers.has(userId)) return;
-    if (session.processing >= VOICE_MAX_CONCURRENT_UTTERANCES) return;
+    if (session.processing >= VOICE_MAX_CONCURRENT_UTTERANCES) {
+      this.deps.logger.debug(
+        { guildId: session.guildId, userId, processing: session.processing },
+        'Voz: se descarta el turno por demasiadas transcripciones simultáneas',
+      );
+      return;
+    }
     session.activeUsers.add(userId);
     const guild = this.deps.client.guilds.cache.get(session.guildId);
     this.rememberParticipant(session, guild, userId);
@@ -1068,6 +1128,7 @@ export class VoiceManager {
       finished = true;
       const endedAt = Date.now();
       session.activeUsers.delete(userId);
+      session.bargeVoice.delete(userId);
       session.timeline.stopSpeaking(userId, endedAt);
       const streamingTranscript = liveStt
         ? liveStt.finish(this.deps.config.stt.streamingTimeoutMs ?? 1_500)
@@ -1092,6 +1153,22 @@ export class VoiceManager {
       }
       accumulator.add(chunk);
       liveStt?.write(chunk);
+      // Sin STT en streaming no hay parciales para confirmar barge-in. La
+      // energía sostenida del micrófono sirve como respaldo razonable.
+      if (
+        !liveStt &&
+        settings.bargeIn &&
+        session.player.state.status === AudioPlayerStatus.Playing
+      ) {
+        const rms = computeRms(chunk);
+        if (rms >= settings.minRms) {
+          if (!session.bargeVoice.has(userId)) {
+            session.bargeVoice.set(userId, Date.now());
+          }
+        } else if (!session.bargePartial?.get(userId)) {
+          session.bargeVoice.delete(userId);
+        }
+      }
     });
     decoder.once('end', finish);
     decoder.once('error', (error) => {
@@ -1118,9 +1195,13 @@ export class VoiceManager {
     if (session.player.state.status !== AudioPlayerStatus.Playing) return false;
     const clean = partial.replace(/\s+/g, ' ').trim();
     // "No", "oye", "espera" ya son una interrupción; los ruidos y muletillas no.
+    const energyStart = session.bargeVoice.get(userId);
+    const energySubstantive =
+      energyStart !== undefined && Date.now() - energyStart >= 450;
     const substantive =
-      clean.length >= 2 &&
-      !/^(?:eh|uh|ah|oh|hm|hmm|mmm|aja|ajam|jaja(?:ja)*)$/i.test(clean);
+      (clean.length >= 2 &&
+        !/^(?:eh|uh|ah|oh|hm|hmm|mmm|aja|ajam|jaja(?:ja)*)$/i.test(clean)) ||
+      (clean.length === 0 && energySubstantive);
     const echo = isLikelyEcho(
       clean,
       session.lastSpokenText,
@@ -1135,12 +1216,14 @@ export class VoiceManager {
     );
     session.speechEpoch += 1;
     session.turnEpoch += 1;
+    session.bargeVoice.delete(userId);
     session.player.stop(true);
     this.deps.metrics.counter('karakord_voice_barge_in_total');
     return true;
   }
 
   private scheduleBargeIn(session: VoiceSession, userId: string): void {
+    if (!this.deps.settings.get().voice.bargeIn) return;
     if (session.bargeTimers.has(userId)) return;
     if (session.player.state.status !== AudioPlayerStatus.Playing) return;
     const startedAt = Date.now();
@@ -1223,6 +1306,10 @@ export class VoiceManager {
     };
   }
 
+  private isSessionListening(session: VoiceSession): boolean {
+    return session.listening;
+  }
+
   private async waitForQuiet(
     session: VoiceSession,
     epoch: number,
@@ -1232,7 +1319,8 @@ export class VoiceManager {
     const threshold = Number.isFinite(quietMs)
       ? Math.max(200, Math.min(3_000, quietMs))
       : VOICE_TURN_QUIET_MS;
-    while (!session.destroyed) {
+    const deadline = Date.now() + 10_000;
+    while (!session.destroyed && session.listening !== false && Date.now() < deadline) {
       if (session.turnEpoch !== epoch) {
         const newer = turnId
           ? this.newerTurnsSince(session, turnId)
@@ -1472,20 +1560,21 @@ export class VoiceManager {
       this.deps.metrics.counter('karakord_voice_speculation_discarded_total');
       return null;
     }
-    // No bloquear el turno final esperando una especulación que arrancó tarde.
-    // Si en 1.2 s no está lista, se aborta y se responde por el camino normal.
+    // Se marca consumida antes de esperar: el .then de coste no debe
+    // contabilizarla como descartada si la respuesta se resuelve primero.
+    speculation.consumed = true;
     const remaining = Math.max(0, 1_200 - (Date.now() - speculation.startedAt));
     const reply = await Promise.race([
       speculation.reply,
       new Promise<null>((resolve) => setTimeout(() => resolve(null), remaining)),
     ]);
     if (!reply) {
+      speculation.consumed = false;
       speculation.controller.abort();
       if (session.speculation === speculation) session.speculation = undefined;
       this.deps.metrics.counter('karakord_voice_speculation_timeout_total');
       return null;
     }
-    speculation.consumed = true;
     if (session.speculation === speculation) session.speculation = undefined;
     if (!reply || !reply.text.trim()) {
       this.deps.metrics.counter('karakord_voice_speculation_discarded_total');
@@ -1609,6 +1698,7 @@ export class VoiceManager {
         'VAD descartó el audio pero el STT en streaming detectó voz; se procesa',
       );
     }
+    if (session.destroyed || session.listening === false) return;
     session.processing += 1;
     const sttStartedAt = Date.now();
     const wavPath = join(this.mediaDir, `${session.guildId}-${userId}-${Date.now()}.wav`);
@@ -1712,6 +1802,7 @@ export class VoiceManager {
         return;
       }
 
+      if (session.destroyed || !this.isSessionListening(session)) return;
       const query = transcript.text;
       const identity = runtime.identity;
       const aliases = [
@@ -2260,6 +2351,7 @@ export class VoiceManager {
         }
       }
       if (!reply) return;
+      if (session.destroyed || !this.isSessionListening(session)) return;
       this.deps.cost.record({
         channelId: session.channelId,
         kind: 'voice.reply',
@@ -2288,24 +2380,10 @@ export class VoiceManager {
       session.lastSpokenText = spokenReply;
       session.lastSpokenAt = Date.now();
       const botMessageId = newId('voice_bot');
-      await this.deps.memory.recordMessage({
-        id: botMessageId,
-        channelId: session.channelId,
-        guildId: session.guildId,
-        userId: this.deps.client.user?.id ?? 'bot',
-        authorName: this.deps.client.user?.username ?? this.deps.settings.get().identity.name,
-        role: 'assistant',
-        content: spokenReply,
-        createdAt: Date.now(),
-      });
-      await this.deps.memory
-        .indexText('message', botMessageId, spokenReply)
-        .catch((error: unknown) =>
-          this.deps.logger.debug({ err: error }, 'No se pudo indexar respuesta de voz'),
-        );
+      let delivered = false;
       if (!streamingHandled) {
         const botSpeechStartedAt = Date.now();
-        await this.speakText(
+        delivered = await this.speakText(
           session.guildId,
           spokenReply || 'Listo, me salgo.',
           speechPlan?.style,
@@ -2322,6 +2400,7 @@ export class VoiceManager {
         });
         session.timeline.noteBotSpeech(botSpeechStartedAtRef ?? Date.now(), Date.now());
         if (result) {
+          delivered = true;
           firstAudioMs = result.firstAudioMs;
           turnLatencyMs = result.firstAudioAt
             ? Math.max(0, result.firstAudioAt - timing.endedAt)
@@ -2330,6 +2409,23 @@ export class VoiceManager {
             this.deps.metrics.observe('karakord_voice_turn_latency_ms', turnLatencyMs);
           }
         }
+      }
+      if (delivered) {
+        await this.deps.memory.recordMessage({
+          id: botMessageId,
+          channelId: session.channelId,
+          guildId: session.guildId,
+          userId: this.deps.client.user?.id ?? 'bot',
+          authorName: this.deps.client.user?.username ?? this.deps.settings.get().identity.name,
+          role: 'assistant',
+          content: spokenReply,
+          createdAt: Date.now(),
+        });
+        void this.deps.memory
+          .indexText('message', botMessageId, spokenReply)
+          .catch((error: unknown) =>
+            this.deps.logger.debug({ err: error }, 'No se pudo indexar respuesta de voz'),
+          );
       }
       if (await leaveDecision) {
         await this.leave(session.guildId);

@@ -83,6 +83,21 @@ export class JobsRepo {
     return rows.map(mapJob);
   }
 
+  /**
+   * Recupera jobs que quedaron 'running' por un crash. Se llama al arrancar el
+   * scheduler, antes de reclamar trabajo nuevo.
+   */
+  requeueStaleRunning(olderThanMs = 10 * 60_000): number {
+    const now = Date.now();
+    const cutoff = now - Math.max(60_000, olderThanMs);
+    const result = this.db
+      .prepare(
+        "UPDATE jobs SET status = 'pending', updated_at = ? WHERE status = 'running' AND updated_at < ?",
+      )
+      .run(now, cutoff);
+    return result.changes;
+  }
+
   claim(id: string): JobRecord | null {
     const now = Date.now();
     const result = this.db
@@ -94,13 +109,15 @@ export class JobsRepo {
 
   complete(id: string): void {
     this.db
-      .prepare("UPDATE jobs SET status = 'done', last_error = NULL, updated_at = ? WHERE id = ?")
+      .prepare(
+        "UPDATE jobs SET status = 'done', last_error = NULL, updated_at = ? WHERE id = ? AND status = 'running'",
+      )
       .run(Date.now(), id);
   }
 
   fail(id: string, error: string, options: { maxAttempts?: number; retryAt?: number } = {}): void {
     const job = this.get(id);
-    if (!job) return;
+    if (!job || job.status !== 'running') return;
     const attempts = job.attempts + 1;
     const maxAttempts = options.maxAttempts ?? 3;
     const now = Date.now();

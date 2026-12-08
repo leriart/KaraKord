@@ -46,21 +46,32 @@ export async function handleDmApprovalReply(
   const normalized = message.content.trim().toLowerCase();
   const verdict = parseDmApprovalReply(normalized);
   if (!verdict) return false;
+  // Sin referencia ni código, solo se acepta un "sí"/"no" limpio. Un "ok"
+  // dentro de otra frase no debe aprobar un MD por accidente.
+  const exactVerdict = /^(si|sí|dale|aprueba|aprobado|ok|va|hazlo|no|nel|deniega|rechaza|cancela)$/i.test(
+    normalized.replace(/[!.,¡¿?]/g, '').trim(),
+  );
+  const explicitApproval =
+    /^(?:(si|sí|dale|aprueba|aprobado|ok|va|hazlo)(?:\s*(?:,|y)?\s*(?:dale|por favor|mándalo|mandalo|hazlo|ya)){0,2})$/i.test(
+      normalized.replace(/[!.,¡¿?]/g, '').trim(),
+    );
 
   let approval = null;
   const referenced = message.reference?.messageId;
   if (referenced) {
     approval = deps.memory.findDmApprovalByRequestMessage(referenced);
   }
-  if (!approval) {
-    const code = normalized.match(/[a-f0-9]{8}/)?.[0];
-    if (code) approval = deps.memory.getDmApproval(code);
+  const code = normalized.match(/[a-f0-9]{8}/)?.[0];
+  if (!approval && code) {
+    approval = deps.memory.getDmApproval(code);
   }
-  if (!approval) {
+  if (!approval && exactVerdict) {
     const pending = deps.memory.listDmApprovals('pending', 2);
     if (pending.length === 1) approval = pending[0] ?? null;
   }
   if (!approval || approval.status !== 'pending') return false;
+  // Citar el embed no convierte cualquier "ok, gracias" en una aprobación.
+  if (verdict === 'approve' && !code && !explicitApproval) return false;
 
   const name = approval.targetName ?? approval.targetUserId;
   if (verdict === 'deny') {

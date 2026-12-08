@@ -295,6 +295,18 @@ describe('ResponseService', () => {
     expect(fake.sent[0]?.options.stickers).toEqual(['123456789012345678']);
   });
 
+  it('no envía mediaOnly si el autor volvió a escribir', async () => {
+    const { responder } = build('no deberia generarse');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      stickerId: '123456789012345678',
+      mediaOnly: true,
+      beforeSend: () => false,
+    });
+    expect(outcome.sent).toBe(false);
+    expect(fake.sent).toHaveLength(0);
+  });
+
   it('crea una encuesta nativa con la directiva poll', async () => {
     const { responder } = build('[[poll: ¿Cuál prefieres? | café | té]]');
     const fake = createFakeMessage({ mentioned: true });

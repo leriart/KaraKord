@@ -929,10 +929,14 @@ export class MemoryStore {
   }
 
   messagesSince(channelId: string, since: number, limit = 500): MessageRecord[] {
+    // Los resúmenes necesitan la cola reciente, no los primeros 500 mensajes
+    // de la ventana. Se pide al revés y se devuelve en orden cronológico.
     const rows = this.db
-      .prepare('SELECT * FROM messages WHERE channel_id = ? AND created_at >= ? ORDER BY created_at ASC LIMIT ?')
+      .prepare(
+        'SELECT * FROM messages WHERE channel_id = ? AND created_at >= ? ORDER BY created_at DESC LIMIT ?',
+      )
       .all(channelId, since, limit) as MessageRow[];
-    return rows.map(mapMessage);
+    return rows.reverse().map(mapMessage);
   }
 
   messageCountSince(channelId: string, since: number): number {
@@ -957,6 +961,14 @@ export class MemoryStore {
         'INSERT INTO processed_messages(message_id, channel_id, at, verdict) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
       )
       .run(messageId, channelId, Date.now(), verdict);
+    return result.changes > 0;
+  }
+
+  /** Libera un claim si el turno no llegó a enviar nada, para poder reintentar. */
+  releaseClaim(messageId: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM processed_messages WHERE message_id = ?')
+      .run(messageId);
     return result.changes > 0;
   }
 
@@ -1134,7 +1146,13 @@ export class MemoryStore {
   }
 
   listFacts(
-    options: { userId?: string; guildId?: string; limit?: number; includeExpired?: boolean } = {},
+    options: {
+      userId?: string;
+      guildId?: string;
+      channelId?: string;
+      limit?: number;
+      includeExpired?: boolean;
+    } = {},
   ): FactRecord[] {
     const now = Date.now();
     const limit = options.limit ?? 100;
@@ -1147,6 +1165,10 @@ export class MemoryStore {
     if (options.guildId) {
       conditions.push('c.guild_id = ?');
       params.push(options.guildId);
+    }
+    if (options.channelId) {
+      conditions.push('f.channel_id = ?');
+      params.push(options.channelId);
     }
     if (!options.includeExpired) {
       conditions.push('(f.expires_at IS NULL OR f.expires_at > ?)');

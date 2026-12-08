@@ -549,6 +549,21 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 12,
+    name: 'jobs_clave_unica_solo_activos',
+    up: (db) => {
+      // La clave de un job solo debe bloquear mientras está pendiente o en
+      // ejecución. Antes, un recordatorio o intent ya terminado impedía
+      // volver a programar la misma clave.
+      db.exec(`
+        DROP INDEX IF EXISTS idx_jobs_unique_key;
+        CREATE UNIQUE INDEX idx_jobs_unique_key
+          ON jobs(type, ifnull(json_extract(payload, '$.key'), id))
+          WHERE status IN ('pending', 'running');
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {
