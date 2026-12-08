@@ -306,6 +306,42 @@ describe('agente autónomo', () => {
     expect(sent[0]?.content).toContain('shaders');
   });
 
+  it('cita el mensaje al hacer un seguimiento', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, replies } = build(
+      sent,
+      '{"thought":"cito","actions":[{"tool":"send_followup","args":{"text":"Sobre esto, se me ocurrió algo.","replyToMessageId":"123456789012345678"}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.messageId).toBe('123456789012345678');
+    expect(String(replies[0]?.content)).toContain('se me ocurrió');
+  });
+
+  it('menciona a la persona al hacer un seguimiento', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"menciono","actions":[{"tool":"send_followup","args":{"text":"¿Seguimos?","mentionUserId":"222"}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(String(sent[0]?.content)).toContain('<@222>');
+  });
+
   it('no repite el seguimiento dentro del cooldown', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const plan =
@@ -395,12 +431,15 @@ describe('agente autónomo', () => {
     });
     const context = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as {
       recent?: Array<{ id?: string; authorId?: string }>;
+      silence?: { lastMessage?: { id?: string; authorId?: string }; lastHumanMessage?: unknown };
       continuation?: { allowed?: boolean; interest?: { humanMessagesRecently?: number } };
     };
     expect(context.continuation?.allowed).toBe(true);
     expect(context.continuation?.interest?.humanMessagesRecently).toBe(0);
     expect(context.recent?.[0]?.id).toBe('bot-reply');
     expect(context.recent?.[0]?.authorId).toBe('bot');
+    expect(context.silence?.lastMessage?.id).toBe('bot-reply');
+    expect(context.silence?.lastMessage?.authorId).toBe('bot');
   });
 
   it('cita un mensaje concreto con reply_message', async () => {

@@ -188,6 +188,8 @@ Reglas:
 - Tienes iniciativa para continuar una conversación: si un tema te interesa y quedó abierto, puedes decir algo más ahora (send_followup) o programar un retome con schedule_intent. No esperes a que te escriban.
 - Si alguien dice «al rato», «luego», «más tarde», «después» o similar, tómalo como un compromiso blando: recuérdalo y programa un retome con schedule_intent en un plazo natural (1-3 horas). Si el contexto ya trae un commitment para ese tema, no dupliques.
 - Para retomar con contexto, cita el mensaje original con reply_message usando el id de recent; si conviene llamar la atención de la persona, usa send_message con mentionUserId o reply_message con ping. No menciones por defecto ni en MD. Los mensajes de recent traen id y authorId reales: úsalos para citar o mencionar sin inventar.
+- Si el contexto trae silence y el canal está tranquilo, puedes tomar la iniciativa de retomar con la última persona: cita su último mensaje con reply_message (messageId = silence.lastHumanMessage.id) o menciónala con send_message (mentionUserId = silence.lastHumanMessage.authorId). No lo hagas si el silencio es natural (se despidieron, es tarde o la charla terminó); usa criterio.
+- En send_followup también puedes citar o mencionar: usa replyToMessageId y mentionUserId si aclara a quién o a qué respondes. No cites ni menciones por rutina.
 - Si el contexto trae alreadyActed, esas herramientas ya se usaron en este turno. No vuelvas a enviar el mismo audio, sticker, GIF o meme, no repitas la reacción y no repitas la acción; si quieres aportar algo más, usa otra cosa o calla.
 - Si una herramienta devuelve error u ok=false, no la des por hecha. Dile la verdad a la persona con naturalidad, sin inventar que se envió algo.
 - Si quieres seguir hablando con alguien, hazlo por el canal donde estaban o por MD si con esa persona ya hay confianza y está autorizada. Decide tú el momento con schedule_intent; no esperes un temporizador fijo. En un MD también puedes iniciar tú la conversación cuando tengas algo que decir.
@@ -592,6 +594,38 @@ export class AgentService implements AgentToolPort {
             )
             .at(-1)
         : undefined;
+    const lastMessage = recent[recent.length - 1];
+    const lastHuman = [...recent].reverse().find((entry) => entry.role === 'user');
+    const silence = {
+      minutesSinceLastMessage: lastMessage
+        ? Math.max(0, Math.round((now - lastMessage.createdAt) / 60_000))
+        : null,
+      minutesSinceLastHuman: lastHuman
+        ? Math.max(0, Math.round((now - lastHuman.createdAt) / 60_000))
+        : null,
+      lastMessage: lastMessage
+        ? {
+            id: lastMessage.id,
+            authorId: lastMessage.userId,
+            author:
+              lastMessage.role === 'assistant'
+                ? settings.identity.name
+                : lastMessage.authorName ?? lastMessage.userId,
+            role: lastMessage.role,
+            text: truncate(lastMessage.content, 300),
+            at: new Date(lastMessage.createdAt).toISOString(),
+          }
+        : null,
+      lastHumanMessage: lastHuman
+        ? {
+            id: lastHuman.id,
+            authorId: lastHuman.userId,
+            author: lastHuman.authorName ?? lastHuman.userId,
+            text: truncate(lastHuman.content, 300),
+            at: new Date(lastHuman.createdAt).toISOString(),
+          }
+        : null,
+    };
     const timeZone = safeTimezone(
       profile?.timezone?.trim() || settings.participation.quietHours.timezone,
       this.deps.memory.timezone,
@@ -691,6 +725,7 @@ export class AgentService implements AgentToolPort {
               },
             }
           : undefined,
+      silence,
       triggerMessageId: event.messageId ?? null,
       quoted,
       addressedToOthers: event.addressedToOthers ?? [],
@@ -1744,17 +1779,66 @@ export class AgentService implements AgentToolPort {
             error: 'ya mandaste un seguimiento hace poco en este canal',
           };
         }
+        const rawReplyTo = args.replyToMessageId;
+        const rawMention = args.mentionUserId;
+        const replyToMessageId = idArg(rawReplyTo);
+        const mentionUserId = idArg(rawMention);
+        if (
+          rawReplyTo !== undefined &&
+          rawReplyTo !== null &&
+          String(rawReplyTo).trim() !== '' &&
+          !replyToMessageId
+        ) {
+          return { kind: 'write', sent: false, ok: false, error: 'replyToMessageId inválido' };
+        }
+        if (
+          rawMention !== undefined &&
+          rawMention !== null &&
+          String(rawMention).trim() !== '' &&
+          !mentionUserId
+        ) {
+          return { kind: 'write', sent: false, ok: false, error: 'mentionUserId inválido' };
+        }
+        let mentionId: string | undefined;
+        if (mentionUserId && event.guildId) {
+          const guild = this.deps.client.guilds.cache.get(event.guildId);
+          const member =
+            guild?.members.cache.get(mentionUserId) ??
+            (await guild?.members.fetch(mentionUserId).catch(() => null));
+          if (!member) {
+            return { kind: 'write', sent: false, ok: false, error: 'miembro no encontrado' };
+          }
+          mentionId = member.id;
+        }
+        const target = replyToMessageId
+          ? await channel.messages?.fetch(replyToMessageId).catch(() => null)
+          : null;
+        if (replyToMessageId && !target) {
+          return { kind: 'write', sent: false, ok: false, error: 'mensaje no encontrado' };
+        }
         // El segundo mensaje sale tras una pausa de tecleo, no pegado al
         // primero: se siente como un pensamiento que llegó después.
         const pause = Math.max(300, Number(settings.humanity.timing.segmentPauseMs) || 650);
         const typing = (channel as unknown as { sendTyping?: () => Promise<void> }).sendTyping;
         if (typeof typing === 'function') await typing.call(channel).catch(() => {});
         await sleep(pause);
-        const content = truncate(text, MAX_FOLLOWUP_TEXT);
-        const sent = await channel.send({
-          content,
-          allowedMentions: { parse: [], users: event.userId ? [event.userId] : [] },
-        });
+        let content = truncate(text, MAX_FOLLOWUP_TEXT);
+        // Si la cita ya apunta a esa persona, el reply la menciona sin
+        // duplicar el texto; si menciona a otra, se añade el mention.
+        const mentionInContent = Boolean(
+          mentionId && (!target || mentionId !== target.author?.id),
+        );
+        if (mentionInContent && mentionId && !content.includes(`<@${mentionId}>`)) {
+          content = `<@${mentionId}> ${content}`;
+        }
+        const allowedMentions = {
+          parse: [] as [],
+          users: mentionId ? [mentionId] : event.userId ? [event.userId] : [],
+          ...(target ? { repliedUser: mentionId === target.author?.id } : {}),
+        };
+        const sent = target
+          ? await target.reply({ content, allowedMentions })
+          : await channel.send({ content, allowedMentions });
         this.deps.memory.recordMessage({
           id: sent.id,
           channelId: channel.id,
@@ -1770,10 +1854,20 @@ export class AgentService implements AgentToolPort {
           actor: settings.identity.name,
           action: 'agent.send_followup',
           target: sent.id,
-          detail: { channelId: channel.id, reason: event.reason ?? event.goal },
+          detail: {
+            channelId: channel.id,
+            quotedMessageId: target?.id,
+            mentionedUserId: mentionId,
+            reason: event.reason ?? event.goal,
+          },
         });
         this.deps.metrics.counter('karakord_followup_total');
-        return { kind: 'write', sent: true, ok: true, result: { messageId: sent.id } };
+        return {
+          kind: 'write',
+          sent: true,
+          ok: true,
+          result: { messageId: sent.id, quotedMessageId: target?.id, mentionedUserId: mentionId },
+        };
       }
       case 'reply_message': {
         const targetMessageId = stringArg(args.messageId);

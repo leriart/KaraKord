@@ -456,11 +456,13 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'send_followup',
     description:
-      'Enviar un segundo mensaje breve con un pensamiento propio después de haber respondido. Úsalo solo si la conversación te interesa (por el tema o por la persona) y tienes algo nuevo que aportar; nunca para repetir, resumir o rellenar.',
+      'Enviar un segundo mensaje breve con un pensamiento propio después de haber respondido. Puedes citar el mensaje al que respondes con replyToMessageId o mencionar a la persona con mentionUserId. Úsalo solo si la conversación te interesa (por el tema o por la persona) y tienes algo nuevo que aportar; nunca para repetir, resumir o rellenar.',
     parameters: object(
       {
         text: string('Mensaje breve con la idea, pregunta o dato nuevo.'),
         channelId: string('Canal destino; por defecto el actual.'),
+        replyToMessageId: string('Mensaje que quieres citar; opcional.'),
+        mentionUserId: string('Persona a mencionar; opcional.'),
       },
       ['text'],
     ),
