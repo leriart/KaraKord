@@ -1374,7 +1374,9 @@ export async function handleMessageCreate(
       mediaFile,
       mediaOnly: decision.mediaOnly === true,
       availableEmojis,
-      quote: decision.quote === true,
+      // Si el autor está respondiendo a otra persona, citar deja claro a
+      // qué mensaje contesta el bot. Si ya le respondía a ella, no hace falta.
+      quote: decision.quote === true || (Boolean(message.reference?.messageId) && !replyToBot),
       thread: decision.thread === true,
       contentOverride: enriched.text,
       partsOverride: enriched.parts,

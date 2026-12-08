@@ -222,21 +222,30 @@ function createHarness(
 }
 
 describe('InitiativeService: consentimiento y límites', () => {
-  it('no envía sin consentimiento ni manda DMs sin dmConsent', async () => {
+  it('retoma un compromiso en su canal aunque no haya consentimiento proactivo', async () => {
     const h = createHarness({ maxPerDay: 5, maxPerUserPerDay: 5 });
-    h.data.profiles = [
-      makeProfile({ userId: 'u-cold', proactiveConsent: false }),
-      makeProfile({ userId: 'u-nodm', dmConsent: false, proactiveConsent: true }),
-    ];
+    h.data.profiles = [makeProfile({ userId: 'u-cold', proactiveConsent: false })];
     h.data.commitments = [
       makeCommitment({ id: 'c-cold', userId: 'u-cold', channelId: 'c-cold' }),
+    ];
+
+    const result = await h.service.run();
+
+    expect(result.sent).toHaveLength(1);
+    expect(h.send.channel).toHaveLength(1);
+    expect(h.send.dm).toHaveLength(0);
+  });
+
+  it('no manda DMs sin dmConsent', async () => {
+    const h = createHarness({ maxPerDay: 5, maxPerUserPerDay: 5 });
+    h.data.profiles = [makeProfile({ userId: 'u-nodm', dmConsent: false, proactiveConsent: true })];
+    h.data.commitments = [
       makeCommitment({ id: 'c-nodm', userId: 'u-nodm', channelId: undefined }),
     ];
 
     const result = await h.service.run();
 
     expect(result.sent).toHaveLength(0);
-    expect(h.send.channel).toHaveLength(0);
     expect(h.send.dm).toHaveLength(0);
   });
 

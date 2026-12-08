@@ -21,7 +21,7 @@ export interface ProfileHints {
 
 export interface CommitmentHint {
   description: string;
-  kind: 'promise' | 'open_loop' | 'follow_up';
+  kind: 'promise' | 'open_loop' | 'follow_up' | 'bot_promise';
   dueAt?: number;
   followUpAt?: number;
 }
@@ -109,13 +109,17 @@ const STYLE_PATTERNS = [
 const COMMITMENT_PATTERNS: Array<{ pattern: RegExp; kind: CommitmentHint['kind'] }> = [
   { pattern: /\bte aviso\b/i, kind: 'promise' },
   { pattern: /\bte cuento\b/i, kind: 'open_loop' },
-  { pattern: /\bmañana te (?:aviso|cuento|digo|escribo)\b/i, kind: 'promise' },
-  { pattern: /\bquedamos en\b/i, kind: 'promise' },
+  { pattern: /\bmañana te (?:aviso|cuento|digo|escribo|mando|paso)\b/i, kind: 'promise' },
+  { pattern: /\bquedamos (?:en|que)\b/i, kind: 'promise' },
   { pattern: /\bprometo\b/i, kind: 'promise' },
   { pattern: /\bme comprometo\b/i, kind: 'promise' },
   { pattern: /\bpendiente (?:de|con)\b/i, kind: 'open_loop' },
-  { pattern: /\bluego te (?:digo|cuento|aviso)\b/i, kind: 'promise' },
-  { pattern: /\bdespués te (?:digo|cuento|aviso)\b/i, kind: 'promise' },
+  { pattern: /\bluego te (?:digo|cuento|aviso|escribo|mando)\b/i, kind: 'promise' },
+  { pattern: /\bdespués te (?:digo|cuento|aviso|escribo|mando)\b/i, kind: 'promise' },
+  { pattern: /\bal rato te (?:digo|cuento|aviso|escribo|mando)\b/i, kind: 'promise' },
+  { pattern: /\bte (?:escribo|mando|busco) (?:luego|mañana|al rato|después)\b/i, kind: 'promise' },
+  { pattern: /\bte paso (?:el|la|los|las|un|una)\b/i, kind: 'promise' },
+  { pattern: /\bte tengo (?:una|un|el|la)\b/i, kind: 'open_loop' },
 ];
 
 const RELATIVE_TIME = /\ben\s+(\d{1,4})\s+(minutos?|horas?|días?|dias?|semanas?)\b/i;

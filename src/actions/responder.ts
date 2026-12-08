@@ -27,6 +27,7 @@ import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import { buildAuthorContext } from '../memory/authorContext.js';
 import { buildPersonalContext } from '../memory/personalContext.js';
+import { extractCommitments } from '../human/signals.js';
 import { collectPresence, formatPresenceContext } from './presence.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
 import { detectConversationMood, formatMood } from '../util/mood.js';
@@ -1550,6 +1551,41 @@ export class ResponseService {
       await this.deps.memory
         .indexText('message', messageIds[0] ?? `bot:${message.id}`, text.trim() ? text : '[multimedia]')
         .catch(() => undefined);
+
+      // Si ella prometió algo ("te aviso", "mañana te cuento"), queda
+      // registrado para retomarlo por su cuenta más adelante.
+      if (
+        this.deps.social &&
+        settings.humanity.relationship.enabled &&
+        settings.humanity.relationship.extraction &&
+        text.trim()
+      ) {
+        try {
+          const promises = extractCommitments(text, Date.now()).filter(
+            (entry) => entry.kind === 'promise',
+          );
+          for (const promise of promises) {
+            const open = this.deps.social.listOpenCommitments({
+              userId: authorId,
+              ...(guildId ? { guildId } : { allGuilds: true }),
+              limit: 20,
+            });
+            if (open.some((entry) => entry.description === promise.description)) continue;
+            this.deps.social.addCommitment({
+              userId: authorId,
+              guildId: guildId ?? '',
+              channelId,
+              kind: 'bot_promise',
+              description: promise.description,
+              ...(promise.dueAt ? { dueAt: promise.dueAt } : {}),
+              ...(promise.followUpAt ? { followUpAt: promise.followUpAt } : {}),
+              ...(messageIds[0] ? { sourceMessageId: messageIds[0] } : {}),
+            });
+          }
+        } catch (error) {
+          this.deps.logger.debug({ err: error, channelId }, 'No se pudo guardar la promesa');
+        }
+      }
 
       const latencyMs = Date.now() - started;
       this.deps.metrics.observe('karakord_response_latency_ms', latencyMs, {

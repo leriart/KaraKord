@@ -47,6 +47,8 @@ export interface InitiativeCommitment {
   userId: string;
   guildId?: string;
   channelId?: string | null;
+  /** 'bot_promise' cuando la promesa la hizo el propio bot. */
+  kind?: string;
   description: string;
   dueAt?: number | null;
   followUpAt?: number | null;
@@ -738,9 +740,13 @@ export class InitiativeService {
 
       const guildId = commitment.guildId ?? context.guildId;
       const profile = findProfile(context.profiles, commitment.userId, guildId, context.guildId);
-      if (!profile?.proactiveConsent) continue;
+      if (!profile) continue;
 
+      // Seguir el hilo de un compromiso en su canal no es una intromisión:
+      // la persona lo dijo ahí. El consentimiento proactivo se exige para
+      // escribir por privado o iniciar temas nuevos.
       const channelId = commitment.channelId?.trim() || undefined;
+      if (!channelId && !profile.proactiveConsent) continue;
       let delivery: InitiativeDestination;
       if (channelId) {
         delivery = 'channel';
@@ -767,6 +773,7 @@ export class InitiativeService {
       const risk = clamp01(0.18 + (1 - warmth) * 0.25 + (delivery === 'dm' ? 0.08 : 0));
       const name = cleanDisplayName(profile.displayName);
       const greetingName = name ? `, ${name}` : '';
+      const ownPromise = commitment.kind === 'bot_promise';
 
       drafts.push({
         kind: 'follow_up',
@@ -776,8 +783,10 @@ export class InitiativeService {
         channelId,
         userId: commitment.userId,
         timeZone,
-        reason: `Compromiso vencido: ${description}`,
-        fallbackText: `Oye${greetingName}, ¿cómo salió lo de «${description}»? Sin prisa, solo me acordé.`,
+        reason: ownPromise ? `Promesa propia pendiente: ${description}` : `Compromiso vencido: ${description}`,
+        fallbackText: ownPromise
+          ? `Oye${greetingName}, te debía esto: «${description}». Aquí lo tienes.`
+          : `Oye${greetingName}, ¿cómo salió lo de «${description}»? Sin prisa, solo me acordé.`,
         relevance,
         relationship: warmth,
         recency,

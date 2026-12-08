@@ -41,6 +41,20 @@ describe('señales sociales', () => {
     expect(estimateDueAt('te aviso el lunes', NOW)).toBe(NOW + 3 * 86_400_000);
   });
 
+  it('detecta promesas de continuar la charla', () => {
+    for (const phrase of [
+      'te escribo luego con lo que me digas',
+      'mañana te paso el archivo',
+      'al rato te cuento cómo salió',
+      'te aviso cuando llegue',
+      'luego te digo',
+    ]) {
+      expect(extractCommitments(phrase, NOW).length).toBeGreaterThan(0);
+    }
+    const hint = extractCommitments('mañana te paso el archivo', NOW)[0];
+    expect(hint?.followUpAt).toBeGreaterThan(NOW);
+  });
+
   it('ignora mensajes sin señales', () => {
     expect(extractProfileHints('hola, todo bien?')).toEqual({});
     expect(extractCommitments('jajaja', NOW)).toEqual([]);

@@ -93,7 +93,7 @@ describe('runtime de iniciativa', () => {
     ).toBe(true);
   });
 
-  it('no envía iniciativa si la persona no dio consentimiento', async () => {
+  it('retoma el compromiso en su canal aunque no haya consentimiento proactivo', async () => {
     env = createTestEnv();
     env.social.upsertProfile({
       userId: 'user-1',
@@ -105,6 +105,39 @@ describe('runtime de iniciativa', () => {
       userId: 'user-1',
       guildId: 'guild-1',
       channelId: 'channel-1',
+      description: 'algo pendiente',
+      followUpAt: Date.now() - 60_000,
+    });
+    env.settings.update({
+      humanity: { initiative: { enabled: true, followUps: true, maxPerDay: 2, cooldownMs: 0 } },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const runtime = createInitiativeRuntime({
+      client: buildClient(sent),
+      social: env.social,
+      memory: env.memory,
+      settings: env.settings,
+      brain: new FakeBrain('no debería'),
+      cost: new CostService(env.memory, env.settings, new Metrics()),
+      logger,
+      metrics: new Metrics(),
+    });
+    await runtime.runGuild('guild-1');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('no manda el compromiso por DM sin dmConsent', async () => {
+    env = createTestEnv();
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      proactiveConsent: true,
+      dmConsent: false,
+      memoryConsent: true,
+    });
+    env.social.addCommitment({
+      userId: 'user-1',
+      guildId: 'guild-1',
       description: 'algo pendiente',
       followUpAt: Date.now() - 60_000,
     });
