@@ -73,7 +73,7 @@ describe('TtsService', () => {
     expect(fetchCount).toBe(1);
   });
 
-  it('ajusta ElevenLabs al estilo, la velocidad y la prosodia entre trozos', async () => {
+  it('mantiene estable la voz de ElevenLabs y usa velocidad normal', async () => {
     const config = ttsConfig({
       provider: 'elevenlabs',
       elevenLabsApiKey: 'test-key',
@@ -84,6 +84,7 @@ describe('TtsService', () => {
       elevenLabsStyle: 0.3,
       elevenLabsSpeakerBoost: true,
       elevenLabsOptimize: 3,
+      elevenLabsSpeed: 1,
     });
     let url = '';
     let body: Record<string, unknown> = {};
@@ -113,10 +114,10 @@ describe('TtsService', () => {
       previous_text: 'una frase anterior',
     });
     const settings = body.voice_settings as Record<string, unknown>;
-    expect(settings.stability).toBeCloseTo(0.32);
+    expect(settings.stability).toBeCloseTo(0.4);
     expect(settings.similarity_boost).toBeCloseTo(0.8);
-    expect(settings.style).toBeCloseTo(0.48);
-    expect(settings.speed).toBeCloseTo(1.1);
+    expect(settings.style).toBeCloseTo(0.3);
+    expect(settings.speed).toBeCloseTo(1);
     expect(settings.use_speaker_boost).toBe(true);
     expect(result.provider).toBe('elevenlabs');
   });

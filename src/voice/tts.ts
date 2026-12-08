@@ -51,7 +51,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '17';
+const TTS_PIPELINE_VERSION = '18';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 /** Supertonic no acepta velocidades menores a 0.7. */
@@ -92,7 +92,7 @@ export class TtsService {
     const voice = overrideVoice ?? config.voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -305,7 +305,7 @@ export class TtsService {
             : {}),
           ...(options.nextText ? { next_text: truncate(options.nextText, 1_000) } : {}),
           voice_settings: {
-            ...elevenLabsVoiceSettings(config, options),
+            ...elevenLabsVoiceSettings(config),
           },
         }),
         signal: AbortSignal.timeout(30_000),
@@ -564,36 +564,15 @@ function clamp01(value: number): number {
 }
 
 /** Ajusta estabilidad, estilo y velocidad de ElevenLabs al tono del turno. */
-function elevenLabsVoiceSettings(
-  config: TtsConfig,
-  options: SynthesizeOptions,
-): Record<string, unknown> {
-  const style = options.style;
-  const styleBoost =
-    style === 'excited'
-      ? 0.18
-      : style === 'warm'
-        ? 0.05
-        : style === 'tired'
-          ? -0.12
-          : style === 'serious'
-            ? -0.1
-            : 0;
-  const stabilityShift =
-    style === 'excited'
-      ? -0.08
-      : style === 'warm'
-        ? 0
-        : style === 'tired'
-          ? 0.08
-          : style === 'serious'
-            ? 0.12
-            : 0;
-  const speed = Math.max(0.7, Math.min(1.2, options.speed ?? 1));
+function elevenLabsVoiceSettings(config: TtsConfig): Record<string, unknown> {
+  // La identidad de la voz debe ser estable durante toda la llamada. El
+  // estilo emocional se trabaja con prosodia/texto, no moviendo style/stability
+  // en cada turno: eso hacía que la voz pareciera cambiar de persona.
+  const speed = Math.max(0.7, Math.min(1.2, config.elevenLabsSpeed ?? 1));
   return {
-    stability: clamp01((config.elevenLabsStability ?? 0.4) + stabilityShift),
-    similarity_boost: clamp01(config.elevenLabsSimilarity ?? 0.8),
-    style: clamp01((config.elevenLabsStyle ?? 0.25) + styleBoost),
+    stability: clamp01(config.elevenLabsStability ?? 0.55),
+    similarity_boost: clamp01(config.elevenLabsSimilarity ?? 0.9),
+    style: clamp01(config.elevenLabsStyle ?? 0.35),
     use_speaker_boost: config.elevenLabsSpeakerBoost ?? true,
     speed: Number(speed.toFixed(2)),
   };

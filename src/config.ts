@@ -156,12 +156,14 @@ export const envSchema = z.object({
   KARAKORD_TTS_ELEVENLABS_API_KEY: z.string().optional(),
   KARAKORD_TTS_ELEVENLABS_VOICE_ID: z.string().optional(),
   KARAKORD_TTS_ELEVENLABS_MODEL: z.string().default('eleven_multilingual_v2'),
-  KARAKORD_TTS_ELEVENLABS_STABILITY: z.coerce.number().min(0).max(1).default(0.4),
-  KARAKORD_TTS_ELEVENLABS_SIMILARITY: z.coerce.number().min(0).max(1).default(0.8),
-  KARAKORD_TTS_ELEVENLABS_STYLE: z.coerce.number().min(0).max(1).default(0.25),
+  KARAKORD_TTS_ELEVENLABS_STABILITY: z.coerce.number().min(0).max(1).default(0.55),
+  KARAKORD_TTS_ELEVENLABS_SIMILARITY: z.coerce.number().min(0).max(1).default(0.9),
+  KARAKORD_TTS_ELEVENLABS_STYLE: z.coerce.number().min(0).max(1).default(0.35),
   KARAKORD_TTS_ELEVENLABS_SPEAKER_BOOST: boolFromEnv.default(true),
   // 0-4; 4 reduce la latencia a costa de algo de calidad.
   KARAKORD_TTS_ELEVENLABS_OPTIMIZE: z.coerce.number().int().min(0).max(4).default(3),
+  // 1.0 es la velocidad natural de ElevenLabs; no usar el 1.2 de Supertonic.
+  KARAKORD_TTS_ELEVENLABS_SPEED: z.coerce.number().min(0.7).max(1.2).default(1),
   KARAKORD_TTS_HTTP_URL: z.string().url().optional(),
   KARAKORD_TTS_HTTP_TOKEN: z.string().optional(),
   KARAKORD_TTS_HTTP_MODEL: z.string().default('tts-1'),
@@ -271,6 +273,7 @@ export interface TtsConfig {
   readonly elevenLabsStyle?: number;
   readonly elevenLabsSpeakerBoost?: boolean;
   readonly elevenLabsOptimize?: number;
+  readonly elevenLabsSpeed?: number;
   readonly edgePitch: string;
   readonly edgeRate: string;
   readonly httpUrl?: string;
@@ -575,6 +578,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       elevenLabsStyle: raw.KARAKORD_TTS_ELEVENLABS_STYLE,
       elevenLabsSpeakerBoost: raw.KARAKORD_TTS_ELEVENLABS_SPEAKER_BOOST,
       elevenLabsOptimize: raw.KARAKORD_TTS_ELEVENLABS_OPTIMIZE,
+      elevenLabsSpeed: raw.KARAKORD_TTS_ELEVENLABS_SPEED,
       edgePitch: raw.KARAKORD_TTS_EDGE_PITCH,
       edgeRate: raw.KARAKORD_TTS_EDGE_RATE,
       httpUrl: raw.KARAKORD_TTS_HTTP_URL,
