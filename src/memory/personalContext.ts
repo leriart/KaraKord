@@ -7,6 +7,8 @@ export interface PersonalContextOptions {
   currentChannelId?: string;
   /** Presupuesto de caracteres para no inflar el prompt de voz. */
   maxChars?: number;
+  /** Guilds donde la persona está presente y se permite mezclar contexto. */
+  allowedGuildIds?: ReadonlySet<string>;
   /** Nombre visible del bot, para firmar sus mensajes en el historial. */
   botName?: string;
   now?: number;
@@ -70,9 +72,15 @@ export function buildPersonalContext(
     lines.push(line);
   };
 
+  const allowedGuild = (fact: { channelId?: string }): boolean => {
+    if (!options.allowedGuildIds || !fact.channelId) return true;
+    const guildId = memory.getChannel(fact.channelId)?.guildId;
+    return !guildId || options.allowedGuildIds.has(guildId);
+  };
   const facts = memory
     .listFacts({ userId, limit: 60, includeExpired: false })
-    .filter((fact) => fact.predicate !== 'note');
+    .filter((fact) => fact.predicate !== 'note')
+    .filter(allowedGuild);
   if (facts.length > 0) {
     add('Hechos y datos:');
     for (const fact of facts.slice(0, 20)) {
@@ -89,12 +97,13 @@ export function buildPersonalContext(
     ...memory.searchUserNotes(userId, '', 8),
   ];
   for (const note of noteCandidates) {
+    if (!allowedGuild(note)) continue;
     notes.set(note.id, note.text.replace(/^\[kara:[^\]]+\]\s*/i, '').trim());
   }
   for (const note of memory.searchLegacyNotes(query, 4)) {
     // Las notas heredadas pueden pertenecer al propio bot o a otra
     // persona; en el contexto de este autor solo se incluyen las suyas.
-    if (note.subjectId !== userId) continue;
+    if (note.subjectId !== userId || !allowedGuild(note)) continue;
     notes.set(note.id, note.text.replace(/^\[kara:[^\]]+\]\s*/i, '').trim());
   }
   if (notes.size > 0) {
@@ -115,7 +124,11 @@ export function buildPersonalContext(
     .recentUserMessages(userId, 36, {
       ...(options.currentChannelId ? { excludeChannelId: options.currentChannelId } : { includeDms: false }),
     })
-    .filter((message) => !message.isDm);
+    .filter((message) => !message.isDm)
+    .filter((message) => {
+      if (!options.allowedGuildIds) return true;
+      return Boolean(message.guildId && options.allowedGuildIds.has(message.guildId));
+    });
   if (cross.length > 0) {
     add('Otros canales y servidores:');
     for (const message of cross.slice(-15)) add(messageLine(memory, message, 190, botName));
@@ -125,7 +138,13 @@ export function buildPersonalContext(
     const relevant = memory.searchUserMessages(userId, query, 20);
     if (relevant.length > 0) {
       const seen = new Set([...dms, ...cross].map((message) => message.id));
-      const fresh = relevant.filter((message) => !seen.has(message.id)).slice(0, 12);
+      const fresh = relevant
+        .filter((message) => !seen.has(message.id))
+        .filter((message) => {
+          if (!options.allowedGuildIds || message.isDm) return true;
+          return Boolean(message.guildId && options.allowedGuildIds.has(message.guildId));
+        })
+        .slice(0, 12);
       if (fresh.length > 0) {
         add('Recuerdos relevantes para este turno:');
         for (const message of fresh.slice(0, 10)) add(messageLine(memory, message, 220, botName));

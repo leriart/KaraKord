@@ -81,5 +81,15 @@ describe('memoria personal entre contextos', () => {
     expect(context).toContain('cumpleaños');
     expect(context).toContain('Prefiere que le digan Alex');
     expect(context).not.toContain('secreto privado');
+
+    const restricted = buildPersonalContext(env.memory, 'u-1', {
+      query: 'Toby',
+      currentChannelId: 'voice-1',
+      allowedGuildIds: new Set(['guild-1']),
+      maxChars: 6_000,
+    });
+    expect(restricted).toContain('Toby');
+    expect(restricted).not.toContain('Project Zomboid');
+    expect(restricted).not.toContain('Casa de Matt');
   });
 });

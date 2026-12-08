@@ -2342,19 +2342,30 @@ export class VoiceManager {
       const authorContext = canRemember
         ? buildAuthorContext(this.deps.memory, userId, session.guildId, session.channelId)
         : undefined;
+      const allowedGuildIds = new Set<string>([session.guildId]);
+      for (const candidateGuild of this.deps.client.guilds.cache.values()) {
+        if (candidateGuild.members.cache.has(userId)) allowedGuildIds.add(candidateGuild.id);
+      }
       const personalContext = canRemember
         ? buildPersonalContext(this.deps.memory, userId, {
             query,
             // El historial del VC ya viaja como turnos reales; no se repite
             // aquí para no inflar el prompt ni desplazar la llamada actual.
             currentChannelId: session.channelId,
+            allowedGuildIds,
             maxChars: 4_200,
             botName: this.deps.settings.get().identity.name,
           })
         : undefined;
       const globalContext = (() => {
         if (this.deps.social && !this.deps.social.canRememberGlobally(userId)) return undefined;
-        const facts = this.deps.memory.listGlobalFacts(userId, 10);
+        const facts = this.deps.memory
+          .listGlobalFacts(userId, 10)
+          .filter((fact) => {
+            if (!fact.channelId) return true;
+            const factGuild = this.deps.memory.getChannel(fact.channelId)?.guildId;
+            return !factGuild || allowedGuildIds.has(factGuild);
+          });
         return facts.length > 0 ? facts.map((fact) => `- ${fact.text}`).join('\n') : undefined;
       })();
       const moodSignal = detectConversationMood([

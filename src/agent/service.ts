@@ -601,6 +601,7 @@ export class AgentService implements AgentToolPort {
     const memoryAllowed = event.userId
       ? this.deps.social.canRemember(event.userId, guildKey)
       : true;
+    const allowedGuildIds = this.allowedGuildIdsFor(event.userId, event.guildId);
     const profile = event.userId && memoryAllowed
       ? this.deps.social.getProfileForContext(event.userId, guildKey)
       : null;
@@ -609,6 +610,7 @@ export class AgentService implements AgentToolPort {
         ? buildPersonalContext(this.deps.memory, event.userId, {
             query: event.goal ?? event.reason ?? '',
             ...(event.channelId ? { currentChannelId: event.channelId } : {}),
+            allowedGuildIds,
             maxChars: 4_500,
             botName: settings.identity.name,
           })
@@ -803,11 +805,12 @@ export class AgentService implements AgentToolPort {
       availableVoiceChannels: this.listAvailableVoiceChannels(guild ?? null, event.userId),
       availableGuilds: guild
         ? undefined
-        : [...this.deps.client.guilds.cache.values()].map((candidate) => ({
-            id: candidate.id,
-            name: candidate.name,
-          })),
-      voiceStatus: this.voiceStatusContext(guild ?? null, settings.agent.allowVoice),
+        : event.userId
+          ? [...this.deps.client.guilds.cache.values()]
+              .filter((candidate) => candidate.members.cache.has(event.userId as string))
+              .map((candidate) => ({ id: candidate.id, name: candidate.name }))
+          : [],
+      voiceStatus: this.voiceStatusContext(guild ?? null, settings.agent.allowVoice, event.userId),
       humanState: memoryAllowed
         ? this.deps.humanState?.summary({
             guildId: event.guildId,
@@ -1020,7 +1023,11 @@ export class AgentService implements AgentToolPort {
             limit: 12,
             includeExpired: false,
           }),
-          ...this.deps.memory.listGlobalFacts(userId, 8),
+          ...this.deps.memory.listGlobalFacts(userId, 8).filter((fact) => {
+            if (!fact.channelId) return true;
+            const factGuild = this.deps.memory.getChannel(fact.channelId)?.guildId;
+            return !factGuild || this.allowedGuildIdsFor(userId, event.guildId).has(factGuild);
+          }),
         ].filter(
           (fact, index, all) => all.findIndex((candidate) => candidate.id === fact.id) === index,
         );
@@ -1131,7 +1138,14 @@ export class AgentService implements AgentToolPort {
       }
       case 'search_notes': {
         const query = stringArg(args.query) ?? '';
-        const notes = this.deps.memory.searchLegacyNotes(query, 5);
+        const notes = this.deps.memory
+          .searchLegacyNotes(query, 8)
+          .filter((note) => {
+            if (note.subjectId === event.userId) return true;
+            if (!event.guildId || !note.channelId) return false;
+            return this.deps.memory.getChannel(note.channelId)?.guildId === event.guildId;
+          })
+          .slice(0, 5);
         return {
           kind: 'read',
           value: {
@@ -1177,7 +1191,8 @@ export class AgentService implements AgentToolPort {
             value.messages = this.deps.memory
               .searchMessages(query, {
                 guildId: event.guildId,
-                channelId: admin ? stringArg(args.channelId) : event.channelId,
+                channelId:
+                  event.guildId && admin ? stringArg(args.channelId) : event.channelId,
                 limit,
               })
               .map((message) => ({
@@ -1428,9 +1443,23 @@ export class AgentService implements AgentToolPort {
         if (targetId && !this.deps.social.canRemember(targetId, event.guildId ?? '')) {
           return { kind: 'write', sent: false, ok: false, error: 'sin consentimiento de memoria' };
         }
+        const requestedChannelId = stringArg(args.channelId);
+        if (requestedChannelId && requestedChannelId !== event.channelId) {
+          const guild = event.guildId
+            ? this.deps.client.guilds.cache.get(event.guildId)
+            : null;
+          if (!guild?.channels.cache.has(requestedChannelId)) {
+            return {
+              kind: 'write',
+              sent: false,
+              ok: false,
+              error: 'solo puedo anotar en canales del servidor actual',
+            };
+          }
+        }
         const thought = this.deps.humanState.noteThought({
           guildId: event.guildId,
-          channelId: stringArg(args.channelId) ?? event.channelId,
+          channelId: requestedChannelId ?? event.channelId,
           userId: targetId,
           text,
           motive: stringArg(args.motive),
@@ -1479,7 +1508,20 @@ export class AgentService implements AgentToolPort {
         return { kind: 'write', sent: false, ok: true, result: state };
       }
       case 'group_snapshot': {
-        const channelId = stringArg(args.channelId) ?? event.channelId;
+        const requestedChannelId = stringArg(args.channelId);
+        let channelId = event.channelId;
+        if (requestedChannelId && requestedChannelId !== event.channelId) {
+          const guild = event.guildId
+            ? this.deps.client.guilds.cache.get(event.guildId)
+            : null;
+          if (!guild?.channels.cache.has(requestedChannelId)) {
+            return {
+              kind: 'read',
+              value: { error: 'solo puedo mirar canales del servidor actual' },
+            };
+          }
+          channelId = requestedChannelId;
+        }
         if (!channelId) {
           return { kind: 'read', value: { error: 'falta channelId' } };
         }
@@ -2923,7 +2965,7 @@ export class AgentService implements AgentToolPort {
         const guild = this.resolveVoiceGuild(event, args);
         return {
           kind: 'read',
-          value: this.voiceStatusContext(guild, settings.agent.allowVoice),
+          value: this.voiceStatusContext(guild, settings.agent.allowVoice, event.userId),
         };
       }
       default:
@@ -2931,16 +2973,32 @@ export class AgentService implements AgentToolPort {
     }
   }
 
+  /** Guilds where the speaker is present; base for isolation. */
+  private allowedGuildIdsFor(userId?: string, currentGuildId?: string): Set<string> {
+    const ids = new Set<string>();
+    if (currentGuildId) ids.add(currentGuildId);
+    if (userId) {
+      for (const candidate of this.deps.client.guilds.cache.values()) {
+        if (candidate.members.cache.has(userId)) ids.add(candidate.id);
+      }
+    }
+    return ids;
+  }
+
   private resolveVoiceGuild(event: AgentEvent, args: Record<string, unknown> = {}): Guild | null {
     const client = this.deps.client;
     if (event.guildId) return client.guilds.cache.get(event.guildId) ?? null;
+    const allowed = (candidate: Guild): boolean =>
+      Boolean(event.userId && candidate.members.cache.has(event.userId));
 
     const requestedGuildId = stringArg(args.guildId) ?? stringArg(args.guild);
     if (requestedGuildId) {
       const byId = client.guilds.cache.get(requestedGuildId);
-      if (byId) return byId;
+      if (byId && allowed(byId)) return byId;
       const byName = [...client.guilds.cache.values()].find(
-        (candidate) => candidate.name.toLowerCase() === requestedGuildId.toLowerCase(),
+        (candidate) =>
+          allowed(candidate) &&
+          candidate.name.toLowerCase() === requestedGuildId.toLowerCase(),
       );
       if (byName) return byName;
     }
@@ -2948,6 +3006,7 @@ export class AgentService implements AgentToolPort {
     const requestedChannelId = stringArg(args.channelId);
     if (requestedChannelId) {
       for (const candidate of client.guilds.cache.values()) {
+        if (!allowed(candidate)) continue;
         const channel = candidate.channels.cache.get(requestedChannelId);
         if (
           channel &&
@@ -2963,6 +3022,7 @@ export class AgentService implements AgentToolPort {
     if (requestedChannelName) {
       const matches: Guild[] = [];
       for (const candidate of client.guilds.cache.values()) {
+        if (!allowed(candidate)) continue;
         const channel = [...candidate.channels.cache.values()].find(
           (entry) =>
             typeof (entry as { isVoiceBased?: () => boolean }).isVoiceBased === 'function' &&
@@ -2976,12 +3036,13 @@ export class AgentService implements AgentToolPort {
 
     if (event.userId) {
       for (const candidate of client.guilds.cache.values()) {
+        if (!allowed(candidate)) continue;
         if (candidate.voiceStates.cache.get(event.userId)?.channelId) return candidate;
       }
     }
 
-    const connected = [...client.guilds.cache.values()].filter((candidate) =>
-      this.deps.voice?.isConnected(candidate.id),
+    const connected = [...client.guilds.cache.values()].filter(
+      (candidate) => allowed(candidate) && this.deps.voice?.isConnected(candidate.id),
     );
     return connected.length === 1 ? connected[0] : null;
   }
@@ -3024,6 +3085,7 @@ export class AgentService implements AgentToolPort {
         .slice(0, 50);
     }
 
+    if (!userId) return [];
     const rows: Array<{
       id: string;
       name: string;
@@ -3033,6 +3095,7 @@ export class AgentService implements AgentToolPort {
       userInChannel: boolean;
     }> = [];
     for (const candidateGuild of this.deps.client.guilds.cache.values()) {
+      if (!candidateGuild.members.cache.has(userId)) continue;
       const userChannelId = userId
         ? candidateGuild.voiceStates.cache.get(userId)?.channelId
         : undefined;
@@ -3055,7 +3118,11 @@ export class AgentService implements AgentToolPort {
       .slice(0, 40);
   }
 
-  private voiceStatusContext(guild: Guild | null, allowVoice: boolean) {
+  private voiceStatusContext(
+    guild: Guild | null,
+    allowVoice: boolean,
+    userId?: string,
+  ) {
     const voice = this.deps.voice;
     if (!voice) {
       return {
@@ -3068,7 +3135,14 @@ export class AgentService implements AgentToolPort {
         allowVoice,
       };
     }
-    const sessions = [...this.deps.client.guilds.cache.values()]
+    const allowedGuilds = guild
+      ? [guild]
+      : userId
+        ? [...this.deps.client.guilds.cache.values()].filter((candidate) =>
+            candidate.members.cache.has(userId),
+          )
+        : [];
+    const sessions = allowedGuilds
       .filter((candidate) => voice.isConnected(candidate.id))
       .map((candidate) => ({
         guildId: candidate.id,

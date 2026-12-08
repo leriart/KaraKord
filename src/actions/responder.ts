@@ -226,6 +226,13 @@ export class ResponseService {
     const held = (): boolean => options.shouldHold?.() === true;
     const personalMemoryAllowed =
       !this.deps.social || this.deps.social.canRemember(authorId, guildId ?? '');
+    // Solo se puede mezclar contexto de servidores donde el autor está
+    // presente. Un guild del que no es miembro queda fuera del prompt.
+    const allowedGuildIds = new Set<string>();
+    if (guildId) allowedGuildIds.add(guildId);
+    for (const candidateGuild of message.client.guilds.cache.values()) {
+      if (candidateGuild.members.cache.has(authorId)) allowedGuildIds.add(candidateGuild.id);
+    }
     const recall = personalMemoryAllowed
       ? await this.deps.memory.recall({
           query: content,
@@ -317,7 +324,13 @@ export class ResponseService {
         : undefined;
     const globalContext = (() => {
       if (this.deps.social && !this.deps.social.canRememberGlobally(authorId)) return undefined;
-      const facts = this.deps.memory.listGlobalFacts(authorId, 10);
+      const facts = this.deps.memory
+        .listGlobalFacts(authorId, 10)
+        .filter((fact) => {
+          if (!fact.channelId) return true;
+          const factGuild = this.deps.memory.getChannel(fact.channelId)?.guildId;
+          return !factGuild || allowedGuildIds.has(factGuild);
+        });
       if (facts.length === 0) return undefined;
       return facts.map((fact) => '- ' + fact.text).join('\n');
     })();
@@ -325,7 +338,14 @@ export class ResponseService {
       ...history.slice(-8).map((entry) => entry.content),
       content,
     ]);
-    const noteHits = this.deps.memory.searchLegacyNotes(content, 3);
+    const noteHits = this.deps.memory
+      .searchLegacyNotes(content, 6)
+      .filter((note) => {
+        if (note.subjectId === authorId) return true;
+        if (!guildId || !note.channelId) return false;
+        return this.deps.memory.getChannel(note.channelId)?.guildId === guildId;
+      })
+      .slice(0, 3);
     const legacyNotes =
       noteHits.length > 0
         ? noteHits
@@ -364,6 +384,7 @@ export class ResponseService {
         ? buildPersonalContext(this.deps.memory, authorId, {
             query: content,
             ...(isDM ? {} : { currentChannelId: channelId }),
+            allowedGuildIds,
             maxChars: 5_200,
             botName: this.deps.settings.get().identity.name,
           })
