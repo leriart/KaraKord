@@ -339,7 +339,7 @@ async function main(): Promise<void> {
           channelId: input.channelId,
           userId: input.userId,
           goal:
-            'Revisa la conversación: si la persona no respondió a tu último mensaje y la charla te interesa, decide ahora si insistir una vez con un mensaje breve que retome el tema o pregunte algo concreto. Si vas a insistir, manda el mensaje en este turno con send_message o reply_message; no programes otro chequeo ni otro schedule_intent. Si ya respondió, si el silencio es natural o si ya insististe, no_action.',
+            'Revisa la conversación: si la persona no respondió a tu último mensaje y la charla te interesa, decide ahora si insistir una vez con un mensaje breve que retome el tema o pregunte algo concreto. Si vas a insistir, manda el mensaje en este turno con send_message o reply_message; no programes otro chequeo ni otro schedule_intent. Un cierre juguetón o un cumplido no es un final definitivo: si la charla fue cálida, retómala por defecto. Si ya respondió, si hay un cierre claro o si ya insististe, no_action.',
           reason: 'chequeo de conversación',
           conversationCheck: true,
           replyMessageId: input.replyMessageId,
@@ -587,7 +587,7 @@ async function main(): Promise<void> {
           userId: candidate.partnerId,
           autonomous: true,
           goal:
-            `Estás en un MD con ${who}. Tienes la oportunidad de retomar o continuar la conversación en privado, como harías en un canal. Mira el historial reciente y la memoria de esa persona. Si quedó un tema abierto o alguien dijo que seguían al rato, retomalo con naturalidad. Si tú hablaste al final y la persona no respondió, decide si insistir una vez con un mensaje breve; no lo hagas si el silencio es natural. Puedes escribir con send_message (userId o el canal actual), mandar 2-3 mensajes seguidos con send_consecutive, o programar otro momento con schedule_intent. Si algo te recordó a esa persona, puedes anotarlo con note_thought. Si no hay nada valioso que aportar, usa no_action; no repitas ni interrumpas.`,
+            `Estás en un MD con ${who}. Tienes la oportunidad de retomar o continuar la conversación en privado, como harías en un canal. Mira el historial reciente y la memoria de esa persona. Si quedó un tema abierto o alguien dijo que seguían al rato, retomalo con naturalidad. Si tú hablaste al final y la persona no respondió, decide si insistir una vez con un mensaje breve; un cierre juguetón no es un final definitivo, pero no insistas si el silencio es natural. Puedes escribir con send_message (userId o el canal actual), mandar 2-3 mensajes seguidos con send_consecutive, o programar otro momento con schedule_intent. Si algo te recordó a esa persona, puedes anotarlo con note_thought. Si no hay nada valioso que aportar, usa no_action; no repitas ni interrumpas.`,
           reason: 'pulso de iniciativa (MD)',
         })
         .catch((error: unknown) => {
@@ -639,7 +639,7 @@ async function main(): Promise<void> {
         userId: candidate.userId,
         autonomous: true,
         goal:
-          'Tienes la oportunidad de tomar la iniciativa. Revisa la conversación reciente, la memoria y quién está en voz. Decide con criterio si quieres iniciar o continuar una conversación, en texto o en voz. Si quedó un tema abierto o alguien dijo que seguían al rato, retomalo; puedes citar el mensaje original o mencionar a la persona si aclara el contexto. Si tú hablaste al final y la persona no respondió, decide si insistir una vez con un mensaje breve; no lo hagas si el silencio es natural. Puedes usar send_message, send_consecutive, reply_message, voice_join, voice_speak, voice_listen, list_voice, voice_status o schedule_intent. Si hace tiempo que no revisas tu estado, consulta get_human_state o get_human_report, actualiza tu energía con set_energy y guarda una reflexión breve con save_reflection. Si algo te recordó a alguien, usa note_thought o recall_moments para tener un motivo real. Si no hay algo valioso que aportar, usa no_action; no interrumpas ni repitas.',
+          'Tienes la oportunidad de tomar la iniciativa. Revisa la conversación reciente, la memoria y quién está en voz. Decide con criterio si quieres iniciar o continuar una conversación, en texto o en voz. Si quedó un tema abierto o alguien dijo que seguían al rato, retomalo; puedes citar el mensaje original o mencionar a la persona si aclara el contexto. Si tú hablaste al final y la persona no respondió, decide si insistir una vez con un mensaje breve; un cierre juguetón no es un final definitivo, pero no insistas si el silencio es natural. Puedes usar send_message, send_consecutive, reply_message, voice_join, voice_speak, voice_listen, list_voice, voice_status o schedule_intent. Si hace tiempo que no revisas tu estado, consulta get_human_state o get_human_report, actualiza tu energía con set_energy y guarda una reflexión breve con save_reflection. Si algo te recordó a alguien, usa note_thought o recall_moments para tener un motivo real. Si no hay algo valioso que aportar, usa no_action; no interrumpas ni repitas.',
         reason: 'pulso de iniciativa',
       }).catch((error: unknown) => {
         logger.debug({ err: error, guildId: guild.id }, 'Pulso de iniciativa falló');
