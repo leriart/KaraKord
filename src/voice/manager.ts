@@ -2047,6 +2047,7 @@ export class VoiceManager {
           '\n- Si varias personas hablan, no repitas lo que ya dijo otra: suma algo nuevo o reacciona a lo último. Si el turno actual no te apunta directamente, puedes responder al hilo completo sin atribuir palabras.' +
           '\n- Si alguien avisó que te mandaba algo por privado y el MD ya aparece en el panorama, puedes comentarlo con naturalidad; no leas el mensaje entero en voz alta ni reveles datos privados.' +
           '\n- No atribuyas a esta persona lo que dijeron otros participantes. Si no entendiste algo, pide que lo repita en vez de inventar.' +
+          '\n- Si el pedido nombra a otra persona, no lo tomes como tuyo: no salgas del VC, no hables ni ejecutes acciones que iban dirigidas a ella.' +
           '\n- No aclares que eres una IA ni hables de tu funcionamiento salvo que te lo pregunten directamente.' +
           kindHint +
           '\nSi te piden salir, colgar o irte del VC, incluye [[leave]] en tu respuesta.',
