@@ -55,7 +55,6 @@ import {
   classifyUserUtterance,
   describeBotMood,
   isBackchannelTranscript,
-  shouldBackchannel,
 } from './humanity.js';
 import { planVoiceDelivery, type VoicePlan } from './delivery.js';
 import {
@@ -75,6 +74,17 @@ import type { AgentToolPort } from '../agent/port.js';
 import { MEME_TEMPLATES } from '../actions/memes.js';
 import { listGuildStickers } from '../actions/stickers.js';
 
+/**
+ * Señales de que el turno puede necesitar una herramienta. No decide la
+ * respuesta: solo evita cargar el bucle de tools en charla casual, donde la
+ * velocidad importa más que un dato que el modelo ya tiene en contexto.
+ */
+const VOICE_TOOL_HINT_RE = /(?:https?:\/\/|www\.|\b(?:busca|buscá|buscame|búscame|google|internet|noticias?|clima|precio|cuánto cuesta|cuanto cuesta|traduce|traducir|quién es|quien es|qué es|que es|cuándo|cuando|dónde|donde|meme|sticker|gif|imagen|foto|manda|envía|envia|publica|pon|reproduce|música|musica|canción|cancion|play|pausa|siguiente|cola|volumen|encuesta|vota|recuérdame|recuerdame|recordatorio|avísame|avisame|agenda|recuerda|acuérdate|acuerdate|qué hablamos|que hablamos|qué te dije|que te dije|guarda|anota|memoria|salte|salir|colgar|desconéctate|desconectate|vete|quiénes están|quienes estan|quién está|quien esta|presentes|integrantes|miembros|roles|canales)\b)/iu;
+
+export function looksLikeVoiceToolRequest(query: string): boolean {
+  return VOICE_TOOL_HINT_RE.test(query);
+}
+
 export const VOICE_FOLLOW_COOLDOWN_MS = 10_000;
 export const VOICE_GREET_COOLDOWN_MS = 60_000;
 /** Tiempo que se tolera un solapamiento antes de ceder el turno (barge-in). */
@@ -83,11 +93,6 @@ export const VOICE_BARGE_IN_GRACE_MS = 250;
 export const VOICE_TURN_QUIET_MS = 900;
 /** Cada cuánto se evalúa si conviene seguir en la llamada. */
 const VOICE_PRESENCE_CHECK_MS = 5 * 60_000;
-/** Espera antes de soltar una muletilla mientras la persona habla. */
-const VOICE_BACKCHANNEL_DELAY_MS = 1_500;
-/** No repetir muletillas demasiado seguido. */
-const VOICE_BACKCHANNEL_COOLDOWN_MS = 12_000;
-const VOICE_BACKCHANNEL_PHRASES = ['ya', 'dale'] as const;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
 /** Fallback si la configuración no define el silencio de cierre. */
@@ -174,11 +179,6 @@ interface VoiceSession {
   maxTimer?: NodeJS.Timeout;
   /** Evaluación periódica de si conviene seguir en la llamada. */
   presenceTimer?: NodeJS.Timeout;
-  /** Muletilla de escucha programada mientras habla una persona. */
-  backchannelTimer?: NodeJS.Timeout;
-  backchannelForUserId?: string;
-  lastBackchannelAt?: number;
-  lastBackchannelPhrase?: string;
   speakingListener: (userId: string) => void;
   speakingEndListener: (userId: string) => void;
   /** Timers de barge-in a la espera de confirmar que el hablante sigue. */
@@ -375,7 +375,6 @@ export class VoiceManager {
     if (session.idleTimer) clearTimeout(session.idleTimer);
     if (session.maxTimer) clearTimeout(session.maxTimer);
     if (session.presenceTimer) clearTimeout(session.presenceTimer);
-    if (session.backchannelTimer) clearTimeout(session.backchannelTimer);
     for (const timer of session.bargeTimers.values()) clearTimeout(timer);
     session.bargeTimers.clear();
     session.dmExpectations.clear();
@@ -1216,8 +1215,6 @@ export class VoiceManager {
       member?.displayName ?? member?.user?.username ?? userId,
       speakingStartedAt,
     );
-    this.scheduleBackchannel(session, userId);
-
     const voiceIdentity = this.deps.settings.get().identity;
     const hotwords = [
       voiceIdentity.name,
@@ -1418,90 +1415,10 @@ export class VoiceManager {
       session.timeline.stopSpeaking(userId, Date.now());
     }
     session.bargePartial?.delete(userId);
-    if (session.backchannelTimer && session.backchannelForUserId === userId) {
-      clearTimeout(session.backchannelTimer);
-      session.backchannelTimer = undefined;
-      session.backchannelForUserId = undefined;
-    }
     const timer = session.bargeTimers.get(userId);
     if (!timer) return;
     clearTimeout(timer);
     session.bargeTimers.delete(userId);
-  }
-
-  /**
-   * Programa una muletilla de escucha si la persona sigue hablando. Suena
-   * despues de un margen corto, no pisa al bot y no interrumpe momentos
-   * serios. Es solo acompanamiento, no una respuesta.
-   */
-  private scheduleBackchannel(session: VoiceSession, userId: string): void {
-    const settings = this.deps.settings.get();
-    if (!settings.voice.backchannels || !this.canSpeak) return;
-    if (session.backchannelTimer) return;
-    const guild = this.deps.client.guilds.cache.get(session.guildId);
-    const botId = this.deps.client.user?.id;
-    let humans = 0;
-    for (const state of guild?.voiceStates.cache.values() ?? []) {
-      if (state.channelId !== session.channelId || state.id === botId) continue;
-      const member = state.member ?? guild?.members.cache.get(state.id);
-      if (!member?.user?.bot) humans += 1;
-    }
-    const lastTurn = session.timeline.recentTurns(1)[0];
-    const allowed = shouldBackchannel({
-      now: Date.now(),
-      groupSize: humans,
-      ...(session.lastBackchannelAt ? { lastBackchannelAt: session.lastBackchannelAt } : {}),
-      ...(session.lastSpokenAt ? { lastBotSpeechAt: session.lastSpokenAt } : {}),
-      botSpeaking: session.player.state.status === AudioPlayerStatus.Playing,
-      ...(lastTurn?.kind ? { lastKind: lastTurn.kind } : {}),
-      cooldownMs: VOICE_BACKCHANNEL_COOLDOWN_MS,
-    });
-    if (!allowed) return;
-    session.backchannelForUserId = userId;
-    session.backchannelTimer = setTimeout(() => {
-      session.backchannelTimer = undefined;
-      session.backchannelForUserId = undefined;
-      if (session.destroyed) return;
-      if (session.player.state.status === AudioPlayerStatus.Playing) return;
-      if (session.processing > 0) return;
-      if (!session.timeline.activeSpeakers().some((speaker) => speaker.userId === userId)) {
-        return;
-      }
-      const options = VOICE_BACKCHANNEL_PHRASES.filter(
-        (phrase) => phrase !== session.lastBackchannelPhrase,
-      );
-      const phrase = options[Math.floor(Math.random() * options.length)];
-      if (!phrase) return;
-      const startedAt = Date.now();
-      void this.deps.tts
-        .synthesize(phrase, undefined, { style: 'warm', volume: '-6dB' })
-        .then((audio) =>
-          this.speakFile(session.guildId, audio.path, {
-            waitForEnd: false,
-            timeoutMs: 5_000,
-          }).then((played) => {
-            if (!played) return;
-            session.lastBackchannelAt = Date.now();
-            session.lastBackchannelPhrase = phrase;
-            session.timeline.noteBotSpeech(
-              startedAt,
-              Date.now() + Math.max(0, audio.durationMs),
-            );
-            this.deps.metrics.counter('karakord_voice_backchannels_total');
-            this.deps.logger.debug(
-              { guildId: session.guildId, userId, phrase },
-              'Muletilla de escucha reproducida',
-            );
-          }),
-        )
-        .catch((error: unknown) => {
-          this.deps.logger.debug(
-            { err: error, guildId: session.guildId },
-            'No se pudo reproducir la muletilla de escucha',
-          );
-        });
-    }, VOICE_BACKCHANNEL_DELAY_MS);
-    session.backchannelTimer.unref?.();
   }
 
   /**
@@ -1518,6 +1435,7 @@ export class VoiceManager {
     // Un ruidito, una risa o una muletilla no es un turno que deba cancelar
     // una respuesta. Solo cuentan los turnos con texto sustantivo o dirigidos.
     const newer = (index >= 0 ? turns.slice(index + 1) : turns.slice(-3)).filter((entry) => {
+      if (entry.role === 'bot') return false;
       if (entry.addressed) return true;
       if (entry.kind === 'backchannel') return false;
       const text = entry.text.replace(/\s+/g, ' ').trim();
@@ -1581,11 +1499,11 @@ export class VoiceManager {
    */
   private observePartial(session: VoiceSession, userId: string, text: string): void {
     if (!this.deps.settings.get().voice.streaming) return;
-    // Con herramientas, la respuesta necesita el turno completo (busquedas,
-    // medios); no se especula con una version sin resultados.
-    if (this.agent) return;
-    if (this.deps.config.stt.streamingProvider !== 'sherpa') return;
     const clean = text.replace(/\s+/g, ' ').trim();
+    // Si el parcial ya pide una herramienta, no se especula: la respuesta
+    // necesita el turno completo y los resultados. En charla casual sí.
+    if (this.agent && looksLikeVoiceToolRequest(clean)) return;
+    if (this.deps.config.stt.streamingProvider !== 'sherpa') return;
     // Sherpa suele devolver parciales sin puntuación. Esperar el signo final
     // hacía que la respuesta especulativa casi nunca arrancara; con 7+ caracteres
     // ya hay contexto suficiente para adelantar el LLM y descartarlo si cambia.
@@ -1698,6 +1616,7 @@ export class VoiceManager {
       ...history.slice(-6).map((entry) => entry.content),
       text,
     ]);
+    const callContext = this.buildCallContext(session, guild, userId);
     const messages = buildDiscordMessages({
       authorId: userId,
       authorName,
@@ -1710,6 +1629,7 @@ export class VoiceManager {
       isMentioned: true,
       replyToBot: false,
       history,
+      situation: callContext,
       historyWindow: 8,
       persona: runtime.identity,
       botName: runtime.identity.name,
@@ -1765,6 +1685,12 @@ export class VoiceManager {
   ): Promise<BrainReply | null> {
     const speculation = session.speculation;
     if (!speculation || speculation.userId !== userId) return null;
+    if (this.agent && looksLikeVoiceToolRequest(query)) {
+      speculation.controller.abort();
+      if (session.speculation === speculation) session.speculation = undefined;
+      this.deps.metrics.counter('karakord_voice_speculation_discarded_total');
+      return null;
+    }
     const before = normalizeSpeculation(speculation.text);
     const after = normalizeSpeculation(query);
     // La especulación puede haber nacido de un parcial cortado ("No, revisa lo
@@ -2162,25 +2088,32 @@ export class VoiceManager {
       // risa, pero puede tener curiosidad y sumarse cuando aporta.
       let respond = addressed && !addressedToOther;
       if (!respond && !backchannel) {
-        const judged = await this.decideVoiceParticipation(session, {
-          speakerId: userId,
-          speakerName: authorName,
-          query,
-          kind,
-          humanParticipants,
-          addressed,
-          soloCall,
-          addressedToOther,
-          respondToAll: voiceSettings.respondToAll,
-        });
-        if (judged.failed) {
-          respond = fallbackRespond;
-        } else if (judged.action === 'speak') {
+        // En 1:1 no hace falta otro viaje al modelo para decidir si habla:
+        // la persona ya está hablando con ella y el coste de dudar se nota.
+        // En grupo sí se consulta al jurado para no interrumpir charlas ajenas.
+        if (soloCall && !addressedToOther) {
           respond = true;
-          this.deps.logger.debug(
-            { userId, reason: judged.reason },
-            'El jurado de voz decidio hablar',
-          );
+        } else {
+          const judged = await this.decideVoiceParticipation(session, {
+            speakerId: userId,
+            speakerName: authorName,
+            query,
+            kind,
+            humanParticipants,
+            addressed,
+            soloCall,
+            addressedToOther,
+            respondToAll: voiceSettings.respondToAll,
+          });
+          if (judged.failed) {
+            respond = fallbackRespond;
+          } else if (judged.action === 'speak') {
+            respond = true;
+            this.deps.logger.debug(
+              { userId, reason: judged.reason },
+              'El jurado de voz decidio hablar',
+            );
+          }
         }
       }
       if (!respond) {
@@ -2292,7 +2225,7 @@ export class VoiceManager {
         this.deps.social?.getRelationshipForContext(userId, session.guildId) ?? null;
       const recall = await this.deps.memory.recall({
         query,
-        topK: Math.min(4, this.deps.settings.get().memory.recallTopK),
+        topK: Math.min(3, this.deps.settings.get().memory.recallTopK),
         minConfidence: this.deps.settings.get().memory.minConfidence,
         scope: 'guild',
         channelId: session.channelId,
@@ -2303,23 +2236,20 @@ export class VoiceManager {
       const voiceChannel = guild?.channels.cache.get(session.channelId) as
         | { name?: string }
         | undefined;
-      const recentVoiceHistory = this.deps.memory.recentMessages(session.channelId, 12);
-      const recentGuildHistory = this.deps.memory.recentGuildMessages(session.guildId, 12);
-      const historyById = new Map<string, (typeof recentVoiceHistory)[number]>();
-      for (const entry of [...recentGuildHistory, ...recentVoiceHistory]) {
-        if (entry.id === turn.id) continue;
-        historyById.set(entry.id, entry);
-      }
-      const history = [...historyById.values()]
-        .sort((a, b) => a.createdAt - b.createdAt)
-        .slice(-16)
+      // El historial de la llamada manda: si se mezclaba con los últimos
+      // mensajes del guild, una conversación activa en otro canal podía
+      // desplazar lo que se acababa de decir en voz.
+      const recentVoiceHistory = this.deps.memory.recentMessages(session.channelId, 24);
+      const history = recentVoiceHistory
+        .filter((entry) => entry.id !== turn.id)
         .map((entry) => ({
           ...entry,
           authorName:
             entry.role === 'assistant'
               ? entry.authorName
               : (guild?.members.cache.get(entry.userId)?.displayName ?? entry.authorName),
-        }));
+        }))
+        .slice(-16);
       const authorMessages = history
         .filter((entry) => entry.role === 'user' && entry.userId === userId)
         .slice(-12)
@@ -2333,10 +2263,10 @@ export class VoiceManager {
       const personalContext = canRemember
         ? buildPersonalContext(this.deps.memory, userId, {
             query,
-            // En llamada también se incluye el historial de este VC: si la
-            // persona pregunta por algo dicho hace varios minutos, no debe
-            // depender solo de los últimos 12 mensajes del prompt.
-            maxChars: 5_200,
+            // El historial del VC ya viaja como turnos reales; no se repite
+            // aquí para no inflar el prompt ni desplazar la llamada actual.
+            currentChannelId: session.channelId,
+            maxChars: 4_200,
             botName: this.deps.settings.get().identity.name,
           })
         : undefined;
@@ -2373,9 +2303,9 @@ export class VoiceManager {
         now,
         timeZone,
         botName: runtime.identity.name,
-        maxTurns: 12,
-        maxDirectMessages: 6,
-        maxChars: 2_200,
+        maxTurns: 8,
+        maxDirectMessages: 4,
+        maxChars: 1_800,
       });
       const textContext = this.buildTextChannelsContext(session);
       const situation = [callContext, panorama, textContext].filter(Boolean).join('\n\n');
@@ -2403,7 +2333,7 @@ export class VoiceManager {
         isMentioned: true,
         replyToBot: false,
         history,
-        historyWindow: 12,
+        historyWindow: 16,
         situation,
         guildContext,
         recallContext: recall.context,
@@ -2474,6 +2404,8 @@ export class VoiceManager {
           '\n- Si la persona está triste, enojada o hablando de algo serio, baja el humor y acompaña. Si está jugando o bromeando, sigue el juego sin pasarte de rosca.' +
           '\n- Usa su nombre solo cuando sea natural; no lo repitas en cada frase.' +
           '\n- El panorama de la llamada trae hora, quién habló y cuándo. Úsalo para seguir el hilo entre varias personas y responde a la última intervención relevante, no a una vieja.' +
+          '\n- El contexto trae quiénes están presentes ahora y qué hacen (hablando, muteados, escuchando). Úsalo para dirigirte a la persona correcta y no atribuir a una lo que dijo otra.' +
+          '\n- El historial de la llamada incluye lo que tú misma dijiste antes. Úsalo para no repetirte, retomar lo pendiente y mantener el hilo; no inventes lo que no está ahí.' +
           '\n- Si varias personas hablan, no repitas lo que ya dijo otra: suma algo nuevo o reacciona a lo último. Si el turno actual no te apunta directamente, puedes responder al hilo completo sin atribuir palabras.' +
           '\n- Si alguien avisó que te mandaba algo por privado y el MD ya aparece en el panorama, puedes comentarlo con naturalidad; no leas el mensaje entero en voz alta ni reveles datos privados.' +
           '\n- No atribuyas a esta persona lo que dijeron otros participantes. Si no entendiste algo, pide que lo repita en vez de inventar.' +
@@ -2501,10 +2433,12 @@ export class VoiceManager {
           '\nSi te piden salir, colgar o irte del VC, incluye [[leave]] en tu respuesta.',
       };
 
-      const voiceTools =
-        this.agent?.voiceTools?.() ??
-        (this.agent?.replyTools().filter((tool) => tool.function.name !== 'send_voice_note') ??
-          []);
+      const toolTurn = Boolean(this.agent && looksLikeVoiceToolRequest(query));
+      const voiceTools = toolTurn
+        ? (this.agent?.voiceTools?.() ??
+          this.agent?.replyTools().filter((tool) => tool.function.name !== 'send_voice_note') ??
+          [])
+        : [];
       if (messages[0] && voiceTools.some((tool) => tool.function.name === 'send_media')) {
         const catalogs = [`Plantillas de meme validas: ${MEME_TEMPLATES.join(', ')}.`];
         const stickers = guild ? await listGuildStickers(guild).catch(() => []) : [];
@@ -2688,6 +2622,7 @@ export class VoiceManager {
       let delivered = false;
       if (!streamingHandled) {
         const botSpeechStartedAt = Date.now();
+        botSpeechStartedAtRef = botSpeechStartedAt;
         delivered = await this.speakText(
           session.guildId,
           spokenReply || 'Listo, me salgo.',
@@ -2716,12 +2651,26 @@ export class VoiceManager {
         }
       }
       if (delivered) {
+        const botUserId = this.deps.client.user?.id ?? 'bot';
+        const botName =
+          this.deps.client.user?.username ?? this.deps.settings.get().identity.name;
+        if (spokenReply.trim()) {
+          session.timeline.recordTurn({
+            id: botMessageId,
+            speakerId: botUserId,
+            speakerName: botName,
+            text: spokenReply,
+            startedAt: botSpeechStartedAtRef ?? Date.now(),
+            endedAt: Date.now(),
+            role: 'bot',
+          });
+        }
         await this.deps.memory.recordMessage({
           id: botMessageId,
           channelId: session.channelId,
           guildId: session.guildId,
-          userId: this.deps.client.user?.id ?? 'bot',
-          authorName: this.deps.client.user?.username ?? this.deps.settings.get().identity.name,
+          userId: botUserId,
+          authorName: botName,
           role: 'assistant',
           content: spokenReply,
           createdAt: Date.now(),
@@ -2826,7 +2775,9 @@ export class VoiceManager {
     const textChannelId = this.voiceTextChannelId(session);
     const settings = this.deps.settings.get();
     const offered = new Set((request.tools ?? []).map((tool) => tool.function.name));
-    const maxRounds = Math.max(1, Math.min(6, settings.agent.maxSteps || 3));
+    // En voz se acota el bucle: tres rondas alcanzan para leer, actuar y
+    // cerrar; más pasos se sienten como silencio en una llamada.
+    const maxRounds = Math.max(1, Math.min(3, settings.agent.maxSteps || 3));
     const maxCallsPerRound = 4;
     const maxDeliveries = Math.max(1, Math.min(2, settings.agent.maxMessagesPerRun || 1));
     const seen = new Set<string>();
@@ -2968,24 +2919,49 @@ export class VoiceManager {
           };
         }
       | undefined;
-    const participantsById = new Map<
+    const activeSpeakers = new Set(
+      session.timeline.activeSpeakers().map((speaker) => speaker.userId),
+    );
+    const participants = new Map<
       string,
-      { id: string; displayName?: string; user?: { username?: string; bot?: boolean } }
+      {
+        id: string;
+        name: string;
+        speaking: boolean;
+        muted: boolean;
+        deafened: boolean;
+        streaming: boolean;
+      }
     >();
     for (const member of voiceChannel?.members?.values() ?? []) {
-      if (!member.user?.bot) participantsById.set(member.id, member);
+      if (member.user?.bot) continue;
+      participants.set(member.id, {
+        id: member.id,
+        name: member.displayName ?? member.user?.username ?? member.id,
+        speaking: activeSpeakers.has(member.id),
+        muted: false,
+        deafened: false,
+        streaming: false,
+      });
     }
     // `channel.members` puede no estar poblado; los voiceStates sí reflejan
-    // quién está conectado en este momento.
+    // quién está conectado, si está muteado o si está transmitiendo.
     for (const state of guild.voiceStates.cache.values()) {
       if (state.channelId !== session.channelId) continue;
       if (state.id === this.deps.client.user?.id) continue;
       const member = state.member ?? guild.members.cache.get(state.id);
-      if (member && !member.user.bot && !participantsById.has(member.id)) {
-        participantsById.set(member.id, member);
-      }
+      if (member?.user.bot) continue;
+      const knownName = session.knownNames.get(state.id)?.names[0];
+      participants.set(state.id, {
+        id: state.id,
+        name: member?.displayName ?? member?.user.username ?? knownName ?? state.id,
+        speaking: activeSpeakers.has(state.id),
+        muted: Boolean(state.selfMute || state.serverMute),
+        deafened: Boolean(state.selfDeaf || state.serverDeaf),
+        streaming: Boolean(state.streaming),
+      });
     }
-    const people = [...participantsById.values()].slice(0, 8);
+    const people = [...participants.values()].slice(0, 16);
     const facts = this.deps.memory.listFacts({ guildId: session.guildId, limit: 100 });
     const factsBySubject = new Map<string, string[]>();
     for (const fact of facts) {
@@ -2998,27 +2974,43 @@ export class VoiceManager {
       `Servidor: ${guild.name}`,
       `Canal de voz: ${voiceChannel?.name ?? session.channelId}`,
     ];
-    const participantLines = people.map((member) => {
-      const name = member.displayName ?? member.user?.username ?? member.id;
-      const profile = this.deps.social?.getProfileForContext(member.id, session.guildId);
-      const details: string[] = [];
-      if (profile?.interests?.length) details.push(`intereses: ${profile.interests.join(', ')}`);
-      if (profile?.dislikes?.length) details.push(`no le gusta: ${profile.dislikes.join(', ')}`);
-      if (profile?.notes) details.push(`notas: ${profile.notes}`);
-      const known = factsBySubject.get(member.id) ?? [];
-      if (known.length > 0) details.push(`datos: ${known.slice(0, 3).join(' | ')}`);
-      return `- ${name}${member.id === speakerId ? ' (turno actual)' : ''}: ${details.join('; ') || 'sin datos guardados'}`;
-    });
-    if (participantLines.length > 0) {
-      lines.push('Participantes:', ...participantLines);
+    if (people.length > 0) {
+      lines.push(`Personas presentes ahora (${people.length}):`);
+      for (const person of people) {
+        const status = person.speaking
+          ? 'hablando'
+          : person.deafened
+            ? 'sordo'
+            : person.muted
+              ? 'muteado'
+              : person.streaming
+                ? 'transmitiendo'
+                : 'escuchando';
+        const profile = this.deps.social?.getProfileForContext(person.id, session.guildId);
+        const details: string[] = [];
+        if (profile?.interests?.length) {
+          details.push(`intereses: ${profile.interests.slice(0, 3).join(', ')}`);
+        }
+        if (profile?.dislikes?.length) {
+          details.push(`no le gusta: ${profile.dislikes.slice(0, 2).join(', ')}`);
+        }
+        if (profile?.notes) details.push(`notas: ${truncate(profile.notes, 120)}`);
+        const known = factsBySubject.get(person.id) ?? [];
+        if (known.length > 0) details.push(`datos: ${known.slice(0, 2).join(' | ')}`);
+        lines.push(
+          `- ${person.name} (ID ${person.id})${person.id === speakerId ? ' [turno actual]' : ''}: ${status}${details.length > 0 ? `; ${details.join('; ')}` : ''}`,
+        );
+      }
+    } else {
+      lines.push('No hay otros humanos en el canal ahora.');
     }
-    const participantIds = new Set(people.map((member) => member.id));
+    const participantIds = new Set(people.map((person) => person.id));
     const otherFacts = facts
       .filter((fact) => fact.subjectId && !participantIds.has(fact.subjectId))
-      .slice(0, 6)
+      .slice(0, 4)
       .map((fact) => `- ${fact.text}`);
     if (otherFacts.length > 0) lines.push('Otros datos del servidor:', ...otherFacts);
-    return lines.join('\n').slice(0, 1_800);
+    return lines.join('\n').slice(0, 2_400);
   }
 
   private resetIdle(session: VoiceSession): void {

@@ -19,6 +19,8 @@ export interface VoiceTurnInput {
   addressed?: boolean;
   /** Clasificación del utterance (ver `humanity.ts`), por ejemplo "question". */
   kind?: string;
+  /** Quién produjo el turno. Los turnos del bot no cuentan como actividad humana. */
+  role?: 'human' | 'bot';
 }
 
 export interface VoiceTurn {
@@ -30,6 +32,7 @@ export interface VoiceTurn {
   endedAt: number;
   addressed?: boolean;
   kind?: string;
+  role: 'human' | 'bot';
 }
 
 export interface VoiceDirectMessageInput {
@@ -127,6 +130,7 @@ export class VoiceTimeline {
       text: clampText(input.text, TURN_TEXT_LIMIT),
       startedAt: input.startedAt,
       endedAt: input.endedAt,
+      role: input.role === 'bot' ? 'bot' : 'human',
     };
     if (input.addressed !== undefined) turn.addressed = input.addressed;
     if (input.kind !== undefined) turn.kind = input.kind;
@@ -136,7 +140,7 @@ export class VoiceTimeline {
     if (this.turns.length > this.maxTurns) {
       this.turns = this.turns.slice(-this.maxTurns);
     }
-    this.noteHumanActivity(turn.endedAt);
+    if (turn.role !== 'bot') this.noteHumanActivity(turn.endedAt);
     return { ...turn };
   }
 

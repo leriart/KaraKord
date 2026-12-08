@@ -412,21 +412,6 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
-    name: 'voice_backchannel',
-    description:
-      'Hacer un sonido corto de acompañamiento en el canal de voz: una risa o un suspiro. Úsalo para sonar presente sin robar el turno.',
-    reply: true,
-    parameters: object({
-      kind: {
-        type: 'string',
-        enum: ['jaja', 'sigh'],
-        description: 'Tipo de backchannel.',
-      },
-      channelId: string('Canal de voz; por defecto el actual.'),
-      guildId: string('Servidor, necesario en MD.'),
-    }),
-  },
-  {
     name: 'send_message',
     description:
       'Enviar un mensaje a un canal o iniciar un MD con una persona autorizada. Usa userId para MD y mentionUserId para mencionar en un canal.',

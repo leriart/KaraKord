@@ -224,6 +224,34 @@ describe('VoiceTimeline', () => {
     ]);
   });
 
+  it('incluye los turnos del bot sin contar como actividad humana', () => {
+    const now = at(20, 0, 10);
+    const timeline = new VoiceTimeline({ now: () => now });
+    timeline.recordTurn({
+      id: 'humano',
+      speakerId: 'ana',
+      speakerName: 'Ana',
+      text: 'hola',
+      startedAt: at(19, 58, 55),
+      endedAt: at(19, 59, 0),
+    });
+    timeline.recordTurn({
+      id: 'bot',
+      speakerId: 'bot',
+      speakerName: 'KaraKord',
+      text: 'respuesta del bot',
+      startedAt: at(20, 0, 4),
+      endedAt: at(20, 0, 5),
+      role: 'bot',
+    });
+
+    expect(timeline.recentTurns().map((turn) => turn.role)).toEqual(['human', 'bot']);
+    // El turno del bot no reinicia el silencio humano.
+    expect(timeline.silenceMs(now)).toBe(70_000);
+    const panorama = timeline.describePanorama({ now, timeZone: 'UTC' });
+    expect(panorama).toContain('KaraKord: respuesta del bot');
+  });
+
   it('describe un panorama determinista con horas, hablantes y MD', () => {
     const now = at(20, 15, 30);
     const timeline = new VoiceTimeline({ now: () => now });

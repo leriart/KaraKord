@@ -1223,47 +1223,6 @@ describe('agente autónomo', () => {
     expect(names).toContain('send_media');
   });
 
-  it('reproduce un backchannel corto en la llamada', async () => {
-    const sent: Array<Record<string, unknown>> = [];
-    const voice = fakeVoice();
-    voice.setConnected(true);
-    const { agent } = build(
-      sent,
-      '{"thought":"acompaño","actions":[{"tool":"voice_backchannel","args":{"kind":"jaja"}}]}',
-      undefined,
-      { voice: voice as unknown as VoiceManager },
-    );
-    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
-    await agent.run({
-      type: 'after_reply',
-      guildId: 'guild-1',
-      channelId: 'channel-1',
-      userId: 'user-1',
-    });
-    expect(voice.spoken).toContain('Jaja.');
-  });
-
-  it('rechaza las muletillas retiradas del canal de voz', async () => {
-    const sent: Array<Record<string, unknown>> = [];
-    const voice = fakeVoice();
-    voice.setConnected(true);
-    const { agent } = build(
-      sent,
-      '{"thought":"acompaño","actions":[{"tool":"voice_backchannel","args":{"kind":"mmm"}}]}',
-      undefined,
-      { voice: voice as unknown as VoiceManager },
-    );
-    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
-    await agent.run({
-      type: 'after_reply',
-      guildId: 'guild-1',
-      channelId: 'channel-1',
-      userId: 'user-1',
-    });
-    expect(voice.spoken).not.toContain('Mmm.');
-    expect(voice.spoken).not.toContain('Claro.');
-  });
-
   it('envía una nota de voz real con send_voice_note', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const tts: AgentTtsPort = {
@@ -1416,6 +1375,7 @@ describe('agente autónomo', () => {
     expect(names).not.toContain('send_message');
     expect(names).not.toContain('send_voice_note');
     expect(names).not.toContain('voice_join');
+    expect(names).not.toContain('voice_backchannel');
   });
 
   it('expone las herramientas humanas al modelo', () => {

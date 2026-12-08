@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Metrics } from '../src/observability/metrics.js';
 import { logger } from '../src/logger.js';
-import { VoiceManager } from '../src/voice/manager.js';
+import { looksLikeVoiceToolRequest, VoiceManager } from '../src/voice/manager.js';
 import { VoiceTimeline } from '../src/voice/timeline.js';
 
 function fakeManager(options: { brain?: unknown; judgeBrain?: unknown } = {}): {
@@ -36,7 +36,7 @@ function fakeManager(options: { brain?: unknown; judgeBrain?: unknown } = {}): {
     client: client as never,
     brain: (options.brain ?? {}) as never,
     judgeBrain: options.judgeBrain as never,
-    memory: {} as never,
+    memory: { listFacts: () => [] } as never,
     settings: {
       get: () => ({
         voice: { dmAnnounce: true, ttsEnabled: true },
@@ -57,6 +57,7 @@ function fakeManager(options: { brain?: unknown; judgeBrain?: unknown } = {}): {
     destroyed: false,
     timeline: new VoiceTimeline(),
     dmExpectations: new Map<string, number>(),
+    knownNames: new Map(),
     bargeTimers: new Map(),
     transcribing: 0,
     turnEpoch: 0,
@@ -66,6 +67,27 @@ function fakeManager(options: { brain?: unknown; judgeBrain?: unknown } = {}): {
 }
 
 describe('VoiceManager: puente de MD y expectativa', () => {
+  it('detecta los turnos que pueden necesitar herramientas', () => {
+    expect(looksLikeVoiceToolRequest('busca el precio del dólar')).toBe(true);
+    expect(looksLikeVoiceToolRequest('mándame un sticker')).toBe(true);
+    expect(looksLikeVoiceToolRequest('https://example.com')).toBe(true);
+    expect(looksLikeVoiceToolRequest('¿cómo estás?')).toBe(false);
+  });
+
+  it('incluye a las personas presentes en el contexto de la llamada', () => {
+    const { manager, session } = fakeManager();
+    const guild = (
+      manager as unknown as { deps: { client: { guilds: { cache: Map<string, unknown> } } } }
+    ).deps.client.guilds.cache.get('g1');
+    const context = (
+      manager as unknown as {
+        buildCallContext: (session: unknown, guild: unknown, speakerId: string) => string;
+      }
+    ).buildCallContext(session, guild, 'u1');
+    expect(context).toContain('Personas presentes ahora (1)');
+    expect(context).toContain('u1');
+    expect(context).toContain('[turno actual]');
+  });
   it('registra un MD en el timeline de la llamada donde está el autor', async () => {
     const { manager, session } = fakeManager();
     const notified = await manager.observeDirectMessage({

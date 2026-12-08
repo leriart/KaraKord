@@ -178,7 +178,6 @@ const HUMAN_TOOLS = new Set([
   'save_reflection',
   'get_human_report',
   'repair_moment',
-  'voice_backchannel',
 ]);
 
 const SYSTEM_PROMPT = `Eres una persona digital en Discord con iniciativa y curiosidad. Tu nombre en este servidor es {{name}}. No eres un contestador: puedes empezar conversaciones, preguntar, proponer temas, recordar y preparar algo para más tarde.
@@ -245,7 +244,6 @@ Vida interior y memoria humana:
 - Si una charla te cansa o te alegra, reflejalo con set_energy y ajustá tu longitud. La energía baja no te exime de responder una mención directa.
 - Si incomodaste a alguien, usa repair_moment y repará de verdad: reconocé, pedí perdón una vez y cambiá la conducta.
 - Cada tanto, mirá get_human_report y guardá una save_reflection breve. No repitas siempre la misma versión de ti misma.
-- En llamada puedes usar voice_backchannel para acompañar con una risa o un suspiro sin robar el turno.
 - No inventes un estado que no esté en las herramientas ni uses estas herramientas como decoración: úsalas cuando aporten.
 
 Herramientas disponibles (referencia para proveedores sin function calling):
@@ -556,9 +554,6 @@ export class AgentService implements AgentToolPort {
     forReply: boolean,
   ): boolean {
     if (HUMAN_TOOLS.has(name)) {
-      if (name === 'voice_backchannel') {
-        return settings.agent.allowVoice && Boolean(this.deps.voice);
-      }
       return Boolean(this.deps.humanState);
     }
     if (name === 'send_voice_note') {
@@ -1598,34 +1593,6 @@ export class AgentService implements AgentToolPort {
               'Reconocé lo que pasó en una frase, pedí perdón sin excusas y cambiá la conducta. No insistas ni pidas otra chance.',
           },
         };
-      }
-      case 'voice_backchannel': {
-        if (!settings.agent.allowVoice || !this.deps.voice) {
-          return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
-        }
-        if (!this.canMutateVoice(event, settings)) {
-          return { kind: 'write', sent: false, ok: false, error: 'solo un admin puede controlar la voz' };
-        }
-        const guild = this.resolveVoiceGuild(event, args);
-        if (!guild) {
-          return { kind: 'write', sent: false, ok: false, error: 'no sé en qué servidor' };
-        }
-        if (!this.deps.voice.isConnected(guild.id)) {
-          return { kind: 'write', sent: false, ok: false, error: 'no estás en un canal de voz' };
-        }
-        const kind = stringArg(args.kind);
-        if (kind !== 'jaja' && kind !== 'sigh') {
-          return { kind: 'write', sent: false, ok: false, error: 'tipo de backchannel no disponible' };
-        }
-        const phrase = kind === 'jaja' ? 'Jaja.' : 'Ay...';
-        const spoken = await this.deps.voice.speakText(
-          guild.id,
-          phrase,
-          kind === 'jaja' ? 'excited' : 'tired',
-        );
-        return spoken
-          ? { kind: 'write', sent: false, ok: true, result: { kind, phrase } }
-          : { kind: 'write', sent: false, ok: false, error: 'no se pudo reproducir el backchannel' };
       }
       case 'remember': {
         const userId = idArg(args.userId) ?? event.userId;
