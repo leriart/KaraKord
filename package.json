@@ -24,7 +24,8 @@
     "import:memories": "tsx scripts/import-memories.ts",
     "reindex": "tsx scripts/reindex-facts.ts",
     "verify": "bash scripts/verify.sh",
-    "reset-password": "tsx scripts/reset-password.ts"
+    "reset-password": "tsx scripts/reset-password.ts",
+    "reindex:embeddings": "tsx scripts/reindex-embeddings.ts"
   },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",
