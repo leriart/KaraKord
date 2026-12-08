@@ -1,15 +1,19 @@
-![KaraKord](docs/assets/banner.svg)
+<p align="center">
+  <img src="docs/assets/banner.png" alt="KaraKord" width="100%">
+</p>
 
-# KaraKord
+<h1 align="center">KaraKord</h1>
 
-**Una persona digital para Discord.** Bot autocontenido en Node.js y TypeScript, con memoria real, voz, visión, herramientas de agente y un dashboard completo para operarlo sin tocar archivos.
+<p align="center"><strong>Una persona digital para Discord.</strong> Bot autocontenido en Node.js y TypeScript, con memoria real, voz, visión, herramientas de agente y un dashboard completo para operarlo sin tocar archivos.</p>
 
-[![CI](https://github.com/leriart/KaraKord/actions/workflows/ci.yml/badge.svg)](https://github.com/leriart/KaraKord/actions)
-[![Node 22+](https://img.shields.io/badge/node-22%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![discord.js](https://img.shields.io/badge/discord.js-v14-5865f2?logo=discord.js&logoColor=white)](https://discord.js.org)
-[![License MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
-[![Security policy](https://img.shields.io/badge/security-policy-7c5cff)](SECURITY.md)
+<p align="center">
+  <a href="https://github.com/leriart/KaraKord/actions"><img src="https://github.com/leriart/KaraKord/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-22%2B-339933?logo=node.js&logoColor=white" alt="Node 22+"></a>
+  <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white" alt="TypeScript"></a>
+  <a href="https://discord.js.org"><img src="https://img.shields.io/badge/discord.js-v14-5865f2?logo=discord.js&logoColor=white" alt="discord.js"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="License MIT"></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-policy-7c5cff" alt="Security policy"></a>
+</p>
 
 > **Standalone.** No incluye una persona fija ni datos de una instalación concreta.
 > Tú defines la identidad, la personalidad, los límites y los recuerdos.
@@ -136,7 +140,7 @@ El panel incluye:
 - **Voz:** TTS, STT, llamadas y música.
 - **Seguridad, logs, auditoría y playground.**
 
-El dashboard escucha en `127.0.0.1` por defecto. No lo expongas a Internet sin TLS y proxy inverso.
+El dashboard escucha en `127.0.0.1:8787` por defecto. No lo expongas a Internet sin TLS y proxy inverso.
 
 ## Inicio rápido
 
@@ -156,7 +160,7 @@ El dashboard escucha en `127.0.0.1` por defecto. No lo expongas a Internet sin T
 
 ```bash
 git clone https://github.com/leriart/KaraKord.git
-cd Karakord
+cd KaraKord
 npm ci
 cp .env.example .env
 ```
@@ -230,7 +234,7 @@ O un proxy inverso con TLS, autenticación y allowlist de IPs.
 
 ## Seguridad y privacidad
 
-- Dashboard en `127.0.0.1` por defecto.
+- Dashboard en `127.0.0.1:8787` por defecto.
 - Secretos cifrados; nunca se escriben en logs.
 - CSRF, sesiones con caducidad, roles y 2FA.
 - Allowlists de guilds, DMs y canales.
@@ -283,7 +287,7 @@ src/
 ## Calidad y pruebas
 
 - TypeScript estricto, ESM y Node 22.
-- Más de 500 pruebas con vitest: dashboard, memoria, agente, participación, visión, medios, voz, presencia y seguridad.
+- Más de 650 pruebas con vitest: dashboard, memoria, agente, participación, visión, medios, voz, presencia y seguridad.
 - Evaluación de recall con umbral mínimo.
 - Scripts de carga y soak para latencia y memoria.
 
