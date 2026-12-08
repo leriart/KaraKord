@@ -272,8 +272,14 @@ export class TtsService {
   private async elevenLabs(text: string, config: TtsConfig, voice: string): Promise<Buffer> {
     if (!config.elevenLabsApiKey) throw new Error('Falta KARAKORD_TTS_ELEVENLABS_API_KEY');
     const voiceId = config.elevenLabsVoiceId ?? voice;
+    // /stream empieza a devolver audio antes de terminar la síntesis: menos
+    // latencia percibida en llamadas aunque aquí se espere el buffer completo.
+    const params = new URLSearchParams({
+      output_format: 'opus_48000_64',
+      optimize_streaming_latency: String(config.elevenLabsOptimize ?? 3),
+    });
     const response = await this.fetchImpl(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=opus_48000_64`,
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?${params.toString()}`,
       {
         method: 'POST',
         headers: {
@@ -284,12 +290,20 @@ export class TtsService {
         body: JSON.stringify({
           text,
           model_id: config.elevenLabsModel,
-          voice_settings: { stability: 0.45, similarity_boost: 0.75 },
+          voice_settings: {
+            stability: config.elevenLabsStability ?? 0.4,
+            similarity_boost: config.elevenLabsSimilarity ?? 0.8,
+            style: config.elevenLabsStyle ?? 0.25,
+            use_speaker_boost: config.elevenLabsSpeakerBoost ?? true,
+          },
         }),
         signal: AbortSignal.timeout(30_000),
       },
     );
-    if (!response.ok) throw new Error(`ElevenLabs HTTP ${response.status}`);
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(`ElevenLabs HTTP ${response.status}: ${detail.slice(0, 300)}`);
+    }
     return Buffer.from(await response.arrayBuffer());
   }
 
