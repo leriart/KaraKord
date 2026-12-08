@@ -1375,6 +1375,28 @@ describe('agente autónomo', () => {
     );
   });
 
+  it('expone herramientas de agente para voz sin las de texto', () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '{"thought":"no aporta","actions":[]}');
+    env.settings.update({
+      agent: {
+        enabled: true,
+        autonomy: true,
+        allowMedia: true,
+        allowVoice: true,
+        allowWeb: true,
+      },
+      search: { enabled: true },
+    });
+    const names = agent.voiceTools().map((tool) => tool.function.name);
+    expect(names).toEqual(
+      expect.arrayContaining(['web_search', 'search_memory', 'send_media', 'voice_leave']),
+    );
+    expect(names).not.toContain('send_message');
+    expect(names).not.toContain('send_voice_note');
+    expect(names).not.toContain('voice_join');
+  });
+
   it('expone las herramientas humanas al modelo', () => {
     const sent: Array<Record<string, unknown>> = [];
     const { agent } = build(sent, '{"thought":"no aporta","actions":[]}');

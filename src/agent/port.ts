@@ -20,6 +20,8 @@ export type ToolOutcome =
  */
 export interface AgentToolPort {
   replyTools(): ChatTool[];
+  /** Herramientas disponibles durante una llamada de voz. */
+  voiceTools?(): ChatTool[];
   executeTool(
     name: string,
     args: Record<string, unknown>,

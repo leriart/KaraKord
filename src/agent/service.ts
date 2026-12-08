@@ -132,6 +132,39 @@ const MAX_FOLLOWUP_TEXT = 800;
 const FOLLOWUP_COOLDOWN_MS = 10 * 60_000;
 const MAX_SCHEDULE_DAYS = 60;
 const MEME_TEMPLATE_SET = new Set<string>(MEME_TEMPLATES);
+const VOICE_AGENT_TOOL_NAMES = new Set([
+  'web_search',
+  'read_link',
+  'search_memory',
+  'get_person',
+  'search_server',
+  'look_around',
+  'list_voice',
+  'search_notes',
+  'roll_dice',
+  'pick_option',
+  'remember',
+  'remember_moment',
+  'recall_moments',
+  'note_thought',
+  'list_thoughts',
+  'set_focus',
+  'set_energy',
+  'update_self',
+  'get_human_state',
+  'group_snapshot',
+  'save_reflection',
+  'get_human_report',
+  'repair_moment',
+  'send_media',
+  'create_poll',
+  'schedule_intent',
+  'voice_leave',
+  'voice_play',
+  'voice_soundboard',
+  'voice_status',
+]);
+
 const HUMAN_TOOLS = new Set([
   'get_human_state',
   'update_self',
@@ -235,6 +268,20 @@ export class AgentService implements AgentToolPort {
   replyTools(): ChatTool[] {
     const settings = this.deps.settings.get();
     return replyToolSpecs((tool) => this.isToolAllowed(tool.name, settings, true));
+  }
+
+  /**
+   * Herramientas que el agente puede usar dentro de una llamada de voz.
+   * Se excluyen las que dependen de un mensaje de texto o que duplicarian la
+   * voz (enviar MD, notas de voz, unirse a otro VC, etc.).
+   */
+  voiceTools(): ChatTool[] {
+    const settings = this.deps.settings.get();
+    return nativeToolSpecs(
+      (tool) =>
+        VOICE_AGENT_TOOL_NAMES.has(tool.name) &&
+        this.isToolAllowed(tool.name, settings, false),
+    );
   }
 
   /**

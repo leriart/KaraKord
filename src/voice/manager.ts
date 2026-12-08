@@ -2485,6 +2485,11 @@ export class VoiceManager {
           '\n- No conviertas la llamada en un interrogatorio: alterna preguntas con reacciones, opiniones y silencios.' +
           '\n- Si la conversacion termino, ya no hay nada que aportar o te sientes incomoda/cansada, puedes despedirte en una frase y salir del VC.' +
           '\n- Tienes herramientas nativas (busqueda web, memoria, personas y medios). Usalas si necesitas un dato actual o un recurso; no inventes. Si mandas un sticker, meme o GIF, se publica en el canal de texto del servidor.' +
+          '\n\nAGENTE EN LLAMADA:' +
+          '\n- Tienes funciones reales. Usalas cuando necesites un dato, una accion o un recurso; no inventes lo que puedas verificar.' +
+          '\n- No narres la llamada ni digas "voy a buscar": actua y despues comenta el resultado.' +
+          '\n- No repitas una funcion con los mismos argumentos. Si una funcion falla, dilo con naturalidad.' +
+          '\n- Cuando tengas lo necesario, responde en voz en una o dos frases; no sigas llamando funciones por inercia.' +
           '\n\nEmociones propias:' +
           '\n- Tienes animo y energia propios; puedes estar cansada, entusiasmada, seria o juguetona. Que se note en lo que dices y en como lo dices, sin anunciarlo ni explicarlo.' +
           '\n- Si algo te divierte, te molesta o te da curiosidad, reacciona; no respondas como un contestador neutro.' +
@@ -2496,9 +2501,9 @@ export class VoiceManager {
       };
 
       const voiceTools =
-        this.agent
-          ?.replyTools()
-          .filter((tool) => tool.function.name !== 'send_voice_note') ?? [];
+        this.agent?.voiceTools?.() ??
+        (this.agent?.replyTools().filter((tool) => tool.function.name !== 'send_voice_note') ??
+          []);
       if (messages[0] && voiceTools.some((tool) => tool.function.name === 'send_media')) {
         const catalogs = [`Plantillas de meme validas: ${MEME_TEMPLATES.join(', ')}.`];
         const stickers = guild ? await listGuildStickers(guild).catch(() => []) : [];
@@ -2818,19 +2823,51 @@ export class VoiceManager {
     if (!this.agent) return initial;
     const conversation = [...messages];
     const textChannelId = this.voiceTextChannelId(session);
+    const settings = this.deps.settings.get();
+    const offered = new Set((request.tools ?? []).map((tool) => tool.function.name));
+    const maxRounds = Math.max(1, Math.min(6, settings.agent.maxSteps || 3));
+    const maxCallsPerRound = 4;
+    const maxDeliveries = Math.max(1, Math.min(2, settings.agent.maxMessagesPerRun || 1));
+    const seen = new Set<string>();
     let reply = initial;
-    let writes = 0;
-    for (let step = 0; step < 3; step += 1) {
+    let deliveries = 0;
+
+    for (let round = 0; round < maxRounds; round += 1) {
       const calls = reply.toolCalls ?? [];
       if (calls.length === 0) return reply;
       conversation.push({ role: 'assistant', content: reply.text, toolCalls: calls });
-      for (const call of calls.slice(0, 4)) {
-        if (writes >= 1) {
+      let executedThisRound = 0;
+      for (const call of calls.slice(0, maxCallsPerRound)) {
+        const signature = `${call.name}:${call.arguments || ''}`;
+        if (!offered.has(call.name)) {
           conversation.push({
             role: 'tool',
             toolCallId: call.id,
             name: call.name,
-            content: JSON.stringify({ ok: false, error: 'límite de acciones por turno' }),
+            content: JSON.stringify({ ok: false, error: 'herramienta no disponible en voz' }),
+          });
+          continue;
+        }
+        if (seen.has(signature)) {
+          conversation.push({
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: JSON.stringify({
+              ok: false,
+              error: 'ya llamaste esta funcion con los mismos argumentos',
+            }),
+          });
+          continue;
+        }
+        seen.add(signature);
+        const deliveryTool = call.name === 'send_media' || call.name === 'create_poll';
+        if (deliveryTool && deliveries >= maxDeliveries) {
+          conversation.push({
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: JSON.stringify({ ok: false, error: 'limite de envios por turno' }),
           });
           continue;
         }
@@ -2851,7 +2888,7 @@ export class VoiceManager {
         }
         if (
           textChannelId &&
-          (call.name === 'send_media' || call.name === 'create_poll') &&
+          deliveryTool &&
           (!args.channelId || args.channelId === event.channelId)
         ) {
           args = { ...args, channelId: textChannelId };
@@ -2875,7 +2912,8 @@ export class VoiceManager {
             error: error instanceof Error ? error.message : 'error de herramienta',
           };
         }
-        if (outcome.kind === 'write' && outcome.sent) writes += 1;
+        executedThisRound += 1;
+        if (outcome.kind === 'write' && outcome.sent) deliveries += 1;
         conversation.push({
           role: 'tool',
           toolCallId: call.id,
@@ -2883,11 +2921,29 @@ export class VoiceManager {
           content: truncate(JSON.stringify(outcome), 2_000),
         });
       }
+      if (executedThisRound === 0) break;
       reply = await this.deps.brain.chat({
         ...request,
         messages: conversation,
         ...(request.tools ? { tools: request.tools, toolChoice: 'auto' as const } : {}),
         maxTokens: 320,
+      });
+    }
+
+    // Si el modelo se quedo pidiendo herramientas, se le exige el cierre en
+    // voz con lo que ya tiene. Nunca se queda en silencio tras una accion.
+    if (reply.toolCalls?.length) {
+      conversation.push({ role: 'assistant', content: reply.text, toolCalls: reply.toolCalls });
+      conversation.push({
+        role: 'user',
+        content:
+          'Responde ahora en voz alta con lo que ya tienes. No llames mas herramientas. Una o dos frases, natural.',
+      });
+      reply = await this.deps.brain.chat({
+        ...request,
+        messages: conversation,
+        ...(request.tools ? { tools: request.tools, toolChoice: 'none' as const } : {}),
+        maxTokens: 200,
       });
     }
     return reply;
