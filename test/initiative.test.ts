@@ -310,7 +310,7 @@ describe('InitiativeService: consentimiento y límites', () => {
     expect(h.send.channel).toHaveLength(1);
   });
 
-  it('respeta el cooldown por usuario', async () => {
+  it('respeta el cooldown por usuario en follow-ups recientes', async () => {
     const h = createHarness({
       cooldownMs: 6 * HOUR,
       maxPerDay: 3,
@@ -324,13 +324,37 @@ describe('InitiativeService: consentimiento y límites', () => {
         guildId: 'g1',
         dedupeKey: 'initiative-anterior',
         kind: 'greeting',
-        createdAt: NOW.getTime() - HOUR,
-        sentAt: NOW.getTime() - HOUR,
+        createdAt: NOW.getTime() - HOUR / 2,
+        sentAt: NOW.getTime() - HOUR / 2,
       }),
     ];
 
     expect(await h.service.plan()).toHaveLength(0);
     expect((await h.service.run()).sent).toHaveLength(0);
+  });
+
+  it('retoma un compromiso aunque el cooldown venga de otra iniciativa', async () => {
+    const h = createHarness({
+      cooldownMs: 6 * HOUR,
+      maxPerDay: 3,
+      maxPerUserPerDay: 5,
+    });
+    h.data.profiles = [makeProfile()];
+    h.data.commitments = [makeCommitment()];
+    h.data.logs = [
+      makeLog({
+        userId: 'u1',
+        guildId: 'g1',
+        dedupeKey: 'initiative-anterior',
+        kind: 'greeting',
+        createdAt: NOW.getTime() - 2 * HOUR,
+        sentAt: NOW.getTime() - 2 * HOUR,
+      }),
+    ];
+
+    const planned = await h.service.plan();
+    expect(planned).toHaveLength(1);
+    expect((await h.service.run()).sent).toHaveLength(1);
   });
 
   it('respeta el presupuesto diario de iniciativa', async () => {

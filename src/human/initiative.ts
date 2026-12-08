@@ -514,7 +514,7 @@ export class InitiativeService {
 
     for (const draft of drafts) {
       if (usedKeys.has(draft.dedupeKey)) continue;
-      if (await this.withinCooldown(draft.userId, draft.guildId ?? guildId, nowMs, cooldownCache)) {
+      if (await this.withinCooldown(draft.userId, draft.guildId ?? guildId, nowMs, cooldownCache, draft.kind)) {
         continue;
       }
       candidates.push(this.finalizeDraft(draft));
@@ -1148,8 +1148,12 @@ export class InitiativeService {
     guildId: string | undefined,
     nowMs: number,
     cache: Map<string, Promise<InitiativeLogEntry | null>>,
+    kind?: InitiativeKind,
   ): Promise<boolean> {
     if (!userId || this.config.cooldownMs <= 0) return false;
+    // Seguir un compromiso abierto no debe esperar 6 h porque antes se envió
+    // un cumpleaños o una bienvenida: para follow_up el margen es de 1 h.
+    const cooldownMs = kind === 'follow_up' ? Math.min(this.config.cooldownMs, 3_600_000) : this.config.cooldownMs;
     const key = personKey(guildId, userId);
     let last = cache.get(key);
     if (!last) {
@@ -1169,7 +1173,7 @@ export class InitiativeService {
     }
     if (!entry || !isCommittedStatus(entry.status)) return false;
     const at = entry.sentAt ?? entry.createdAt;
-    return nowMs - at < this.config.cooldownMs;
+    return nowMs - at < cooldownMs;
   }
 
   private isQuietAt(now: Date, timeZone: string): boolean {
