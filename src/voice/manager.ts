@@ -874,15 +874,15 @@ export class VoiceManager {
     session: VoiceSession,
     chunks: AsyncIterable<string>,
     plan?: VoicePlan,
-    turnEpoch?: number,
   ): Promise<IncrementalSpeechResult> {
     const run = async (): Promise<IncrementalSpeechResult> => {
       const prosody = this.deps.settings.get().humanity.voice.prosody;
       const speechEpoch = session.speechEpoch;
+      // Solo una interrupción explícita (barge-in) o dejar de escuchar
+      // invalida el audio. Antes, cualquier turno nuevo —incluido ruido o
+      // una frase que no iba dirigida al bot— cortaba la respuesta a mitad.
       const cancelled = (): boolean =>
-        session.destroyed ||
-        speechEpoch !== session.speechEpoch ||
-        (turnEpoch !== undefined && turnEpoch !== session.turnEpoch);
+        session.destroyed || speechEpoch !== session.speechEpoch;
       const result = await speakIncrementally({
         chunks,
         maxBuffered: 2,
@@ -1322,9 +1322,11 @@ export class VoiceManager {
       stream = session.connection.receiver.subscribe(userId, {
         end: {
           behavior: EndBehaviorType.AfterSilence,
+          // Sin STT en streaming, 600 ms cortaba la frase en la primera
+          // pausa natural. Se usa el mismo margen configurado (1.2 s).
           duration: liveStt
             ? (this.deps.config.voice.endSilenceMs ?? VOICE_STREAMING_END_SILENCE_MS)
-            : 600,
+            : Math.max(1_000, this.deps.config.voice.endSilenceMs ?? 1_200),
         },
       });
     } catch (error) {
@@ -1417,10 +1419,20 @@ export class VoiceManager {
     // "No", "oye", "espera" ya son una interrupción; los ruidos y muletillas no.
     const energyStart = session.bargeVoice.get(userId);
     const energySubstantive =
-      energyStart !== undefined && Date.now() - energyStart >= 450;
+      energyStart !== undefined && Date.now() - energyStart >= 1_000;
+    const ackOnly =
+      /^(?:sí|si|no|ok|okay|ya|claro|dale|ajá|aja|mmm|entiendo|exacto|cierto|bueno)\b/i.test(
+        clean,
+      );
+    const strongInterrupt =
+      /^(?:no,?\s+(?:espera|para|así no|eso no)|oye|espera|para|alto|un momento|déjame|dejame|escucha)\b/i.test(
+        clean,
+      );
+    if (ackOnly && !strongInterrupt) return false;
     const substantive =
-      (clean.length >= 2 &&
+      (clean.length >= 4 &&
         !/^(?:eh|uh|ah|oh|hm|hmm|mmm|aja|ajam|jaja(?:ja)*)$/i.test(clean)) ||
+      strongInterrupt ||
       (clean.length === 0 && energySubstantive);
     const echo = isLikelyEcho(
       clean,
@@ -1921,8 +1933,17 @@ export class VoiceManager {
           liveTranscript.confidence >= minConfidence,
       );
       if (!streamingUsable) {
-        this.deps.logger.debug({ userId, ...speech }, 'Utterance descartado');
-        return;
+        // El VAD puede ser conservador con micrófonos bajos. Si hay energía
+        // real, se transcribe igual en vez de perder la frase completa.
+        if (speech.rms >= voiceSettings.minRms && speech.durationMs >= 400) {
+          this.deps.logger.debug(
+            { userId, ...speech },
+            'VAD conservador: hay energía; se transcribe igual',
+          );
+        } else {
+          this.deps.logger.debug({ userId, ...speech }, 'Utterance descartado');
+          return;
+        }
       }
       this.deps.logger.debug(
         { userId, ...speech, text: liveTranscript!.text.slice(0, 120) },
@@ -2599,7 +2620,7 @@ export class VoiceManager {
           firstMinChars: 6,
         });
         botSpeechStartedAtRef = Date.now();
-        const playback = this.speakStreamed(session, queue, speechPlan, epoch);
+        const playback = this.speakStreamed(session, queue, speechPlan);
         // La reproduccion sigue en paralelo; se espera mas abajo, despues de
         // guardar el turno en memoria, para no retrasar el contexto.
         streamPlayback = playback;
