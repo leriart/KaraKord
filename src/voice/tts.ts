@@ -47,7 +47,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '15';
+const TTS_PIPELINE_VERSION = '16';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 /** Supertonic no acepta velocidades menores a 0.7. */
@@ -88,7 +88,7 @@ export class TtsService {
     const voice = overrideVoice ?? config.voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
