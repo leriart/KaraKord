@@ -860,12 +860,18 @@ export async function handleMessageCreate(
     );
     return;
   }
+  const lastHumanBefore = [...recent].reverse().find((entry) => entry.role === 'user');
+  const recentFollowUp =
+    Boolean(lastHumanBefore) &&
+    lastHumanBefore?.userId === message.author.id &&
+    now - (lastHumanBefore?.createdAt ?? 0) < 10 * 60_000;
   const pendingQuestions = collectPendingQuestions(recent, {
     ...(deps.client.user?.id ? { botId: deps.client.user.id } : {}),
     botName: personaName,
     aliases: botAliases,
     excludeId: message.id,
     now,
+    allowAnyQuestion: isDM || recentFollowUp,
   });
   const quotedContext = await referenceContext(lastTurn, {
     stt: deps.stt,
@@ -1740,27 +1746,40 @@ export function collectPendingQuestions(
     excludeId?: string;
     now: number;
     maxAgeMs?: number;
+    /** Aceptar preguntas sin mención cuando es una charla ya abierta. */
+    allowAnyQuestion?: boolean;
   },
 ): Array<{ author: string; text: string; at: number }> {
   const maxAge = options.maxAgeMs ?? 30 * 60_000;
   const names = [options.botName, ...(options.aliases ?? [])]
     .filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
-  let open: { author: string; text: string; at: number } | null = null;
+  // Una pregunta pendiente por persona: si Antech y Diego preguntan, se
+  // conservan las dos en vez de quedarse solo con la última.
+  const open = new Map<string, { author: string; text: string; at: number }>();
   for (const entry of history) {
     if (entry.id === options.excludeId) continue;
     if (entry.role === 'assistant') {
-      open = null;
+      for (const [userId, pending] of open) {
+        if (pending.at < entry.createdAt) open.delete(userId);
+      }
       continue;
     }
     const addressed =
       Boolean(options.botId && entry.content.includes(options.botId)) ||
-      mentionsPersona(entry.content, names);
+      mentionsPersona(entry.content, names) ||
+      (options.allowAnyQuestion === true && /[?¿]/u.test(entry.content));
     if (addressed) {
-      open = { author: entry.authorName ?? entry.userId, text: entry.content, at: entry.createdAt };
+      open.set(entry.userId, {
+        author: entry.authorName ?? entry.userId,
+        text: entry.content,
+        at: entry.createdAt,
+      });
     }
   }
-  if (!open || options.now - open.at > maxAge) return [];
-  return [open];
+  return [...open.values()]
+    .filter((pending) => options.now - pending.at <= maxAge)
+    .sort((a, b) => a.at - b.at)
+    .slice(-3);
 }
 
 function hasSubstantiveText(text: string): boolean {

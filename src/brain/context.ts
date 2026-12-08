@@ -282,9 +282,9 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
       // Marcar a qué responde cada mensaje evita leer una respuesta fuera de contexto.
       const target = message.replyToId ? byId.get(message.replyToId) : undefined;
       const ref = target
-        ? ` [responde a ${target.authorName ?? target.userId}: "${truncate(target.content, 60)}"]`
+        ? ` [responde a ${target.authorName ?? target.userId}: "${truncate(target.content, 160)}"]`
         : '';
-      lines.push(`${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 280)}`);
+      lines.push(`${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 600)}`);
     }
   }
 

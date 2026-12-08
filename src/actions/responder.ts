@@ -334,14 +334,16 @@ export class ResponseService {
       botMood.energy > 0.65 ? 'con energía' : botMood.energy < 0.3 ? 'cansada' : 'energía media',
       botMood.irritation > 0.6 ? 'irritada' : botMood.irritation > 0.35 ? 'algo molesta' : 'tranquila',
     ].join(', ');
-    const privateContext =
-      !isDM && (!this.deps.social || this.deps.social.canRemember(authorId, guildKey))
-        ? this.deps.memory
-            .recentDmMessages(authorId, 10)
-            .map((entry) => `${entry.role === 'assistant' ? persona.name : authorName}: ${entry.content}`)
-            .join('\n')
-            .slice(0, 1_500)
-        : '';
+    const privateContext = (() => {
+      if (isDM || (this.deps.social && !this.deps.social.canRemember(authorId, guildKey))) return '';
+      const transcript = this.deps.memory
+        .recentDmMessages(authorId, 10)
+        .map((entry) => `${entry.role === 'assistant' ? persona.name : authorName}: ${entry.content}`)
+        .join('\n');
+      // Al recortar se conserva la cola: los últimos intercambios son los que
+      // dan continuidad, no el arranque de la conversación.
+      return transcript.length > 1_500 ? '…' + transcript.slice(-1_500) : transcript;
+    })();
     const personalContext =
       !this.deps.social || this.deps.social.canRemember(authorId, guildKey)
         ? buildPersonalContext(this.deps.memory, authorId, {
