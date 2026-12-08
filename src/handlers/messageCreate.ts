@@ -847,11 +847,11 @@ export async function handleMessageCreate(
   const addressedElsewhere = (audience.onlyOthers || replyToOther) && !mentioned;
   // Un mensaje compuesto solo por la mención a otra persona no es una
   // invitación a hablar: es un llamado a esa persona. El bot no se mete.
-  const onlyOtherMention =
-    audience.onlyOthers &&
-    !mentioned &&
-    !replyToBot &&
+  const onlyMentionTokens =
     rawText.replace(/<@[!&]?\d+>|[\s.,;:!?¿¡…\p{Extended_Pictographic}\u200d\uFE0F]+/gu, '') === '';
+  const mentionsAnotherRole = /<@&\d+>/.test(rawText);
+  const onlyOtherMention =
+    onlyMentionTokens && !mentioned && !replyToBot && (audience.onlyOthers || mentionsAnotherRole);
   if (onlyOtherMention) {
     deps.logger.debug(
       { channelId: message.channelId, addressedToOthers },
@@ -979,6 +979,23 @@ export async function handleMessageCreate(
     customEmojis: settings.humanity.actions.customEmojis && availableEmojis.length > 0,
     linkReading: settings.humanity.actions.linkReading,
   };
+
+  // Un saludo corto justo después de que habló otra persona va para esa
+  // persona, no para el bot. Evita contestar "buenas bro" como si fuera tuyo.
+  if (!isDM && !mentioned && !replyToBot && isShortGreeting(rawText)) {
+    const previousHuman = [...recent].reverse().find((entry) => entry.role === 'user');
+    if (
+      previousHuman &&
+      previousHuman.userId !== message.author.id &&
+      now - previousHuman.createdAt < 3 * 60_000
+    ) {
+      deps.logger.debug(
+        { channelId: message.channelId, authorId: message.author.id, previous: previousHuman.userId },
+        'Saludo dirigido a otra persona; se ignora',
+      );
+      return;
+    }
+  }
 
   let decision = await decideContextually({
     brain: deps.judgeBrain ?? deps.brain,
@@ -1673,6 +1690,16 @@ function cleanMediaQuery(value: string | undefined, max = 60): string | undefine
     return undefined;
   }
   return clean.slice(0, max);
+}
+
+/** Saludo breve sin más contenido ("buenas", "hola", "sup"). */
+export function isShortGreeting(text: string): boolean {
+  const clean = text.trim().toLowerCase();
+  if (!clean || clean.length > 25 || /[?¿]/.test(clean)) return false;
+  if (clean.split(/\s+/).filter(Boolean).length > 3) return false;
+  return /^(?:buenas|buenos d[ií]as|buenas tardes|buenas noches|hola+|hey|ei|qu[eé] tal|sup|qu[eé] onda|saludos)\b/.test(
+    clean,
+  );
 }
 
 /** Mensaje reciente del mismo autor que traía una imagen (foto + leyenda aparte). */

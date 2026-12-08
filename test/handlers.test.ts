@@ -438,6 +438,32 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(fake.sent).toHaveLength(1);
   });
 
+  it('no responde a un saludo dirigido a otra persona', async () => {
+    const { deps } = await buildDeps(['Buenas.'], {}, {
+      decision: { action: 'reply', reason: 'saluda', score: 0.9 },
+    });
+    env.memory.setChannelPolicy('channel-1', 'social');
+    const now = Date.now();
+    env.memory.recordMessage({
+      id: 'u-flash',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      userId: 'u-flash',
+      authorName: 'Flash',
+      role: 'user',
+      content: 'SUP?',
+      createdAt: now - 60_000,
+    });
+    const fake = createFakeMessage({
+      id: 'm-buenas-bro',
+      authorId: 'u-sam',
+      authorName: 'Sam',
+      content: 'Buenas bro',
+    });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(0);
+  });
+
   it('no responde a un emoji suelto de quien no estaba hablando con ella', async () => {
     const { deps } = await buildDeps(['Hola.'], {}, {
       decision: { action: 'reply', reason: 'quiere contestar', score: 0.9 },
