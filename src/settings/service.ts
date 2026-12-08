@@ -344,7 +344,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
         dmEnabled: false,
         followUps: true,
         greetings: false,
-        welcome: true,
+        welcome: false,
         birthdays: true,
         events: true,
         maxPerDay: 3,
