@@ -56,8 +56,8 @@ viven en [PLAN_HUMANIZACION.md](PLAN_HUMANIZACION.md). Estado:
 - [ ] Configurar TTS/STT y probar audio en llamada.
 - [ ] Ejecutar soak de 24 h (`npm run soak -- --seconds 86400`).
 - [ ] Desplegar con systemd/Docker y backups externos.
-- [ ] Implementar cliente MCP para integrar herramientas externas (Oddyseus u
-      otras) como capacidades aprobadas.
+- [ ] Implementar cliente MCP para integrar herramientas externas como
+      capacidades aprobadas.
 - [ ] Evaluación de memoria con un set etiquetado por humanos.
 - [ ] Endurecer el sandbox de capacidades (contenedor/namespace).
 

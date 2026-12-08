@@ -168,6 +168,38 @@ async function main(): Promise<void> {
     capabilities.registerBuiltin(builtin);
   }
 
+  const agent = new AgentService({
+    client,
+    brain,
+    memory,
+    social,
+    settings,
+    cost,
+    metrics,
+    logger,
+    gifs,
+    memes,
+    voice,
+    tts,
+    webSearch,
+    tenorApiKey: config.karakord.tenorApiKey,
+    scheduleIntent: (input) => {
+      const job = jobs.add({
+        type: 'agent.intent',
+        runAt: input.at,
+        payload: {
+          guildId: input.guildId,
+          channelId: input.channelId,
+          userId: input.userId,
+          goal: input.goal,
+          reason: input.reason,
+        },
+        key: `agent-intent:${input.guildId ?? ''}:${input.channelId ?? ''}:${input.at}:${input.goal.slice(0, 60)}`,
+      });
+      return { id: job.id, at: job.runAt };
+    },
+  });
+
   let responder: ResponseService;
   responder = new ResponseService({
     brain,
@@ -182,6 +214,7 @@ async function main(): Promise<void> {
     ffmpeg: config.voice.ffmpeg,
     voice,
     webSearch,
+    tools: agent,
     sessionPrefix: config.karakord.sessionPrefix,
     onProposal: (manifest, source) => {
       const proposal = capabilities.proposeFromBot(manifest, {
@@ -209,37 +242,6 @@ async function main(): Promise<void> {
   void warmupSmartTurn(config.stt.smartTurnModel).catch((error) =>
     logger.warn({ err: error }, 'No se pudo precalentar Smart Turn'),
   );
-
-  const agent = new AgentService({
-    client,
-    brain: judgeBrain,
-    memory,
-    social,
-    settings,
-    cost,
-    metrics,
-    logger,
-    gifs,
-    memes,
-    voice,
-    webSearch,
-    tenorApiKey: config.karakord.tenorApiKey,
-    scheduleIntent: (input) => {
-      const job = jobs.add({
-        type: 'agent.intent',
-        runAt: input.at,
-        payload: {
-          guildId: input.guildId,
-          channelId: input.channelId,
-          userId: input.userId,
-          goal: input.goal,
-          reason: input.reason,
-        },
-        key: `agent-intent:${input.guildId ?? ''}:${input.channelId ?? ''}:${input.at}:${input.goal.slice(0, 60)}`,
-      });
-      return { id: job.id, at: job.runAt };
-    },
-  });
 
   scheduler.register('agent.intent', async (job) => {
     await agent.run({
@@ -319,6 +321,7 @@ async function main(): Promise<void> {
           channelId,
           userId: typeof job.payload.authorId === 'string' ? job.payload.authorId : undefined,
           messageId,
+          actions: outcome.toolsUsed,
         })
         .catch((error: unknown) => {
           logger.debug({ err: error, messageId }, 'Agente: turno tras respuesta tardía falló');

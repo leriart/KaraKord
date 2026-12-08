@@ -109,15 +109,28 @@ configura un juez separado, ambos usan la misma conexión.
 
 ## Agente autónomo (`src/agent/`)
 
-Después de una respuesta, el agente puede ejecutar un turno autónomo: recibe el
-contexto social reciente y un catálogo de herramientas, y devuelve un plan JSON
-o `no_action`. Las herramientas permiten buscar memoria, consultar perfiles,
-recordar, enviar mensajes o DMs consentidos, reaccionar con emojis, crear
-encuestas/hilos, enviar GIFs, memes y stickers, buscar en internet con SearXNG,
-leer enlaces, entrar a voz y programar un intento futuro. No hay intervalos fijos de iniciativa: el agente
-decide si actuar ahora, si callar o si programar algo para el momento que elija.
-Los límites de acciones, consentimiento, horario, presupuesto y permisos se
-aplican antes de ejecutar.
+El agente usa **function calling nativo** cuando el proveedor lo soporta. El
+modelo ve las herramientas como funciones, no como un bloque de texto: puede
+encadenar lecturas (`search_memory`, `search_server`, `web_search`,
+`read_link`) y después ejecutar una acción real (`send_message`,
+`send_voice_note`, `send_media`, `react`, `voice_join`, `schedule_intent`).
+Cada resultado vuelve al modelo como mensaje `tool`; el turno termina cuando ya
+no hay nada que hacer o se alcanza el límite de pasos. Si el proveedor no
+implementa herramientas, se usa un formato JSON de respaldo.
+
+Las mismas herramientas están disponibles **durante la redacción de una
+respuesta normal**, así que una petición como «mándame un audio» se resuelve en
+el mismo turno: el modelo llama a `send_voice_note`, recibe el resultado y
+después escribe (o calla). Nunca se anuncia una acción como hecha si la
+herramienta devolvió error.
+
+Las herramientas permiten buscar memoria, consultar perfiles, recordar, enviar
+mensajes o DMs consentidos, reaccionar con emojis, crear encuestas/hilos, enviar
+GIFs, memes, stickers y notas de voz, buscar en internet con SearXNG, leer
+enlaces, entrar a voz y programar un intento futuro. No hay intervalos fijos de
+iniciativa: el agente decide si actuar ahora, si callar o si programar algo para
+el momento que elija. Los límites de acciones, consentimiento, horario,
+presupuesto y permisos se aplican antes de ejecutar.
 
 ## Módulos
 

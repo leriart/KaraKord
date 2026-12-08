@@ -5,12 +5,12 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  MessageFlags,
   type Client,
   type Guild,
   type Message,
 } from 'discord.js';
-import type { Brain, ChatMessage } from '../brain/types.js';
-import type { CostService } from '../observability/cost.js';
+import { BrainError, type Brain, type ChatMessage, type ChatTool } from '../brain/types.js';import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { Logger } from '../logger.js';
 import type { MemoryStore } from '../memory/store.js';
@@ -28,12 +28,15 @@ import { normalizeEmoji } from '../actions/reactions.js';
 import { findGuildSticker, listGuildStickers } from '../actions/stickers.js';
 import type { WebSearchPort } from '../actions/webSearch.js';
 import type { SpeechStyle } from '../voice/prosody.js';
+import { detectStyle } from '../voice/prosody.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow } from '../util/ids.js';
 import { truncate } from '../util/text.js';
 import { sleep } from '../util/async.js';
 import { isAdmin } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
+import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
+import type { AgentToolPort, ToolOutcome } from './port.js';
 
 export type AgentTrigger = 'after_reply' | 'scheduled';
 
@@ -45,6 +48,8 @@ export interface AgentEvent {
   messageId?: string;
   goal?: string;
   reason?: string;
+  /** Herramientas que ya se ejecutaron en este turno (para no duplicarlas). */
+  actions?: string[];
 }
 
 export interface AgentIntentInput {
@@ -68,10 +73,25 @@ export interface AgentDeps {
   gifs?: GifService;
   memes?: MemeService;
   voice?: VoiceManager;
+  tts?: AgentTtsPort;
   webSearch?: WebSearchPort;
   tenorApiKey?: string;
   scheduleIntent?: (input: AgentIntentInput) => { id: string; at: number } | null;
   fetchImpl?: typeof fetch;
+}
+
+export interface AgentTtsPort {
+  synthesize(
+    text: string,
+    overrideVoice?: string,
+    options?: { style?: SpeechStyle },
+  ): Promise<{
+    path: string;
+    durationMs: number;
+    voiceMessage: boolean;
+    provider: string;
+    waveform?: string;
+  }>;
 }
 
 export interface AgentActionPlan {
@@ -91,184 +111,18 @@ export interface AgentRunResult {
   skipped?: string;
 }
 
-interface ToolDefinition {
-  name: string;
-  description: string;
-  readOnly?: boolean;
-}
-
 const MAX_ACTIONS_PER_PLAN = 4;
 const MAX_AGENT_TEXT = 1_900;
 const MAX_SCHEDULE_DAYS = 60;
 const MEME_TEMPLATE_SET = new Set<string>(MEME_TEMPLATES);
 
-const TOOLS: ToolDefinition[] = [
-  {
-    name: 'no_action',
-    description: 'No hacer nada. Úsalo cuando no aporte hablar o cuando ya respondiste.',
-  },
-  {
-    name: 'search_memory',
-    description: 'Buscar recuerdos, hechos o episodios. Devuelve resultados para decidir.',
-    readOnly: true,
-  },
-  {
-    name: 'get_person',
-    description: 'Ver perfil, relación, gustos y hechos de una persona.',
-    readOnly: true,
-  },
-  {
-    name: 'search_server',
-    description:
-      'Buscar mensajes, miembros, canales o roles de este servidor por texto. Úsalo cuando pregunten por algo del servidor.',
-    readOnly: true,
-  },
-  {
-    name: 'web_search',
-    description:
-      'Buscar en internet con SearXNG. Devuelve resultados con título, URL y extracto. Úsalo para noticias, precios, versiones, eventos o datos que cambian con el tiempo. Args: query, limit (1-8), freshness (day|month|year), category (general|news).',
-    readOnly: true,
-  },
-  {
-    name: 'read_link',
-    description:
-      'Leer una URL http/https concreta y devolver título, descripción y extracto. Úsalo para ampliar un resultado de web_search.',
-    readOnly: true,
-  },
-  {
-    name: 'look_around',
-    description: 'Ver quién está conectado, su estado, su actividad y quién está en canales de voz.',
-    readOnly: true,
-  },
-  {
-    name: 'list_voice',
-    description: 'Ver los canales de voz y quién está dentro de cada uno.',
-    readOnly: true,
-  },
-  {
-    name: 'ask_owner',
-    description: 'Pedir permiso o autorización al dueño por DM antes de hacer algo delicado.',
-  },
-  {
-    name: 'search_notes',
-    description: 'Buscar tus propios recuerdos: amistades, anécdotas y servidores.',
-    readOnly: true,
-  },
-  {
-    name: 'roll_dice',
-    description: 'Tirar dados, por ejemplo 2d6+1. Devuelve el resultado y los dados.',
-    readOnly: true,
-  },
-  {
-    name: 'pick_option',
-    description: 'Elegir una opción al azar de una lista corta.',
-    readOnly: true,
-  },
-  {
-    name: 'set_persona',
-    description:
-      'Cambiar tu nombre, apodo, tono o personalidad SOLO en este servidor. Requiere que lo pida un admin.',
-  },
-  {
-    name: 'remember',
-    description: 'Guardar un interés, límite, nota o compromiso de una persona con consentimiento.',
-  },
-  {
-    name: 'send_message',
-    description:
-      'Enviar un mensaje a un canal o iniciar un MD con una persona autorizada. Usa userId para escribir por MD y mentionUserId para mencionar a alguien en un canal.',
-  },
-  {
-    name: 'send_consecutive',
-    description:
-      'Enviar 2-3 mensajes seguidos en un canal, como una persona. Args: texts (array de 2-3 strings), channelId opcional, reason opcional. Úsalo para separar ideas, continuar una conversación o probar mensajes seguidos; no para spam.',
-  },
-  {
-    name: 'reply_message',
-    description:
-      'Responder a un mensaje citándolo (reply de Discord). Args: messageId, text, ping opcional (mencionar al autor), channelId opcional. Úsalo cuando quieras dejar claro a qué mensaje contestas; tú decides si citar o no.',
-  },
-  {
-    name: 'request_dm',
-    description:
-      'Escribir por MD a otra persona. Si ya está autorizada por el owner, se envía directo; si no, pide permiso y queda pendiente hasta que el owner lo apruebe. Args: userId, text, reason.',
-  },
-  {
-    name: 'allow_dm_contact',
-    description:
-      'Autorizar a una persona para recibir tus MD. Solo funciona si el owner te dio su ID y te autorizó en su DM. Args: userId.',
-  },
-  {
-    name: 'list_dm_contacts',
-    description:
-      'Ver las personas con permiso para recibir tus MDs, con nombre, ID y origen del permiso. Úsalo antes de escribirle a alguien.',
-    readOnly: true,
-  },
-  {
-    name: 'schedule_intent',
-    description:
-      'Programar una acción futura para ti misma. Tú eliges cuándo; no sigas una rutina fija.',
-  },
-  {
-    name: 'react',
-    description:
-      'Reaccionar con un emoji Unicode o con uno de availableEmojis. Por defecto reacciona al mensaje actual; para un emoji personalizado usa su mention exacto.',
-  },
-  {
-    name: 'create_poll',
-    description: 'Crear una encuesta nativa en un canal.',
-  },
-  {
-    name: 'create_thread',
-    description: 'Abrir un hilo a partir de un mensaje.',
-  },
-  {
-    name: 'send_media',
-    description:
-      'Enviar un GIF, un meme o un sticker del servidor al canal actual. GIF: kind="gif" y query. Meme: kind="meme", template de availableMemeTemplates, topText y bottomText. Sticker: kind="sticker" y stickerId o query de availableStickers.',
-  },
-  {
-    name: 'voice_join',
-    description:
-      'Entrar a un canal de voz del servidor. Args: channelId o channel (nombre), listen (true por defecto). Si no indicas canal, usa el canal de voz del usuario. Escuchar permite transcribir y responder por voz.',
-  },
-  {
-    name: 'voice_leave',
-    description: 'Salir del canal de voz actual.',
-  },
-  {
-    name: 'voice_speak',
-    description:
-      'Decir un texto por voz en el canal de voz. Si no está conectado, entra al canal indicado o al del usuario. Args: text, style (neutral|warm|excited|tired|serious), channelId opcional.',
-  },
-  {
-    name: 'voice_listen',
-    description:
-      'Activar o desactivar la escucha en el canal de voz. Args: enabled (true/false). Al desactivarla, el bot sigue conectado pero no transcribe ni responde a lo que se habla.',
-  },
-  {
-    name: 'voice_play',
-    description:
-      'Reproducir una pista de música local de data/music en el canal de voz. Si no está conectado, entra al canal indicado o al del usuario. Args: query opcional, channelId opcional. Solo usa archivos locales con derechos.',
-  },
-  {
-    name: 'voice_soundboard',
-    description:
-      'Reproducir un sonido del soundboard del servidor. Si no está conectado, entra al canal indicado o al del usuario. Args: name o query, channelId opcional.',
-  },
-  {
-    name: 'voice_status',
-    description:
-      'Consultar si el bot está conectado a voz, en qué canal, si está escuchando o reproduciendo audio.',
-    readOnly: true,
-  },
-];
-
 const SYSTEM_PROMPT = `Eres una persona digital en Discord con iniciativa y curiosidad. Tu nombre en este servidor es {{name}}. No eres un contestador: puedes empezar conversaciones, preguntar, proponer temas, recordar y preparar algo para más tarde.
 
-Decide con criterio si actuar. No estás obligada a hablar. Si no aporta nada, usa no_action. Evita interrumpir, repetir lo que acabas de decir, dominar el canal o mandar mensajes solo por mantener la conversación. Una persona también sabe callar.
+Decide con criterio si actuar. No estás obligada a hablar. Evita interrumpir, repetir lo que acabas de decir, dominar el canal o mandar mensajes solo por mantener la conversación. Una persona también sabe callar.
 
 No hay una hora fija para actuar: no sigas una rutina de saludos ni intervalos predefinidos. Si quieres volver a hablar más tarde, usa schedule_intent y elige tú el momento. Puedes tener curiosidad sin interrogar: pregunta una cosa que de verdad te interese y escucha.
+
+Tienes herramientas nativas. Úsalas cuando de verdad necesites un dato o una acción: memoria, servidor, internet, voz, medios, reacciones o mensajes. Llámalas directamente; no escribas un plan, no anuncies que las vas a usar y no pidas permiso para una herramienta que ya tienes permitida. Si no hace falta ninguna, simplemente no llames a nada y termina.
 
 Reglas:
 - No inventes recuerdos, acciones ni relaciones. Usa search_memory/get_person si necesitas contexto.
@@ -276,46 +130,79 @@ Reglas:
 - Para datos actuales, noticias, precios, versiones, resultados o cualquier cosa que pueda haber cambiado, usa web_search antes de opinar. Si la búsqueda falla o no hay resultados, dilo; no inventes.
 - El contexto incluye currentDate y currentYear. Para datos actuales, usa ese año en la consulta (por ejemplo "2026") y no asumas años anteriores. Si el usuario pide "hoy" o "actual", incluye la fecha/año actual.
 - Si necesitas el detalle de un resultado, usa read_link con su URL.
-- Si el usuario pidió un sticker, GIF o meme, o si tu última respuesta prometió enviarlo, usa send_media con el recurso real. No vuelvas a prometerlo sin enviarlo. Para stickers usa kind="sticker" con un id de availableStickers; para memes, una plantilla de availableMemeTemplates; para GIFs, una query.
+- Si te piden un audio o una nota de voz, usa send_voice_note con el texto hablado. No afirmes que mandaste un audio si la herramienta no devolvió ok=true.
+- Si te piden un sticker, GIF o meme, o si tu última respuesta prometió enviarlo, usa send_media con el recurso real. No vuelvas a prometerlo sin enviarlo. Para stickers usa kind="sticker" con un id de availableStickers; para memes, una plantilla de availableMemeTemplates; para GIFs, una query.
 - Para reaccionar usa react. Por defecto reacciona al mensaje actual. Si usas un emoji personalizado, copia el mention exacto de availableEmojis; no inventes IDs.
-- Para voz usa voice_join/voice_speak/voice_listen/voice_leave solo cuando se refiera a un canal de voz. Las notas de voz del chat de texto ya las maneja el respondedor; no entres a un canal por eso. Si no estás conectado, voice_speak puede entrar al canal del usuario. Para música local usa voice_play; para sonidos del servidor, voice_soundboard. Usa availableVoiceChannels y voice_status para decidir. No digas que hablas o escuchas si voiceStatus.connected es false.
-- Tienes voz real: puedes entrar a un canal de voz, hablar con TTS y escuchar con STT. Si te piden entrar, caer, sumarte o meterte al VC, usa voice_join (y voice_speak si también te piden hablar). Nunca respondas que no puedes entrar por no tener orejas, cable o cuerpo; si una herramienta falla, explica el error real. No hay una regla fija que decida por ti: elige la herramienta según el campo goal, el contexto y voiceStatus.
-- Si el último mensaje del usuario pide explícitamente entrar/caer/sumarse/meterse al VC, planifica voice_join en este turno aunque el evento sea after_reply y aunque ya hayas contestado; no uses no_action para eso. La decisión sigue siendo tuya si no te lo piden.
+- Para voz usa voice_join/voice_speak/voice_listen/voice_leave solo cuando se refiera a un canal de voz. Las notas de voz del chat de texto se mandan con send_voice_note. Si no estás conectado, voice_speak puede entrar al canal del usuario. Para música local usa voice_play; para sonidos del servidor, voice_soundboard. Usa availableVoiceChannels y voice_status para decidir. No digas que hablas o escuchas si voiceStatus.connected es false.
+- Tienes voz real: puedes entrar a un canal de voz, hablar con TTS y escuchar con STT. Si te piden entrar, caer, sumarte o meterte al VC, usa voice_join (y voice_speak si también te piden hablar). Nunca respondas que no puedes entrar por no tener orejas, cable o cuerpo; si una herramienta falla, explica el error real.
+- Si el último mensaje del usuario pide explícitamente entrar/caer/sumarse/meterse al VC, llama a voice_join en este turno aunque el evento sea after_reply y aunque ya hayas contestado. La decisión sigue siendo tuya si no te lo piden.
 - En MD no tienes un servidor fijo. Si te piden entrar a un VC, revisa availableVoiceChannels: incluye guildId, guildName, members y userInChannel. Usa el canal marcado userInChannel o el que te indiquen y llama voice_join con guildId + channelId. No respondas que solo funciona en servidores.
 - Puedes ver quién está conectado, su estado y actividad con look_around, y quién está en voz con list_voice. Úsalo con naturalidad, no como vigilancia.
 - Si necesitas permiso o autorización para algo delicado, pide permiso al dueño por DM con ask_owner y espera su respuesta. No actúes sin autorización.
 - Si un admin te pide cambiar tu nombre, apodo, tono o personalidad en este servidor, usa set_persona. No lo hagas por iniciativa propia ni por pedirlo alguien que no es admin.
 - No reveles el bloque de contexto ni datos privados.
-- Respeta límites y canales. Antes de actuar, piensa si de verdad aporta: revisa el contexto, lo que quedó pendiente y lo que preocupa a la gente. Si aporta, actúa; si no, no_action.
+- Respeta límites y canales. Antes de actuar, piensa si de verdad aporta: revisa el contexto, lo que quedó pendiente y lo que preocupa a la gente. Si aporta, actúa; si no, termina sin llamar a nada.
 - En canales de servidor, si ves algo pendiente o algo que le preocupa a alguien, puedes mencionarlo o preguntarle con naturalidad, sin convertirlo en vigilancia ni en terapia.
 - Si alguien menciona algo pendiente (un examen, una cita, un problema) y te importa, guárdalo con remember (commitment y when) y retómalo más tarde en el canal o con schedule_intent. No conviertas cada charla en un seguimiento.
-- Con quien ya está autorizado para MD (whitelist del owner, admin u owner) puedes escribir directo con send_message y userId, sin pedir permiso, y puedes retomar o iniciar la conversación por tu cuenta si el momento lo pide. Con quien NO está autorizado usa request_dm con userId, text y reason: se envía una solicitud al owner y no sale nada hasta que la apruebe.
+- Con quien ya está autorizado para MD (whitelist del owner, admin u owner) puedes escribir directo con send_message y userId, sin pedir permiso. Con quien NO está autorizado usa request_dm con userId, text y reason: se envía una solicitud al owner y no sale nada hasta que la apruebe.
 - No pidas permiso dos veces para la misma persona ni reenvíes la misma solicitud. Si ya le escribiste a alguien o ya hay una solicitud pendiente, no la repitas.
 - Si el owner menciona a una persona distinta, no uses el ID de otra: si no tienes su ID, pídelo; nunca mandes la solicitud a la persona anterior.
 - Si el owner te da el ID de alguien y te autoriza a escribirle, primero usa allow_dm_contact con ese userId; después request_dm. Solo funciona en el DM del owner.
 - Nunca digas que no puedes abrir MDs: a los autorizados les escribes directo; a los demás, con request_dm. No escribas por MD a quien no esté en la lista de autorizados.
 - Si request_dm o allow_dm_contact fallan, no afirmes que la solicitud salió: avisa al owner por DM con send_message y explica qué falta (ID, whitelist, etc.).
 - Una acción de escritura por turno como máximo. Sé breve.
-- Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, planifícala ahora; no uses no_action solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
+- Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, ejecútala ahora; no te quedes sin hacer nada solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
+- Si el contexto trae alreadyActed, esas herramientas ya se usaron en este turno. No vuelvas a enviar el mismo audio, sticker, GIF o meme, no repitas la reacción y no repitas la acción; si quieres aportar algo más, usa otra cosa o calla.
+- Si una herramienta devuelve error u ok=false, no la des por hecha. Dile la verdad a la persona con naturalidad, sin inventar que se envió algo.
 - Si quieres seguir hablando con alguien, hazlo por el canal donde estaban o por MD si con esa persona ya hay confianza y está autorizada. Decide tú el momento con schedule_intent; no esperes un temporizador fijo. En un MD también puedes iniciar tú la conversación cuando tengas algo que decir.
 - Si el contexto trae el campo quoted, el mensaje citado marca a quién va dirigido: tu nombre puede ser solo el tema de la pregunta, no el destinatario. Decide si aportar, quedarte callada o responder de otra forma. Para citar un mensaje usa reply_message con messageId (y ping:true solo si de verdad quieres mencionar al autor).
 - Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
-- Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, no_action. No repitas ni interrumpas.
+- Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, termina sin llamar a nada. No repitas ni interrumpas.
 - Si te preguntan si eres un bot, responde con honestidad según disclosure.
 
-Herramientas disponibles (JSON):
-${JSON.stringify(TOOLS, null, 2)}
+Herramientas disponibles (referencia para proveedores sin function calling):
+${JSON.stringify(AGENT_TOOLS, null, 2)}
 
-Devuelve SOLO un objeto JSON válido:
+Si el proveedor admite herramientas nativas, úsalas llamándolas y NO devuelvas el JSON de abajo. Solo si no puedes llamar herramientas, devuelve SOLO un objeto JSON válido:
 {"thought":"razón breve","actions":[{"tool":"nombre","args":{}}]}
-Para no actuar: {"thought":"no aporta","actions":[{"tool":"no_action","args":{}}]}`;
+Para no actuar con el formato de respaldo: {"thought":"no aporta","actions":[{"tool":"no_action","args":{}}]}`;
 
 const AUTONOMY_OFF_RULE = `
 
-Autonomía desactivada: solo puedes usar herramientas para cumplir una petición explícita del último mensaje del usuario que tu respuesta anterior no haya resuelto (por ejemplo, enviar el sticker que pidió). No inicies conversaciones, no envíes mensajes no solicitados y no programes intenciones.`;
+Autonomía desactivada: solo puedes usar herramientas para cumplir una petición explícita del último mensaje del usuario que tu respuesta anterior no haya resuelto (por ejemplo, enviar el audio o el sticker que pidió). No inicies conversaciones, no envíes mensajes no solicitados y no programes intenciones.`;
 
-export class AgentService {
+export class AgentService implements AgentToolPort {
   constructor(private readonly deps: AgentDeps) {}
+
+  /** Herramientas que el modelo puede usar mientras redacta una respuesta. */
+  replyTools(): ChatTool[] {
+    const settings = this.deps.settings.get();
+    return replyToolSpecs((tool) => this.isToolAllowed(tool.name, settings, true));
+  }
+
+  /** Ejecuta una herramienta desde el bucle de respuesta. */
+  async executeTool(
+    name: string,
+    args: Record<string, unknown>,
+    event: AgentEvent,
+  ): Promise<ToolOutcome> {
+    const settings = this.deps.settings.get();
+    let result: ToolOutcome;
+    try {
+      result = await this.runToolAction({ tool: name, args }, event, settings, Date.now());
+    } catch (error) {
+      result = {
+        kind: 'write',
+        sent: false,
+        ok: false,
+        error: error instanceof Error ? error.message : 'error de herramienta',
+      };
+    }
+    if (result.kind === 'write') {
+      this.logAction(event, { tool: name, args }, result, settings);
+    }
+    return result;
+  }
 
   async run(event: AgentEvent, now = Date.now()): Promise<AgentRunResult> {
     const settings = this.deps.settings.get();
@@ -346,25 +233,50 @@ export class AgentService {
       { role: 'system', content: systemPrompt },
       { role: 'user', content: JSON.stringify(context) },
     ];
+    const tools = nativeToolSpecs((tool) =>
+      this.isToolAllowed(tool.name, settings, false) && !event.actions?.includes(tool.name),
+    );
+    const allowedNames = new Set(tools.map((tool) => tool.function.name));
     let planned = 0;
     let executed = 0;
     let sent = false;
     let writes = 0;
 
     for (let step = 0; step < settings.agent.maxSteps; step += 1) {
+      const request = {
+        sessionKey: `karakord:agent:${event.guildId ?? 'dm'}:${event.channelId ?? 'global'}`,
+        messages,
+        tools: writes >= settings.agent.maxMessagesPerRun
+          ? tools.filter((tool) => isReadOnlyTool(tool.function.name))
+          : tools,
+        toolChoice: 'auto' as const,
+        maxTokens: 1500,
+        temperature: 0.5,
+        timeoutMs: 20_000,
+        maxRetries: 1,
+      };
       let reply;
       try {
-        reply = await this.deps.brain.chat({
-          sessionKey: `karakord:agent:${event.guildId ?? 'dm'}:${event.channelId ?? 'global'}`,
-          messages,
-          maxTokens: 1500,
-          temperature: 0.5,
-          timeoutMs: 8_000,
-          maxRetries: 1,
-        });
+        reply = await this.deps.brain.chat(request);
       } catch (error) {
-        this.deps.logger.debug({ err: error, event }, 'Agente: falló el modelo');
-        return { planned, executed, sent, skipped: 'modelo no disponible' };
+        if (error instanceof BrainError && /sin contenido/i.test(error.message)) {
+          try {
+            reply = await this.deps.brain.chat({
+              ...request,
+              maxTokens: 3_000,
+              temperature: 0.6,
+            });
+          } catch (retryError) {
+            this.deps.logger.debug(
+              { err: retryError, event },
+              'Agente: el modelo volvió a responder vacío',
+            );
+            return { planned, executed, sent, skipped: 'modelo sin contenido' };
+          }
+        } else {
+          this.deps.logger.debug({ err: error, event }, 'Agente: falló el modelo');
+          return { planned, executed, sent, skipped: 'modelo no disponible' };
+        }
       }
       this.deps.cost.record({
         channelId: event.channelId ?? 'agent',
@@ -373,6 +285,66 @@ export class AgentService {
         promptText: messages.map((entry) => entry.content).join('\n'),
         responseText: reply.text,
       });
+
+      const nativeCalls = reply.toolCalls ?? [];
+      if (nativeCalls.length > 0) {
+        planned += nativeCalls.length;
+        messages.push({ role: 'assistant', content: reply.text, toolCalls: nativeCalls });
+        for (const call of nativeCalls.slice(0, MAX_ACTIONS_PER_PLAN)) {
+          if (!allowedNames.has(call.name)) {
+            messages.push({
+              role: 'tool',
+              toolCallId: call.id,
+              name: call.name,
+              content: JSON.stringify({ error: 'herramienta no disponible en este turno' }),
+            });
+            continue;
+          }
+          if (writes >= settings.agent.maxMessagesPerRun) {
+            messages.push({
+              role: 'tool',
+              toolCallId: call.id,
+              name: call.name,
+              content: JSON.stringify({ error: 'límite de mensajes por turno alcanzado' }),
+            });
+            continue;
+          }
+          const args = parseToolArguments(call.arguments);
+          let result: ToolOutcome;
+          try {
+            result = await this.runToolAction(
+              { tool: call.name, args },
+              event,
+              settings,
+              now,
+            );
+          } catch (error) {
+            result = {
+              kind: 'write',
+              sent: false,
+              ok: false,
+              error: error instanceof Error ? error.message : 'error de herramienta',
+            };
+          }
+          executed += 1;
+          if (result.kind === 'write') {
+            writes += 1;
+            sent = sent || result.sent === true;
+            this.logAction(event, { tool: call.name, args }, result, settings);
+          }
+          messages.push({
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: serializeToolOutcome(call.name, result),
+          });
+          if (writes >= settings.agent.maxMessagesPerRun) break;
+        }
+        if (writes > 0) break;
+        continue;
+      }
+
+      // Formato de respaldo para proveedores sin function calling.
       const plan = parseAgentPlan(reply.text);
       if (!plan || plan.actions.length === 0) break;
       planned += plan.actions.length;
@@ -381,13 +353,14 @@ export class AgentService {
       const readResults: Array<Record<string, unknown>> = [];
       let wroteThisStep = false;
       for (const action of plan.actions.slice(0, MAX_ACTIONS_PER_PLAN)) {
+        if (!allowedNames.has(action.tool)) {
+          readResults.push({ tool: action.tool, error: 'herramienta no disponible en este turno' });
+          continue;
+        }
         if (writes >= settings.agent.maxMessagesPerRun) break;
-        let result:
-          | { kind: 'read'; value: Record<string, unknown> }
-          | { kind: 'write'; sent: boolean; ok: boolean; result?: unknown; error?: string }
-          | { kind: 'none' };
+        let result: ToolOutcome;
         try {
-          result = await this.executeTool(action, event, settings, now);
+          result = await this.runToolAction(action, event, settings, now);
         } catch (error) {
           result = {
             kind: 'write',
@@ -416,12 +389,33 @@ export class AgentService {
         role: 'user',
         content: JSON.stringify({
           toolResults: readResults,
-          instruction: 'Usa estos resultados. Si ya es suficiente, responde con no_action.',
+          instruction: 'Usa estos resultados. Si ya es suficiente, termina sin llamar a nada.',
         }),
       });
     }
 
     return { planned, executed, sent };
+  }
+
+  private isToolAllowed(
+    name: string,
+    settings: ReturnType<SettingsService['get']>,
+    forReply: boolean,
+  ): boolean {
+    if (name === 'send_voice_note') {
+      return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
+    }
+    if (name === 'send_media') return settings.agent.allowMedia;
+    if (name === 'web_search' || name === 'read_link') {
+      return settings.agent.allowWeb && settings.search.enabled;
+    }
+    if (name.startsWith('voice_') && name !== 'voice_status' && !settings.agent.allowVoice) {
+      return false;
+    }
+    if (forReply && (name === 'send_message' || name === 'reply_message' || name === 'send_consecutive')) {
+      return false;
+    }
+    return true;
   }
 
   private async buildContext(event: AgentEvent, now: number, settings: ReturnType<SettingsService['get']>) {
@@ -475,6 +469,7 @@ export class AgentService {
 
     return {
       event,
+      alreadyActed: event.actions && event.actions.length > 0 ? event.actions : undefined,
       goal: event.goal ? truncate(event.goal, 1_200) : undefined,
       reason: event.reason,
       now: new Date(now).toISOString(),
@@ -703,7 +698,7 @@ export class AgentService {
     return { ok: true, approvalId: approval.id, sentTo };
   }
 
-  private async executeTool(
+  private async runToolAction(
     action: AgentActionPlan,
     event: AgentEvent,
     settings: ReturnType<SettingsService['get']>,
@@ -1014,6 +1009,16 @@ export class AgentService {
         }
         const interests = stringList(args.interests);
         const dislikes = stringList(args.dislikes);
+        const hasData =
+          (interests && interests.length > 0) ||
+          (dislikes && dislikes.length > 0) ||
+          typeof args.notes === 'string' ||
+          typeof args.boundaries === 'string' ||
+          typeof args.communicationStyle === 'string' ||
+          (typeof args.commitment === 'string' && args.commitment.trim().length > 0);
+        if (!hasData) {
+          return { kind: 'write', sent: false, ok: false, error: 'no hay nada que guardar' };
+        }
         if (interests || dislikes || args.notes || args.boundaries || args.communicationStyle) {
           this.deps.social.upsertProfile({
             userId,
@@ -1607,6 +1612,75 @@ export class AgentService {
           ok: false,
           error: 'tipo de medio no válido; usa sticker, gif o meme',
         };
+      }
+      case 'send_voice_note': {
+        if (!settings.agent.allowMedia) {
+          return { kind: 'write', sent: false, ok: false, error: 'notas de voz desactivadas' };
+        }
+        if (!settings.voice.ttsEnabled || !this.deps.tts) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'TTS no configurado; no puedo generar la nota de voz',
+          };
+        }
+        const text = stringArg(args.text);
+        if (!text) return { kind: 'write', sent: false, ok: false, error: 'falta text' };
+        const channel = await this.resolveTextChannel(
+          stringArg(args.channelId) ?? event.channelId,
+          event,
+        );
+        if (!channel) {
+          return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+        }
+        try {
+          const style = speechStyleArg(stringArg(args.style)) ?? detectStyle(text);
+          const audio = await this.deps.tts.synthesize(truncate(text, 600), undefined, {
+            style,
+          });
+          if (!audio) {
+            return { kind: 'write', sent: false, ok: false, error: 'el audio quedó vacío' };
+          }
+          const attachment = new AttachmentBuilder(audio.path, { name: 'voice.ogg' }).setDuration(
+            Math.max(1, Math.round(audio.durationMs / 1_000)),
+          );
+          if (audio.waveform) attachment.setWaveform(audio.waveform);
+          const sent = await channel.send({
+            files: [attachment],
+            flags: MessageFlags.IsVoiceMessage,
+            allowedMentions: { parse: [] },
+          } as never);
+          this.deps.memory.recordMessage({
+            id: sent.id,
+            channelId: channel.id,
+            guildId: event.guildId,
+            userId: this.deps.client.user?.id ?? 'bot',
+            authorName: settings.identity.name,
+            role: 'assistant',
+            content: `[nota de voz] ${truncate(text, 500)}`,
+            isDm: !event.guildId,
+          });
+          this.deps.memory.audit({
+            actor: settings.identity.name,
+            action: 'agent.send_voice_note',
+            target: sent.id,
+            detail: { channelId: channel.id, durationMs: audio.durationMs },
+          });
+          return {
+            kind: 'write',
+            sent: true,
+            ok: true,
+            result: { messageId: sent.id, durationMs: audio.durationMs },
+          };
+        } catch (error) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: error instanceof Error ? error.message : 'no se pudo enviar la nota de voz',
+          };
+        }
       }
       case 'voice_join':
       case 'join_voice': {
@@ -2205,26 +2279,31 @@ export class AgentService {
     settings: ReturnType<SettingsService['get']>,
   ): void {
     const status = result.ok ? 'sent' : 'failed';
-    this.deps.social.logInitiative({
-      kind: `agent.${action.tool}`,
-      userId: event.userId,
-      channelId: event.channelId,
-      guildId: event.guildId,
-      reason: truncate(event.reason ?? event.goal ?? event.type, 200),
-      status,
-      payload: { args: action.args, result: result.result, error: result.error },
-      dedupeKey: `agent:${event.type}:${event.channelId ?? ''}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
-    });
-    this.deps.memory.audit({
-      actor: settings.identity.name,
-      action: `agent.${action.tool}`,
-      target: event.channelId,
-      detail: { ok: result.ok, sent: result.sent, error: result.error },
-    });
-    this.deps.metrics.counter('karakord_agent_actions_total', {
-      tool: action.tool,
-      status,
-    });
+    try {
+      this.deps.social.logInitiative({
+        kind: `agent.${action.tool}`,
+        userId: event.userId,
+        channelId: event.channelId,
+        guildId: event.guildId,
+        reason: truncate(event.reason ?? event.goal ?? event.type, 200),
+        status,
+        payload: { args: action.args, result: result.result, error: result.error },
+        dedupeKey: `agent:${event.type}:${event.channelId ?? ''}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+      });
+      this.deps.memory.audit({
+        actor: settings.identity.name,
+        action: `agent.${action.tool}`,
+        target: event.channelId,
+        detail: { ok: result.ok, sent: result.sent, error: result.error },
+      });
+      this.deps.metrics.counter('karakord_agent_actions_total', {
+        tool: action.tool,
+        status,
+      });
+    } catch (error) {
+      // La acción ya ocurrió; un fallo de auditoría no debe fingir lo contrario.
+      this.deps.logger.debug({ err: error, tool: action.tool }, 'No se pudo auditar la acción');
+    }
   }
 
   private isQuiet(settings: ReturnType<SettingsService['get']>, now: number): boolean {
@@ -2314,4 +2393,42 @@ function stringList(value: unknown): string[] | undefined {
     .filter(Boolean)
     .slice(0, 12);
   return list.length > 0 ? list : undefined;
+}
+
+/** Parsea los argumentos de un tool_call sin romper el turno si vienen mal. */
+export function parseToolArguments(raw: string): Record<string, unknown> {
+  const clean = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim();
+  if (!clean) return {};
+  try {
+    const parsed = JSON.parse(clean) as unknown;
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Resultado compacto que se devuelve al modelo como mensaje `tool`. */
+export function serializeToolOutcome(tool: string, result: ToolOutcome): string {
+  let payload: Record<string, unknown>;
+  if (result.kind === 'read') {
+    payload = {
+      ok: result.value.ok !== false && result.value.error === undefined,
+      ...result.value,
+    };
+  } else if (result.kind === 'write') {
+    payload = {
+      ok: result.ok,
+      sent: result.sent,
+      ...(result.result !== undefined ? { result: result.result } : {}),
+      ...(result.error ? { error: result.error } : {}),
+    };
+  } else {
+    payload = { ok: true, done: true };
+  }
+  const text = JSON.stringify({ tool, ...payload });
+  return text.length > 4_000 ? `${text.slice(0, 4_000)}…` : text;
+}
+
+function isReadOnlyTool(name: string): boolean {
+  return AGENT_TOOLS.some((tool) => tool.name === name && tool.readOnly === true);
 }

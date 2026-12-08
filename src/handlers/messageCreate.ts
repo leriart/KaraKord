@@ -1178,6 +1178,7 @@ export async function handleMessageCreate(
           messageId: message.id,
           goal: message.content,
           reason: decision.reason,
+          actions: result.ok ? ['react'] : undefined,
         })
         .catch((error: unknown) => {
           deps.logger.debug({ err: error, messageId: message.id }, 'Agente: turno tras reacción falló');
@@ -1351,6 +1352,7 @@ export async function handleMessageCreate(
           messageId: message.id,
           goal: message.content,
           reason: decision.reason,
+          actions: outcome.toolsUsed,
         })
         .catch((error: unknown) => {
           deps.logger.debug({ err: error, messageId: message.id }, 'Agente: turno autónomo falló');

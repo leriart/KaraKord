@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { OpenClawBrain } from '../src/brain/openclaw.js';
-import { BrainError } from '../src/brain/types.js';
+import { OpenClawBrain, serializeMessages } from '../src/brain/openclaw.js';
+import { BrainError, type ChatTool } from '../src/brain/types.js';
 import { respondJson, respondSse, startFakeGateway, type FakeGateway } from './helpers/fakeGateway.js';
 
 const gateways: FakeGateway[] = [];
@@ -152,5 +152,108 @@ describe('OpenClawBrain', () => {
     const reply = await brainFor(gateway).stream(request, () => undefined);
     expect(reply.text).toBe('parcial');
     expect(reply.streamed).toBe(true);
+  });
+
+  it('manda herramientas nativas y parsea tool_calls', async () => {
+    const tools: ChatTool[] = [
+      {
+        type: 'function',
+        function: {
+          name: 'web_search',
+          description: 'Buscar en internet',
+          parameters: {
+            type: 'object',
+            properties: { query: { type: 'string' } },
+            required: ['query'],
+          },
+        },
+      },
+    ];
+    const gateway = await startFakeGateway((_call, response) => {
+      respondJson(response, 200, {
+        model: 'openclaw/karakord',
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_1',
+                  type: 'function',
+                  function: { name: 'web_search', arguments: '{"query":"node"}' },
+                },
+              ],
+            },
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      });
+    });
+    gateways.push(gateway);
+    const reply = await brainFor(gateway).chat({ ...request, tools });
+    expect(reply.text).toBe('');
+    expect(reply.toolCalls).toEqual([
+      { id: 'call_1', name: 'web_search', arguments: '{"query":"node"}' },
+    ]);
+    expect(gateway.calls[0]?.body.tools).toEqual(tools);
+    expect(gateway.calls[0]?.body.tool_choice).toBe('auto');
+  });
+
+  it('serializa los turnos assistant/tool en el formato de OpenAI', () => {
+    const messages = serializeMessages([
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'call_1', name: 'search_memory', arguments: '{"query":"x"}' }],
+      },
+      {
+        role: 'tool',
+        content: '{"ok":true}',
+        toolCallId: 'call_1',
+        name: 'search_memory',
+      },
+    ]);
+    expect(messages[0]).toMatchObject({
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        {
+          id: 'call_1',
+          type: 'function',
+          function: { name: 'search_memory', arguments: '{"query":"x"}' },
+        },
+      ],
+    });
+    expect(messages[1]).toMatchObject({
+      role: 'tool',
+      content: '{"ok":true}',
+      tool_call_id: 'call_1',
+      name: 'search_memory',
+    });
+  });
+
+  it('degrada a una petición sin herramientas si el proveedor las rechaza', async () => {
+    let count = 0;
+    const gateway = await startFakeGateway((call, response) => {
+      count += 1;
+      if (call.body.tools) {
+        respondJson(response, 400, { error: 'tools not supported' });
+        return;
+      }
+      respondJson(response, 200, { choices: [{ message: { content: 'sin herramientas' } }] });
+    });
+    gateways.push(gateway);
+    const reply = await brainFor(gateway).chat({
+      ...request,
+      tools: [
+        {
+          type: 'function',
+          function: { name: 'demo', description: 'demo', parameters: { type: 'object' } },
+        },
+      ],
+    });
+    expect(reply.text).toBe('sin herramientas');
+    expect(count).toBe(2);
   });
 });

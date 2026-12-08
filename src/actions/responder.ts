@@ -6,7 +6,7 @@ import {
   type MessageMentionOptions,
   type MessageReplyOptions,
 } from 'discord.js';
-import type { Brain, ChatContentPart, ChatMessage, ChatUsage } from '../brain/types.js';
+import type { Brain, BrainReply, ChatContentPart, ChatMessage, ChatUsage } from '../brain/types.js';
 import { buildDiscordMessages } from '../brain/context.js';
 import { looksLikeRawEnvelope, parseResponseEnvelope } from '../brain/format.js';
 import { extractCapabilityProposals } from '../capabilities/proposal.js';
@@ -17,6 +17,7 @@ import type { SocialMemory } from '../memory/social.js';
 import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
+import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import { jaccard, splitMessage, splitParagraphs, truncate } from '../util/text.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
@@ -68,6 +69,8 @@ export interface ResponseDeps {
   ffmpeg?: string;
   voice?: VoicePort;
   webSearch?: WebSearchPort;
+  /** Herramientas del agente disponibles durante la respuesta. */
+  tools?: AgentToolPort;
   sessionPrefix?: string;
   onProposal?: (manifest: unknown, source: { userId: string; channelId: string; guildId?: string }) => void;
 }
@@ -79,6 +82,8 @@ export interface ResponseOutcome {
   messageIds: string[];
   voiceNote: boolean;
   proposals: number;
+  /** Herramientas de acción ejecutadas durante este turno. */
+  toolsUsed?: string[];
 }
 
 export type ResponseVerdict = 'reply' | 'chime' | 'mention';
@@ -151,14 +156,14 @@ export class ResponseService {
       message.author.globalName ??
       message.author.displayName ??
       message.author.username;
-    const stickerId =
+    let stickerId =
       options.stickerId && /^\d{15,25}$/.test(options.stickerId) ? options.stickerId : undefined;
-    const mediaUrl = isSafeMediaUrl(options.memeUrl)
+    let mediaUrl = isSafeMediaUrl(options.memeUrl)
       ? options.memeUrl
       : isSafeMediaUrl(options.gifUrl)
         ? options.gifUrl
         : undefined;
-    const mediaFile =
+    let mediaFile =
       options.mediaFile && options.mediaFile.path.trim()
         ? {
             path: options.mediaFile.path.trim(),
@@ -168,7 +173,7 @@ export class ResponseService {
               : {}),
           }
         : undefined;
-    const hasMedia = Boolean(stickerId || mediaUrl || mediaFile);
+    let hasMedia = Boolean(stickerId || mediaUrl || mediaFile);
     const useQuote = options.quote === true && verdict !== 'chime';
     if (options.mediaOnly === true && hasMedia) {
       return this.sendMediaOnly(message, { channelId, guildId, authorId, authorName, isDM, stickerId, mediaUrl, mediaFile, quote: useQuote, started });
@@ -384,6 +389,9 @@ export class ResponseService {
       if (system) system.content += '\n\nContexto del mensaje citado:\n' + quoted;
     }
 
+    const nativeTools =
+      this.deps.tools && settings.agent.enabled ? this.deps.tools.replyTools() : [];
+
     const systemMessage = messages.find((entry) => entry.role === 'system');
     if (systemMessage) {
       systemMessage.content += `\nFecha actual: ${currentDate} (año ${currentYear}). Para datos actuales, usa el año ${currentYear} en la búsqueda y no asumas años anteriores.`;
@@ -414,8 +422,31 @@ export class ResponseService {
     if (settings.behavior.gifsEnabled) mediaCapabilities.push('GIFs');
     if (settings.behavior.memesEnabled) mediaCapabilities.push('memes');
     if (systemMessage && mediaCapabilities.length > 0) {
+      const hasMediaTool = nativeTools.some((tool) => tool.function.name === 'send_media');
+      systemMessage.content += hasMediaTool
+        ? `\nPuedes enviar ${mediaCapabilities.join(', ')} con la herramienta send_media: elige el recurso real y envíalo tú. Si piden uno, úsala; no digas que no tienes esa capacidad. No inventes URLs ni IDs.`
+        : `\nPuedes enviar ${mediaCapabilities.join(', ')} en tus respuestas: el sistema adjunta el recurso que elige el juez. Si el usuario pide uno, confirma que sí puedes y responde con naturalidad; nunca digas que no tienes esa capacidad. No inventes URLs ni IDs.`;
+    }
+
+    if (systemMessage && nativeTools.length > 0) {
+      const names = nativeTools.map((tool) => tool.function.name).join(', ');
+      const available = new Set(nativeTools.map((tool) => tool.function.name));
+      const hints: string[] = [];
+      if (available.has('search_server')) hints.push('para datos del servidor usa search_server');
+      if (available.has('search_memory')) hints.push('para recuerdos, search_memory');
+      if (available.has('web_search')) hints.push('para internet, web_search');
+      if (available.has('send_voice_note')) {
+        hints.push('si pide un audio, llama a send_voice_note con lo que dirías');
+      }
+      if (available.has('send_media')) {
+        hints.push('si pide un sticker, GIF o meme, llama a send_media');
+      }
       systemMessage.content +=
-        `\nPuedes enviar ${mediaCapabilities.join(', ')} en tus respuestas: el sistema adjunta el recurso que elige el juez. Si el usuario pide uno, confirma que sí puedes y responde con naturalidad; nunca digas que no tienes esa capacidad. No inventes URLs ni IDs.`;
+        `\nHERRAMIENTAS NATIVAS: tienes acceso real a ${names}. Úsalas tú misma cuando el pedido lo requiera: no anuncies que las vas a usar, no pidas permiso para una herramienta permitida y no escribas un plan. Haz la llamada y después contesta con naturalidad. ` +
+        'Nunca afirmes que enviaste un audio, sticker, GIF o meme si la herramienta no devolvió ok=true; si falla, dilo con sencillez y sin inventar. ' +
+        'Si ya enviaste el recurso con una herramienta, no lo repitas en el JSON final: deja text vacío o una frase corta que aporte. ' +
+        (hints.length > 0 ? `Guía: ${hints.join('; ')}. ` : '') +
+        'No esperes a que el juez adjunte el recurso: la herramienta es tuya y el resultado vuelve a ti.';
     }
 
     if (systemMessage && options.availableEmojis && options.availableEmojis.length > 0) {
@@ -434,6 +465,7 @@ export class ResponseService {
 
     if (
       systemMessage &&
+      nativeTools.length === 0 &&
       settings.search.enabled &&
       settings.agent.allowWeb &&
       this.deps.webSearch
@@ -444,42 +476,202 @@ export class ResponseService {
 
     if (settings.voice.ttsEnabled) {
       const system = messages.find((entry) => entry.role === 'system');
+      const hasVoiceNoteTool = nativeTools.some((tool) => tool.function.name === 'send_voice_note');
+      const hasVoiceJoinTool = nativeTools.some((tool) => tool.function.name === 'voice_join');
       if (system) {
-        system.content +=
-          '\nTienes una nota de voz disponible. Si el usuario pide audio, responde con lo que dirías y el sistema lo enviará como nota de voz; no digas que no puedes mandar audio.';
-        if (this.deps.voice) {
+        system.content += hasVoiceNoteTool
+          ? '\nTienes una nota de voz real con la herramienta send_voice_note. Si el usuario pide audio, no lo describas: llama a la herramienta con el texto hablado y espera su resultado. No digas que no puedes mandar audio.'
+          : '\nTienes una nota de voz disponible. Si el usuario pide audio, responde con lo que dirías y el sistema lo enviará como nota de voz; no digas que no puedes mandar audio.';
+        if (this.deps.voice && hasVoiceJoinTool) {
           system.content +=
-            '\nTienes acceso real al canal de voz. Si te piden entrar, caer, sumarte o meterte al VC, no respondas que no puedes ni que no entras: responde que sí y la capa de acciones ejecutará voice_join.';
+            '\nTienes acceso real al canal de voz. Si te piden entrar, caer, sumarte o meterte al VC, no respondas que no puedes ni que no entras: responde que sí y usa voice_join.';
         }
         if (options.useVoice) {
           system.content +=
-            ' El usuario pidió una nota de voz AHORA: responde con el contenido hablado, en primera persona, sin explicar limitaciones técnicas ni decir que el audio no funciona.';
+            ' El usuario pidió una nota de voz AHORA: usa el contenido hablado, en primera persona, sin explicar limitaciones técnicas ni decir que el audio no funciona.';
         }
       }
     }
 
     let firstTokenMs: number | undefined;
-    let reply;
+    let reply: BrainReply | undefined;
+    let actionSent = false;
+    let actionVoice = false;
+    let actionMedia = false;
+    const actionMessageIds: string[] = [];
+    const toolsUsed: string[] = [];
+    const toolErrors: string[] = [];
     try {
       const onToken = (): void => {
         if (firstTokenMs === undefined) firstTokenMs = Date.now() - started;
       };
-      reply = settings.behavior.streamReplies
-        ? await this.deps.brain.stream(
-            {
+      if (nativeTools.length > 0 && this.deps.tools) {
+        // Bucle de agente: el modelo puede leer, actuar y recién después
+        // escribir la respuesta. Las herramientas de envío cortan el bucle
+        // para no duplicar mensajes.
+        const conversation: ChatMessage[] = [...messages];
+        const maxSteps = Math.max(1, settings.agent.maxSteps);
+        const availableNames = new Set(nativeTools.map((tool) => tool.function.name));
+        let deliveries = 0;
+        for (let step = 0; step < maxSteps; step += 1) {
+          reply = await this.deps.brain.chat({
+            sessionKey: sessionKeyFor(message, this.deps.sessionPrefix),
+            messages: conversation,
+            tools: nativeTools,
+            toolChoice: 'auto',
+            meta: { channelId, guildId: guildId ?? '', userId: authorId },
+            signal: options.abortSignal,
+          });
+          this.deps.cost.record({
+            channelId,
+            kind: 'reply.tools',
+            usage: reply.usage,
+            promptText: conversation.map((entry) => entry.content).join('\n'),
+            responseText: reply.text,
+          });
+          const calls = reply.toolCalls ?? [];
+          if (calls.length === 0) break;
+          conversation.push({
+            role: 'assistant',
+            content: reply.text,
+            toolCalls: calls,
+          });
+          for (const call of calls) {
+            if (!availableNames.has(call.name)) {
+              conversation.push({
+                role: 'tool',
+                toolCallId: call.id,
+                name: call.name,
+                content: JSON.stringify({
+                  ok: false,
+                  error: 'herramienta no disponible en este turno',
+                }),
+              });
+              continue;
+            }
+            if (deliveries >= settings.agent.maxMessagesPerRun) {
+              conversation.push({
+                role: 'tool',
+                toolCallId: call.id,
+                name: call.name,
+                content: JSON.stringify({ ok: false, error: 'límite de envíos por turno' }),
+              });
+              continue;
+            }
+            let args: Record<string, unknown> = {};
+            try {
+              const parsed = JSON.parse(call.arguments || '{}') as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                args = parsed as Record<string, unknown>;
+              }
+            } catch {
+              conversation.push({
+                role: 'tool',
+                toolCallId: call.id,
+                name: call.name,
+                content: JSON.stringify({ ok: false, error: 'argumentos JSON inválidos' }),
+              });
+              continue;
+            }
+            const deliverable =
+              call.name === 'send_voice_note' ||
+              call.name === 'send_media' ||
+              call.name === 'create_poll';
+            if (deliverable && held()) {
+              conversation.push({
+                role: 'tool',
+                toolCallId: call.id,
+                name: call.name,
+                content: JSON.stringify({
+                  ok: false,
+                  error: 'el autor volvió a escribir; no se envió para no interrumpir',
+                }),
+              });
+              continue;
+            }
+            let outcome: ToolOutcome;
+            try {
+              outcome = await this.deps.tools.executeTool(call.name, args, {
+                type: 'after_reply',
+                guildId,
+                channelId,
+                userId: authorId,
+                messageId: message.id,
+                goal: content,
+                reason: 'respuesta',
+              });
+            } catch (error) {
+              outcome = {
+                kind: 'write',
+                sent: false,
+                ok: false,
+                error: error instanceof Error ? error.message : 'error de herramienta',
+              };
+            }
+            if (outcome.kind === 'write') {
+              if (!toolsUsed.includes(call.name)) toolsUsed.push(call.name);
+              if (outcome.sent) {
+                deliveries += 1;
+                actionSent = true;
+                const id = (outcome.result as { messageId?: unknown } | undefined)?.messageId;
+                if (typeof id === 'string') actionMessageIds.push(id);
+              }
+              if (outcome.ok && call.name === 'send_voice_note') actionVoice = true;
+              if (outcome.ok && call.name === 'send_media') actionMedia = true;
+              if (!outcome.ok) {
+                toolErrors.push(`${call.name}: ${outcome.error ?? 'error'}`);
+              }
+            }
+            conversation.push({
+              role: 'tool',
+              toolCallId: call.id,
+              name: call.name,
+              content: toolOutcomePayload(call.name, outcome),
+            });
+          }
+          if (deliveries >= settings.agent.maxMessagesPerRun) break;
+        }
+        // Si el bucle terminó con una llamada y no con texto, se pide el
+        // cierre en lenguaje natural sin más herramientas.
+        if ((reply!.toolCalls?.length ?? 0) > 0) {
+          reply = await this.deps.brain.chat({
+            sessionKey: sessionKeyFor(message, this.deps.sessionPrefix),
+            messages: conversation,
+            meta: { channelId, guildId: guildId ?? '', userId: authorId },
+            signal: options.abortSignal,
+          });
+          this.deps.cost.record({
+            channelId,
+            kind: 'reply.tools.close',
+            usage: reply.usage,
+            promptText: conversation.map((entry) => entry.content).join('\n'),
+            responseText: reply.text,
+          });
+        }
+        if (toolErrors.length > 0) {
+          this.deps.logger.warn(
+            { channelId, errors: toolErrors.slice(0, 5) },
+            'Algunas herramientas fallaron durante la respuesta',
+          );
+        }
+      } else {
+        reply = settings.behavior.streamReplies
+          ? await this.deps.brain.stream(
+              {
+                sessionKey: sessionKeyFor(message, this.deps.sessionPrefix),
+                messages,
+                meta: { channelId, guildId: guildId ?? '', userId: authorId },
+                signal: options.abortSignal,
+              },
+              onToken,
+            )
+          : await this.deps.brain.chat({
               sessionKey: sessionKeyFor(message, this.deps.sessionPrefix),
               messages,
               meta: { channelId, guildId: guildId ?? '', userId: authorId },
               signal: options.abortSignal,
-            },
-            onToken,
-          )
-        : await this.deps.brain.chat({
-            sessionKey: sessionKeyFor(message, this.deps.sessionPrefix),
-            messages,
-            meta: { channelId, guildId: guildId ?? '', userId: authorId },
-            signal: options.abortSignal,
-          });
+            });
+      }
     } catch (error) {
       if (options.abortSignal?.aborted) {
         this.deps.logger.debug({ channelId }, 'Generacion cancelada: el autor sigue escribiendo');
@@ -495,14 +687,34 @@ export class ResponseService {
       return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
     }
 
+    if (!reply) {
+      return {
+        sent: false,
+        text: '',
+        latencyMs: Date.now() - started,
+        messageIds: [],
+        voiceNote: false,
+        proposals: 0,
+      };
+    }
+
     if (firstTokenMs !== undefined) {
       this.deps.metrics.observe('karakord_brain_first_token_ms', firstTokenMs, { mode: 'stream' });
+    }
+
+    // Si una herramienta ya entregó el recurso, el texto final no debe
+    // duplicarlo con el sticker/GIF/meme que hubiera elegido el juez.
+    if (actionSent) {
+      stickerId = undefined;
+      mediaUrl = undefined;
+      mediaFile = undefined;
+      hasMedia = false;
     }
 
     const lastBot = this.deps.memory.recentBotMessages(channelId, 1)[0];
     let text = reply.text;
 
-    const searchDirective = this.deps.webSearch
+    const searchDirective = nativeTools.length === 0 && this.deps.webSearch
       ? extractWebSearchDirective(reply.text)
       : null;
     if (
@@ -633,9 +845,11 @@ export class ResponseService {
     if (resolvedMentions.size > 0) text = applyResolvedMentions(text, resolvedMentions);
     const voiceRequested = parseVoiceMarker(text);
     const wantsVoice =
-      voiceRequested.voice ||
-      (settings.voice.ttsEnabled && Boolean(envelope?.voice)) ||
-      (options.inVoice === true && settings.voice.ttsEnabled);
+      !actionVoice &&
+      !actionMedia &&
+      (voiceRequested.voice ||
+        (settings.voice.ttsEnabled && Boolean(envelope?.voice)) ||
+        (options.inVoice === true && settings.voice.ttsEnabled));
     text = stripReplyDirectives(voiceRequested.text);
     if (channelSends.sends.length > 0) {
       if (held()) {
@@ -645,6 +859,24 @@ export class ResponseService {
       if (!text.trim()) {
         return { sent: true, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
       }
+    }
+    if (actionSent && !text.trim()) {
+      this.deps.memory.markReply(channelId);
+      const latencyMs = Date.now() - started;
+      this.deps.metrics.observe('karakord_response_latency_ms', latencyMs, {
+        verdict,
+        channel: isDM ? 'dm' : 'guild',
+      });
+      this.deps.metrics.counter('karakord_responses_total', { verdict });
+      return {
+        sent: true,
+        text: '',
+        latencyMs,
+        messageIds: [...actionMessageIds],
+        voiceNote: actionVoice,
+        proposals: extracted.proposals.length,
+        toolsUsed,
+      };
     }
 
     const selfAction = parseSelfAction(text);
@@ -678,6 +910,8 @@ export class ResponseService {
       text = stripAuthorMention(text, message);
     }
     const canVoice =
+      !actionVoice &&
+      !actionMedia &&
       (wantsVoice || options.useVoice === true) &&
       settings.voice.ttsEnabled &&
       this.deps.tts !== undefined &&
@@ -686,7 +920,7 @@ export class ResponseService {
       text = 'Claro que sí. Aquí va.';
     }
 
-    let voiceNote = false;
+    let voiceNote = actionVoice;
     let voicePath: string | undefined;
     let voiceDurationMs = 0;
     let voiceWaveform: string | undefined;
@@ -710,6 +944,10 @@ export class ResponseService {
       } catch (error) {
         this.deps.logger.warn({ err: error, channelId }, 'TTS fallo; se envia texto');
       }
+    }
+    if (canVoice && !voiceNote && /\b(audio|nota de voz|aqu[ií] va|lo mand[eé])\b/i.test(text)) {
+      // El TTS falló: no dejamos que el texto afirme que el audio salió.
+      text = 'No pude mandar el audio esta vez; el TTS no respondió. Te lo digo por texto.';
     }
 
     if (forwardDirective.target && settings.humanity.actions.forwards) {
@@ -1014,6 +1252,12 @@ export class ResponseService {
         channel: isDM ? 'dm' : 'guild',
       });
       this.deps.metrics.counter('karakord_responses_total', { verdict });
+      if (stickerId || mediaUrl || mediaFile) {
+        if (!toolsUsed.includes('send_media')) toolsUsed.push('send_media');
+      }
+      if (voiceNote && !toolsUsed.includes('send_voice_note')) {
+        toolsUsed.push('send_voice_note');
+      }
       return {
         sent: true,
         text,
@@ -1021,6 +1265,7 @@ export class ResponseService {
         messageIds,
         voiceNote,
         proposals: extracted.proposals.length,
+        toolsUsed,
       };
     } catch (error) {
       this.deps.metrics.counter('karakord_send_errors_total', { verdict });
@@ -1032,6 +1277,7 @@ export class ResponseService {
         messageIds,
         voiceNote,
         proposals: extracted.proposals.length,
+        toolsUsed,
       };
     }
   }
@@ -1122,6 +1368,7 @@ export class ResponseService {
         messageIds: [sent.id],
         voiceNote: false,
         proposals: 0,
+        toolsUsed: ['send_media'],
       };
     } catch (error) {
       this.deps.metrics.counter('karakord_send_errors_total', { verdict: 'reply' });
@@ -1451,6 +1698,27 @@ function stripAuthorMention(text: string, message: Message): string {
     clean = clean.replace(new RegExp(`@${escaped}\\b`, 'gi'), name);
   }
   return clean;
+}
+
+function toolOutcomePayload(tool: string, outcome: ToolOutcome): string {
+  let payload: Record<string, unknown>;
+  if (outcome.kind === 'read') {
+    payload = {
+      ok: outcome.value.ok !== false && outcome.value.error === undefined,
+      ...outcome.value,
+    };
+  } else if (outcome.kind === 'write') {
+    payload = {
+      ok: outcome.ok,
+      sent: outcome.sent,
+      ...(outcome.result !== undefined ? { result: outcome.result } : {}),
+      ...(outcome.error ? { error: outcome.error } : {}),
+    };
+  } else {
+    payload = { ok: true, done: true };
+  }
+  const text = JSON.stringify({ tool, ...payload });
+  return text.length > 4_000 ? `${text.slice(0, 4_000)}…` : text;
 }
 
 function startTyping(channel: Message['channel']): { stop: () => void } {

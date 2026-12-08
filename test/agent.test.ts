@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
-import { AgentService, parseAgentPlan } from '../src/agent/service.js';
+import { AgentService, parseAgentPlan, type AgentTtsPort } from '../src/agent/service.js';
 import type { GifService } from '../src/actions/gifs.js';
 import type { MemeService } from '../src/actions/memes.js';
 import type { WebSearchPort } from '../src/actions/webSearch.js';
@@ -97,6 +97,7 @@ function build(
     memes?: MemeService;
     tenorApiKey?: string;
     voice?: VoiceManager;
+    tts?: AgentTtsPort;
   } = {},
 ) {
   env = createTestEnv();
@@ -198,6 +199,7 @@ function build(
     memes: options.memes,
     tenorApiKey: options.tenorApiKey,
     voice: options.voice,
+    tts: options.tts,
     scheduleIntent: scheduleIntent
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
@@ -804,5 +806,132 @@ describe('agente autónomo', () => {
       userId: 'user-1',
     });
     expect(sent).toHaveLength(0);
+  });
+
+  it('ejecuta una tool call nativa aunque el modelo no devuelva JSON', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain('');
+    brain.replies = [
+      {
+        text: '',
+        toolCalls: [
+          {
+            id: 'call_1',
+            name: 'send_message',
+            arguments: '{"text":"Te respondo desde una herramienta real."}',
+          },
+        ],
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+    ];
+    const { agent } = build(sent, '', undefined, { brain });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.executed).toBe(1);
+    expect(result.sent).toBe(true);
+    expect(sent[0]?.content).toContain('herramienta real');
+    expect(brain.calls[0]?.tools?.some((tool) => tool.function.name === 'send_message')).toBe(true);
+  });
+
+  it('usa el resultado de una lectura antes de la acción final', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain('');
+    brain.replies = [
+      {
+        text: '',
+        toolCalls: [
+          {
+            id: 'call_read',
+            name: 'search_memory',
+            arguments: '{"query":"Alex"}',
+          },
+        ],
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+      {
+        text: '',
+        toolCalls: [
+          {
+            id: 'call_send',
+            name: 'send_message',
+            arguments: '{"text":"Me acordé de eso."}',
+          },
+        ],
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+    ];
+    const { agent } = build(sent, '', undefined, { brain });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(brain.calls).toHaveLength(2);
+    expect(result.sent).toBe(true);
+    const toolMessage = brain.calls[1]?.messages.find(
+      (entry) => entry.role === 'tool' && entry.toolCallId === 'call_read',
+    );
+    expect(toolMessage?.content).toContain('search_memory');
+  });
+
+  it('no repite una herramienta que ya usó la respuesta', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain('{"thought":"no aporta","actions":[{"tool":"no_action","args":{}}]}');
+    const { agent } = build(sent, '', undefined, { brain });
+    env.settings.update({ agent: { allowMedia: true }, voice: { ttsEnabled: true } });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      actions: ['send_voice_note'],
+    });
+    const names = brain.calls[0]?.tools?.map((tool) => tool.function.name) ?? [];
+    expect(names).not.toContain('send_voice_note');
+    expect(names).toContain('send_media');
+  });
+
+  it('envía una nota de voz real con send_voice_note', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const tts: AgentTtsPort = {
+      async synthesize() {
+        return {
+          path: '/tmp/fake.ogg',
+          durationMs: 1_000,
+          voiceMessage: true,
+          provider: 'fake',
+        };
+      },
+    };
+    const { agent } = build(
+      sent,
+      '{"thought":"mando el audio","actions":[{"tool":"send_voice_note","args":{"text":"Hola, aquí va el audio"}}]}',
+      undefined,
+      { tts },
+    );
+    env.settings.update({ agent: { allowMedia: true }, voice: { ttsEnabled: true } });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent[0]?.files).toHaveLength(1);
+    expect(sent[0]?.flags).toBeTruthy();
   });
 });

@@ -8,6 +8,7 @@ import {
   type ChatContentPart,
   type ChatMessage,
   type ChatRequest,
+  type ChatToolCall,
   type ChatUsage,
 } from './types.js';
 
@@ -28,6 +29,11 @@ export interface AnthropicBrainOptions {
 interface AnthropicContent {
   type?: string;
   text?: string;
+  id?: string;
+  name?: string;
+  input?: unknown;
+  tool_use_id?: string;
+  content?: unknown;
 }
 
 interface AnthropicResponse {
@@ -72,6 +78,16 @@ export class AnthropicBrain implements Brain {
   }
 
   async stream(request: ChatRequest, onToken: (token: string) => void): Promise<BrainReply> {
+    // Los bloques tool_use se parsean completos: con herramientas no se usa SSE.
+    if (request.tools && request.tools.length > 0) {
+      return this.queue.run(request.sessionKey, () =>
+        this.semaphore.run(async () => {
+          const reply = await this.execute(request, false);
+          if (reply.text) onToken(reply.text);
+          return reply;
+        }),
+      );
+    }
     return this.queue.run(request.sessionKey, () =>
       this.semaphore.run(() => this.execute(request, this.streamEnabled, onToken)),
     );
@@ -111,6 +127,15 @@ export class AnthropicBrain implements Brain {
       temperature: request.temperature ?? this.temperature,
       ...(api.system ? { system: api.system } : {}),
       messages: api.messages,
+      ...(request.tools && request.tools.length > 0
+        ? {
+            tools: request.tools.map((tool) => ({
+              name: tool.function.name,
+              description: tool.function.description,
+              input_schema: tool.function.parameters,
+            })),
+          }
+        : {}),
       stream,
     };
 
@@ -134,9 +159,13 @@ export class AnthropicBrain implements Brain {
         if (stream) return this.parseStream(response, started, onToken);
         const data = (await response.json()) as AnthropicResponse;
         const text = extractText(data.content);
-        if (!text) throw new BrainError('Anthropic devolvio una respuesta vacia');
+        const toolCalls = extractToolCalls(data.content);
+        if (!text && toolCalls.length === 0) {
+          throw new BrainError('Anthropic devolvio una respuesta vacia');
+        }
         return {
           text,
+          toolCalls,
           usage: usageOf(data.usage),
           latencyMs: Date.now() - started,
           model: data.model ?? this.modelName,
@@ -151,7 +180,24 @@ export class AnthropicBrain implements Brain {
           logger.info({ attempt, delayMs, error: String(error) }, 'Reintentando Anthropic'),
       },
     ).catch((error: unknown) => {
-      if (error instanceof BrainError) throw error;
+      if (error instanceof BrainError) {
+        if (
+          (error.status === 400 || error.status === 422) &&
+          request.tools &&
+          request.tools.length > 0
+        ) {
+          logger.warn(
+            { status: error.status, error: error.message },
+            'Anthropic rechazó herramientas nativas; se reintenta sin ellas',
+          );
+          return this.execute(
+            { ...request, tools: undefined, toolChoice: undefined },
+            stream,
+            onToken,
+          );
+        }
+        throw error;
+      }
       if (error instanceof Error) {
         const retryable = error.name === 'TimeoutError' || error.name === 'TypeError';
         throw new BrainError(error.message, undefined, { retryable });
@@ -234,7 +280,9 @@ export class AnthropicBrain implements Brain {
 
 export type AnthropicBlock =
   | { type: 'text'; text: string }
-  | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };
+  | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
+  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_result'; tool_use_id: string; content: string };
 
 export type AnthropicMessageContent = string | AnthropicBlock[];
 
@@ -262,17 +310,77 @@ export function toAnthropicContent(message: ChatMessage): AnthropicMessageConten
   return blocks.length > 0 ? blocks : message.content;
 }
 
+function toBlocks(content: AnthropicMessageContent): AnthropicBlock[] {
+  return typeof content === 'string'
+    ? content.trim()
+      ? [{ type: 'text', text: content }]
+      : []
+    : content;
+}
+
+/**
+ * Convierte los mensajes internos al contrato de Messages. Los resultados de
+ * herramientas van como bloques `tool_result` dentro de un turno de usuario y
+ * los turnos consecutivos del mismo rol se fusionan, como exige Anthropic.
+ */
 export function splitMessages(request: ChatRequest): {
   system: string;
   messages: Array<{ role: 'user' | 'assistant'; content: AnthropicMessageContent }>;
 } {
   const system: string[] = [];
   const messages: Array<{ role: 'user' | 'assistant'; content: AnthropicMessageContent }> = [];
+  const push = (role: 'user' | 'assistant', content: AnthropicMessageContent): void => {
+    if (typeof content === 'string' && !content.trim()) return;
+    if (Array.isArray(content) && content.length === 0) return;
+    const last = messages[messages.length - 1];
+    if (last && last.role === role) {
+      last.content = [...toBlocks(last.content), ...toBlocks(content)];
+      return;
+    }
+    messages.push({ role, content });
+  };
+
   for (const message of request.messages) {
-    if (message.role === 'system') system.push(message.content);
-    else messages.push({ role: message.role, content: toAnthropicContent(message) });
+    if (message.role === 'system') {
+      system.push(message.content);
+      continue;
+    }
+    if (message.role === 'tool') {
+      push('user', [
+        {
+          type: 'tool_result',
+          tool_use_id: message.toolCallId ?? '',
+          content: message.content,
+        },
+      ]);
+      continue;
+    }
+    if (message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0) {
+      const blocks: AnthropicBlock[] = [];
+      if (message.content.trim()) blocks.push({ type: 'text', text: message.content });
+      for (const call of message.toolCalls) {
+        blocks.push({
+          type: 'tool_use',
+          id: call.id,
+          name: call.name,
+          input: parseToolInput(call.arguments),
+        });
+      }
+      push('assistant', blocks);
+      continue;
+    }
+    push(message.role, toAnthropicContent(message));
   }
   return { system: system.join('\n\n'), messages };
+}
+
+function parseToolInput(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 function extractText(content: AnthropicContent[] | undefined): string {
@@ -281,6 +389,21 @@ function extractText(content: AnthropicContent[] | undefined): string {
     .map((part) => part.text ?? '')
     .join('')
     .trim();
+}
+
+function extractToolCalls(content: AnthropicContent[] | undefined): ChatToolCall[] {
+  return (content ?? [])
+    .filter(
+      (part) =>
+        part.type === 'tool_use' &&
+        typeof part.id === 'string' &&
+        typeof part.name === 'string',
+    )
+    .map((part) => ({
+      id: part.id as string,
+      name: part.name as string,
+      arguments: JSON.stringify(part.input ?? {}),
+    }));
 }
 
 function usageOf(usage: { input_tokens?: number; output_tokens?: number } | undefined): ChatUsage {

@@ -103,6 +103,8 @@ El recall combina búsqueda por texto, embeddings y relaciones. La memoria está
 
 ## Herramientas del agente
 
+El agente usa **function calling nativo** cuando el proveedor lo soporta: el modelo llama a las herramientas, recibe el resultado real y recién después responde. Si el proveedor no expone herramientas, cae a un formato JSON de respaldo. Las herramientas de lectura y de acción también están disponibles **mientras redacta la respuesta**, no solo después.
+
 | Herramienta | Uso |
 | --- | --- |
 | `look_around` | Ver miembros conectados, estado, estado personalizado, actividad y canales de voz. |
@@ -114,11 +116,12 @@ El recall combina búsqueda por texto, embeddings y relaciones. La memoria está
 | `get_person` | Ver perfil, relación y hechos de una persona. |
 | `remember` | Guardar intereses, límites, notas o compromisos con consentimiento. |
 | `send_message` | Enviar a un canal o por DM; permite mencionar a alguien. |
+| `send_voice_note` | Generar y enviar una nota de voz real al chat de texto. |
 | `schedule_intent` | Programar un seguimiento en el momento que el agente elija. |
 | `react` | Reaccionar con un emoji. |
 | `create_poll` | Crear una encuesta nativa. |
 | `create_thread` | Abrir un hilo. |
-| `send_media` | Enviar un GIF o un meme. |
+| `send_media` | Enviar un sticker, GIF o meme. |
 | `join_voice` | Entrar a un canal de voz. |
 | `read_link` | Leer un enlace y devolver título, descripción y extracto. |
 | `roll_dice` | Tirar dados, por ejemplo `2d6+1`. |
@@ -134,7 +137,7 @@ El panel incluye:
 - **Presencia:** quién está conectado, estado, actividad y quién está en voz.
 - **Conexiones y modelos:** proveedor, endpoint, modelo, parámetros y catálogo.
 - **Identidad y humanidad:** nombre, tono, prompt, ritmo, iniciativa, relación, acciones, voz y divulgación.
-- **Agente:** autonomía, pasos, acciones por hora, DMs, medios, voz, lectura de enlaces y presencia.
+- **Agente:** autonomía, pasos, acciones por hora, DMs, medios y notas de voz, voz, lectura de enlaces y presencia.
 - **Acceso y canales:** allowlists, DMs y política de participación por canal.
 - **Memoria:** hechos, personas, episodios, notas y búsqueda.
 - **Voz:** TTS, STT, llamadas y música.

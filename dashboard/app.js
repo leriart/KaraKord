@@ -781,7 +781,7 @@ async function renderHumanity(main) {
 
       <div class="panel">
         <h2>Agente</h2>
-        <p class="hint">El agente puede decidir con criterio cuándo actuar, usar herramientas y preparar un seguimiento para el momento que elija. No hay intervalos fijos ni saludos automáticos: cada evento es una oportunidad, no una obligación.</p>
+        <p class="hint">El agente usa function calling nativo: puede buscar memoria, servidor o internet, reaccionar, mandar stickers, GIFs, memes o notas de voz reales, entrar a voz y actuar antes de contestar. No hay intervalos fijos ni saludos automáticos: cada evento es una oportunidad, no una obligación.</p>
         <div class="notice warn"><b>Límites:</b> el agente solo actúa en canales permitidos, respeta el consentimiento de DM y las horas de silencio, y cada acción queda auditada. «Autonomía» permite que añada algo después de responder o programe una iniciativa; si la apagas, solo usa herramientas cuando se le pide explícitamente.</div>
         <div class="grid two">
           <label class="check"><input data-path="agent.enabled" data-kind="bool" type="checkbox" ${s.agent.enabled ? 'checked' : ''} /> Activar agente</label>
@@ -790,7 +790,7 @@ async function renderHumanity(main) {
           <label class="field"><span>Acciones máximas por hora</span><input data-path="agent.maxActionsPerHour" data-kind="number" type="number" min="0" max="60" value="${esc(s.agent.maxActionsPerHour)}" /></label>
           <label class="field"><span>Mensajes máximos por turno</span><input data-path="agent.maxMessagesPerRun" data-kind="number" type="number" min="1" max="3" value="${esc(s.agent.maxMessagesPerRun)}" /></label>
           <label class="check"><input data-path="agent.allowDm" data-kind="bool" type="checkbox" ${s.agent.allowDm ? 'checked' : ''} /> Permitir MD con personas autorizadas</label>
-          <label class="check"><input data-path="agent.allowMedia" data-kind="bool" type="checkbox" ${s.agent.allowMedia ? 'checked' : ''} /> Permitir GIFs, memes y stickers</label>
+          <label class="check"><input data-path="agent.allowMedia" data-kind="bool" type="checkbox" ${s.agent.allowMedia ? 'checked' : ''} /> Permitir GIFs, memes, stickers y notas de voz</label>
           <label class="check"><input data-path="agent.allowVoice" data-kind="bool" type="checkbox" ${s.agent.allowVoice ? 'checked' : ''} /> Permitir herramientas de voz (entrar, hablar, escuchar, música)</label>
           <label class="check"><input data-path="agent.allowWeb" data-kind="bool" type="checkbox" ${s.agent.allowWeb ? 'checked' : ''} /> Permitir leer enlaces y buscar en internet</label>
         </div>
@@ -828,7 +828,7 @@ async function renderHumanity(main) {
           </label>
           <label class="field"><span>Timeout de la consulta (ms)</span><input data-path="search.timeoutMs" data-kind="number" type="number" min="1000" max="30000" step="500" value="${esc(s.search.timeoutMs)}" /></label>
         </div>
-        <p class="hint" style="margin:10px 0 0">Para probarla, pídele al bot algo como «busca en internet las noticias de hoy» o «¿cuál es la última versión de Node?». El agente también puede usar <span class="mono">web_search</span> por su cuenta para verificar datos.</p>
+        <p class="hint" style="margin:10px 0 0">Para probarla, pídele algo como «mándame un audio», «busca en internet las noticias de hoy» o «manda un sticker». El agente llamará a la herramienta real y solo confirmará lo que haya podido ejecutar.</p>
       </div>
 
       <div class="panel">

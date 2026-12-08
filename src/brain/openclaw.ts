@@ -8,6 +8,7 @@ import {
   type ChatContentPart,
   type ChatMessage,
   type ChatRequest,
+  type ChatToolCall,
   type ChatUsage,
 } from './types.js';
 
@@ -53,15 +54,45 @@ export type OpenAiMessageContent = string | Array<Record<string, unknown>>;
 
 export interface SerializedChatMessage {
   role: string;
-  content: OpenAiMessageContent;
+  content: OpenAiMessageContent | null;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+  name?: string;
 }
 
 /**
  * Convierte mensajes internos al formato de /v1/chat/completions.
- * Sin `parts` devuelve exactamente el mismo `content` string de siempre.
+ * Sin `parts` y sin tool calls devuelve exactamente el mismo `content` string
+ * de siempre.
  */
 export function serializeMessages(messages: ChatMessage[]): SerializedChatMessage[] {
-  return messages.map((message) => ({ role: message.role, content: serializeMessageContent(message) }));
+  return messages.map((message) => {
+    if (message.role === 'tool') {
+      return {
+        role: 'tool',
+        content: message.content,
+        ...(message.toolCallId ? { tool_call_id: message.toolCallId } : {}),
+        ...(message.name ? { name: message.name } : {}),
+      };
+    }
+    const content = serializeMessageContent(message);
+    if (message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0) {
+      return {
+        role: 'assistant',
+        content: message.content.trim() ? content : null,
+        tool_calls: message.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function' as const,
+          function: { name: call.name, arguments: call.arguments },
+        })),
+      };
+    }
+    return { role: message.role, content };
+  });
 }
 
 export function serializeMessageContent(message: ChatMessage): OpenAiMessageContent {
@@ -102,8 +133,14 @@ export function imageBytes(base64: string): number {
 }
 
 interface OpenAiChoice {
-  message?: { content?: unknown };
-  delta?: { content?: unknown };
+  message?: {
+    content?: unknown;
+    tool_calls?: unknown;
+  };
+  delta?: {
+    content?: unknown;
+    tool_calls?: unknown;
+  };
   finish_reason?: string | null;
 }
 
@@ -186,6 +223,17 @@ export class OpenClawBrain implements Brain {
   }
 
   async stream(request: ChatRequest, onToken: (token: string) => void): Promise<BrainReply> {
+    // Con herramientas nativas se usa la respuesta completa: los tool_calls
+    // llegan por deltas y es más fiable parsearlos de una sola pieza.
+    if (request.tools && request.tools.length > 0) {
+      return this.queue.run(request.sessionKey, () =>
+        this.semaphore.run(async () => {
+          const reply = await this.execute(request, false, undefined);
+          if (reply.text) onToken(reply.text);
+          return reply;
+        }),
+      );
+    }
     return this.queue.run(request.sessionKey, () =>
       this.semaphore.run(() =>
         this.streamEnabled
@@ -267,7 +315,25 @@ export class OpenClawBrain implements Brain {
         },
       },
     ).catch((error: unknown) => {
-      throw this.normalizeError(error);
+      const normalized = this.normalizeError(error);
+      // Algunos endpoints compatibles no implementan function calling. Se
+      // degrada a una petición sin herramientas para no romper la respuesta.
+      if (
+        (normalized.status === 400 || normalized.status === 422) &&
+        request.tools &&
+        request.tools.length > 0
+      ) {
+        logger.warn(
+          { status: normalized.status, error: normalized.message },
+          'El proveedor rechazó herramientas nativas; se reintenta sin ellas',
+        );
+        return this.execute(
+          { ...request, tools: undefined, toolChoice: undefined },
+          stream,
+          onToken,
+        );
+      }
+      throw normalized;
     });
   }
 
@@ -275,10 +341,15 @@ export class OpenClawBrain implements Brain {
     const response = await this.fetchWithTimeout(request, false);
     if (!response.ok) throw await this.httpError(response);
     const data = (await response.json()) as OpenAiResponse;
-    const text = extractContent(data.choices?.[0]?.message?.content);
-    if (!text) throw new BrainError('El gateway devolvio una respuesta sin contenido', 200, { retryable: false });
+    const message = data.choices?.[0]?.message;
+    const text = extractContent(message?.content);
+    const toolCalls = extractToolCalls(message?.tool_calls);
+    if (!text && toolCalls.length === 0) {
+      throw new BrainError('El gateway devolvio una respuesta sin contenido', 200, { retryable: false });
+    }
     return {
       text,
+      toolCalls,
       usage: extractUsage(data.usage),
       latencyMs: Date.now() - started,
       model: data.model ?? this.model,
@@ -407,6 +478,12 @@ export class OpenClawBrain implements Brain {
             : {}),
           ...(this.stop && this.stop.length > 0 ? { stop: this.stop } : {}),
           ...(this.seed !== undefined ? { seed: this.seed } : {}),
+          ...(request.tools && request.tools.length > 0
+            ? {
+                tools: request.tools,
+                tool_choice: request.toolChoice ?? 'auto',
+              }
+            : {}),
         }),
         signal: request.signal
           ? AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)])
@@ -534,6 +611,37 @@ function extractUsage(usage: OpenAiResponse['usage']): ChatUsage {
     completionTokens,
     totalTokens: usage?.total_tokens ?? promptTokens + completionTokens,
   };
+}
+
+/** Normaliza los tool_calls de OpenAI (incluidas variantes con function anidada). */
+export function extractToolCalls(raw: unknown): ChatToolCall[] {
+  if (!Array.isArray(raw)) return [];
+  const calls: ChatToolCall[] = [];
+  raw.forEach((entry, index) => {
+    if (!isRecord(entry)) return;
+    const fn = isRecord(entry.function) ? entry.function : null;
+    const name = typeof fn?.name === 'string' ? fn.name : typeof entry.name === 'string' ? entry.name : '';
+    if (!name) return;
+    const rawArgs = fn?.arguments ?? entry.arguments;
+    let args = '{}';
+    if (typeof rawArgs === 'string' && rawArgs.trim()) args = rawArgs;
+    else if (rawArgs !== undefined) {
+      try {
+        args = JSON.stringify(rawArgs);
+      } catch {
+        args = '{}';
+      }
+    }
+    calls.push({
+      id:
+        typeof entry.id === 'string' && entry.id
+          ? entry.id
+          : `call_${index + 1}_${name.slice(0, 20)}`,
+      name,
+      arguments: args,
+    });
+  });
+  return calls;
 }
 
 function emptyUsage(): ChatUsage {

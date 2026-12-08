@@ -311,4 +311,74 @@ describe('AnthropicBrain', () => {
     expect(reply.usage.promptTokens).toBe(5);
     expect(reply.usage.completionTokens).toBe(2);
   });
+
+  it('manda herramientas, parsea tool_use y serializa tool_result', async () => {
+    let callCount = 0;
+    gateway = await startFakeGateway((call, response) => {
+      callCount += 1;
+      const body = call.body as { messages?: Array<{ role: string; content: unknown }> };
+      if (callCount === 1) {
+        expect(call.body.tools).toHaveLength(1);
+        respondJson(response, 200, {
+          model: 'claude-test',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tool_1',
+              name: 'web_search',
+              input: { query: 'node' },
+            },
+          ],
+          usage: { input_tokens: 3, output_tokens: 4 },
+        });
+        return;
+      }
+      const serialized = JSON.stringify(body.messages);
+      expect(serialized).toContain('"type":"tool_use"');
+      expect(serialized).toContain('"type":"tool_result"');
+      expect(serialized).toContain('"tool_use_id":"tool_1"');
+      respondJson(response, 200, {
+        model: 'claude-test',
+        content: [{ type: 'text', text: 'listo' }],
+        usage: { input_tokens: 3, output_tokens: 1 },
+      });
+    });
+    const brain = new AnthropicBrain({
+      baseUrl: gateway.url,
+      apiKey: 'anthropic-key',
+      model: 'claude-test',
+      maxRetries: 0,
+      streamEnabled: false,
+    });
+    const tools = [
+      {
+        type: 'function' as const,
+        function: {
+          name: 'web_search',
+          description: 'Buscar',
+          parameters: { type: 'object', properties: { query: { type: 'string' } } },
+        },
+      },
+    ];
+    const first = await brain.chat({ ...request, tools });
+    expect(first.toolCalls).toEqual([
+      { id: 'tool_1', name: 'web_search', arguments: '{"query":"node"}' },
+    ]);
+    const second = await brain.chat({
+      ...request,
+      tools,
+      messages: [
+        ...request.messages,
+        { role: 'assistant', content: '', toolCalls: first.toolCalls },
+        {
+          role: 'tool',
+          content: '{"ok":true}',
+          toolCallId: 'tool_1',
+          name: 'web_search',
+        },
+      ],
+    });
+    expect(second.text).toBe('listo');
+    expect(callCount).toBe(2);
+  });
 });

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResponseService, extractChannelSends, parseSelfAction, parseVoiceMarker, stripReplyDirectives } from '../src/actions/responder.js';
-import type { ChatRequest } from '../src/brain/types.js';
+import type { ChatRequest, ChatTool } from '../src/brain/types.js';
 import type { WebSearchPort } from '../src/actions/webSearch.js';
+import type { AgentToolPort } from '../src/agent/port.js';
 import { logger } from '../src/logger.js';
 import { CostService } from '../src/observability/cost.js';
 import { Metrics } from '../src/observability/metrics.js';
@@ -14,7 +15,7 @@ afterEach(() => env?.cleanup());
 
 function build(
   text: string,
-  options: { brain?: FakeBrain; webSearch?: WebSearchPort } = {},
+  options: { brain?: FakeBrain; webSearch?: WebSearchPort; tools?: AgentToolPort } = {},
 ) {
   env = createTestEnv();
   const brain = options.brain ?? new FakeBrain(text);
@@ -28,6 +29,7 @@ function build(
     metrics,
     logger,
     webSearch: options.webSearch,
+    tools: options.tools,
     sessionPrefix: 'karakord',
   });
   return { brain, responder, metrics, cost };
@@ -167,8 +169,33 @@ describe('ResponseService', () => {
     expect(fake.sent[0]?.options.embeds).toBeUndefined();
   });
 
-  it('usa nota de voz cuando la IA lo decide', async () => {
+  it('no afirma que mandó el audio si el TTS falla', async () => {
     env = createTestEnv();
+    env.settings.update({ voice: { ttsEnabled: true, enabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const responder = new ResponseService({
+      brain: new FakeBrain('Sí, aquí va el audio.'),
+      memory: env.memory,
+      settings: env.settings,
+      cost: new CostService(env.memory, env.settings),
+      metrics: new Metrics(),
+      logger,
+      tts: {
+        async synthesize() {
+          throw new Error('tts caido');
+        },
+      },
+    });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      useVoice: true,
+    });
+    expect(outcome.sent).toBe(true);
+    expect(outcome.voiceNote).toBe(false);
+    expect(fake.sent[0]?.content).toContain('No pude mandar el audio');
+  });
+
+  it('usa nota de voz cuando la IA lo decide', async () => {    env = createTestEnv();
     env.settings.update({ voice: { ttsEnabled: true, enabled: true } });
     const fake = createFakeMessage({ mentioned: true });
     const responder = new ResponseService({
@@ -453,7 +480,158 @@ describe('ResponseService', () => {
     await responder.respond(fake.message, 'reply', { isMentioned: true });
     expect(brain.calls[0]?.messages[0]?.content).toContain('Alex se llama Alex');
   });
+
+  it('llama a send_voice_note antes de contestar y no duplica el audio', async () => {
+    const brain = new FakeBrain('');
+    brain.replies = [
+      {
+        text: '',
+        toolCalls: [
+          {
+            id: 'call_voice',
+            name: 'send_voice_note',
+            arguments: '{"text":"Hola, aquí va el audio"}',
+          },
+        ],
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+      {
+        text: '{"text":"","voice":false,"mention":false,"mentions":[]}',
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+    ];
+    const executed: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const tools: AgentToolPort = {
+      replyTools: () => [toolSpec('send_voice_note')],
+      executeTool: async (name, args) => {
+        executed.push({ name, args });
+        return { kind: 'write', sent: true, ok: true, result: { messageId: 'voice-1' } };
+      },
+    };
+    const { responder } = build('', { brain, tools });
+    env.settings.update({ agent: { enabled: true }, voice: { ttsEnabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(executed).toHaveLength(1);
+    expect(executed[0]?.name).toBe('send_voice_note');
+    expect(executed[0]?.args).toMatchObject({ text: 'Hola, aquí va el audio' });
+    expect(outcome.sent).toBe(true);
+    expect(outcome.voiceNote).toBe(true);
+    expect(outcome.toolsUsed).toEqual(['send_voice_note']);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('si la nota de voz falla, el modelo recibe el error y el texto no finge el envío', async () => {
+    const brain = new FakeBrain('');
+    brain.replies = [
+      {
+        text: '',
+        toolCalls: [
+          {
+            id: 'call_voice',
+            name: 'send_voice_note',
+            arguments: '{"text":"Hola"}',
+          },
+        ],
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+      {
+        text: '{"text":"No pude mandar el audio: el TTS no está configurado.","voice":false,"mention":false,"mentions":[]}',
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+    ];
+    const tools: AgentToolPort = {
+      replyTools: () => [toolSpec('send_voice_note')],
+      executeTool: async () => ({
+        kind: 'write',
+        sent: false,
+        ok: false,
+        error: 'TTS no configurado',
+      }),
+    };
+    const { responder } = build('', { brain, tools });
+    env.settings.update({ agent: { enabled: true }, voice: { ttsEnabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(true);
+    expect(outcome.voiceNote).toBe(false);
+    expect(fake.sent[0]?.content).toContain('No pude mandar el audio');
+    const toolMessage = brain.calls[1]?.messages.find(
+      (entry) => entry.role === 'tool' && entry.toolCallId === 'call_voice',
+    );
+    expect(toolMessage?.content).toContain('TTS no configurado');
+  });
+
+  it('si send_media ya envió el recurso, la respuesta final no lo repite', async () => {
+    const brain = new FakeBrain('');
+    brain.replies = [
+      {
+        text: '',
+        toolCalls: [
+          {
+            id: 'call_media',
+            name: 'send_media',
+            arguments: '{"kind":"sticker","query":"feliz"}',
+          },
+        ],
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+      {
+        text: '{"text":"Ahí va.","voice":false,"mention":false,"mentions":[]}',
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+    ];
+    const tools: AgentToolPort = {
+      replyTools: () => [toolSpec('send_media')],
+      executeTool: async () => ({
+        kind: 'write',
+        sent: true,
+        ok: true,
+        result: { kind: 'sticker', stickerId: '123456789012345678' },
+      }),
+    };
+    const { responder } = build('', { brain, tools });
+    env.settings.update({ agent: { enabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      stickerId: '999999999999999999',
+    });
+    expect(outcome.sent).toBe(true);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]?.content).toBe('Ahí va.');
+    expect(fake.sent[0]?.options.stickers).toBeUndefined();
+  });
 });
+
+function toolSpec(name: string): ChatTool {
+  return {
+    type: 'function',
+    function: {
+      name,
+      description: 'Herramienta de prueba',
+      parameters: { type: 'object', properties: {} },
+    },
+  };
+}
 
 describe('marcadores de voz', () => {
   it('detecta y limpia el marcador', () => {
