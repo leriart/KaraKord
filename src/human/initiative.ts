@@ -793,6 +793,8 @@ export class InitiativeService {
       const name = cleanDisplayName(profile.displayName);
       const greetingName = name ? `, ${name}` : '';
       const ownPromise = commitment.kind === 'bot_promise';
+      const softContinue =
+        commitment.kind === 'open_loop' && /^Retomar la charla/i.test(description);
 
       drafts.push({
         kind: 'follow_up',
@@ -802,10 +804,16 @@ export class InitiativeService {
         channelId,
         userId: commitment.userId,
         timeZone,
-        reason: ownPromise ? `Promesa propia pendiente: ${description}` : `Compromiso vencido: ${description}`,
-        fallbackText: ownPromise
-          ? `Oye${greetingName}, te debía esto: «${description}». Aquí lo tienes.`
-          : `Oye${greetingName}, ¿cómo salió lo de «${description}»? Sin prisa, solo me acordé.`,
+        reason: softContinue
+          ? `Charla que quedó pendiente: ${description}`
+          : ownPromise
+            ? `Promesa propia pendiente: ${description}`
+            : `Compromiso vencido: ${description}`,
+        fallbackText: softContinue
+          ? `Oye${greetingName}, ¿seguimos con la charla de antes? Me quedé pensando en eso.`
+          : ownPromise
+            ? `Oye${greetingName}, te debía esto: «${description}». Aquí lo tienes.`
+            : `Oye${greetingName}, ¿cómo salió lo de «${description}»? Sin prisa, solo me acordé.`,
         relevance,
         relationship: warmth,
         recency,

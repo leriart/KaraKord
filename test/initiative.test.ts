@@ -431,6 +431,25 @@ describe('InitiativeService: candidatos y orden', () => {
     expect(h.data.marked).toHaveLength(1);
   });
 
+  it('retoma una charla que quedó en «al rato»', async () => {
+    const h = createHarness({ maxPerDay: 3, maxPerUserPerDay: 5 });
+    h.data.profiles = [makeProfile()];
+    h.data.commitments = [
+      makeCommitment({
+        kind: 'open_loop',
+        description: 'Retomar la charla que quedó para más tarde',
+        followUpAt: NOW.getTime() - 60_000,
+        dueAt: NOW.getTime() - 60_000,
+      }),
+    ];
+
+    const plan = await h.service.plan();
+
+    expect(plan[0]?.kind).toBe('follow_up');
+    expect(plan[0]?.reason).toContain('Charla que quedó pendiente');
+    expect(plan[0]?.fallbackText).toContain('seguimos con la charla');
+  });
+
   it('ordena los candidatos por puntuación descendente', async () => {
     const h = createHarness({
       maxPerDay: 5,
