@@ -235,6 +235,44 @@ describe('SttService', () => {
     expect(result.provider).toBe('http');
   });
 
+  it('transcribe con ElevenLabs Scribe', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'karakord-stt-scribe-'));
+    const wav = join(dir, 'a.wav');
+    await writeWav(wav, Buffer.alloc(4_800 * 2 * 2));
+    const config: SttConfig = {
+      provider: 'elevenlabs',
+      whisperBin: 'whisper-cli',
+      httpModel: 'whisper-1',
+      elevenLabsApiKey: 'test-key',
+      elevenLabsModel: 'scribe_v1',
+      language: 'es',
+    };
+    let url = '';
+    let header = '';
+    let form: FormData | undefined;
+    const service = new SttService({
+      getConfig: () => config,
+      logger,
+      compactAudio: false,
+      fetchImpl: (async (target: string, init: RequestInit) => {
+        url = String(target);
+        header = String((init.headers as Record<string, string>)['xi-api-key'] ?? '');
+        form = init.body as FormData;
+        return new Response(JSON.stringify({ text: ' hola scribe ', language_code: 'spa' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    const result = await service.transcribe(wav);
+    expect(url).toContain('/v1/speech-to-text');
+    expect(header).toBe('test-key');
+    expect(form?.get('model_id')).toBe('scribe_v1');
+    expect(form?.get('language_code')).toBe('spa');
+    expect(result.text).toBe('hola scribe');
+    expect(result.provider).toBe('elevenlabs');
+  });
+
   it('transcribe con Abacus RouteLLM (audio input en chat completions)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'karakord-stt-abacus-'));
     const wav = join(dir, 'a.wav');

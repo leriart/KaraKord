@@ -76,7 +76,9 @@ export class SttService {
         ? await this.whisper(wavPath, config)
         : config.provider === 'http'
           ? await this.http(wavPath, config)
-          : await this.abacus(wavPath, config);
+          : config.provider === 'elevenlabs'
+            ? await this.elevenLabs(wavPath, config)
+            : await this.abacus(wavPath, config);
     const clean = text.replace(/\s+/g, ' ').trim();
     this.options.logger.debug({ ms: Date.now() - started, provider: config.provider }, 'Transcripcion lista');
     return {
@@ -124,6 +126,57 @@ export class SttService {
     const payload = (await response.json()) as { text?: unknown };
     if (typeof payload.text !== 'string') throw new Error('STT HTTP sin texto');
     return payload.text;
+  }
+
+  /**
+   * ElevenLabs Scribe: multipart con el audio comprimido a MP3 16 kHz mono.
+   * Devuelve la transcripción y el idioma detectado.
+   */
+  private async elevenLabs(wavPath: string, config: SttConfig): Promise<string> {
+    if (!config.elevenLabsApiKey) {
+      throw new Error('Falta KARAKORD_STT_ELEVENLABS_API_KEY (o KARAKORD_TTS_ELEVENLABS_API_KEY)');
+    }
+    const source = await this.compactFile(wavPath);
+    try {
+      const data = await readFile(source);
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(data)], { type: 'audio/mpeg' }), basename(source));
+      form.append('model_id', config.elevenLabsModel || 'scribe_v1');
+      const language = scribeLanguage(config.language);
+      if (language) form.append('language_code', language);
+      const response = await this.fetchImpl('https://api.elevenlabs.io/v1/speech-to-text', {
+        method: 'POST',
+        headers: { 'xi-api-key': config.elevenLabsApiKey },
+        body: form,
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error(`STT ElevenLabs HTTP ${response.status}: ${detail.slice(0, 200)}`);
+      }
+      const payload = (await response.json()) as { text?: unknown };
+      if (typeof payload.text !== 'string') throw new Error('STT ElevenLabs sin texto');
+      return payload.text;
+    } finally {
+      if (source !== wavPath) await rm(source, { force: true }).catch(() => undefined);
+    }
+  }
+
+  /** Comprime a MP3 16 kHz mono y devuelve la ruta; si falla, deja el WAV. */
+  private async compactFile(wavPath: string): Promise<string> {
+    if (!this.compactAudio) return wavPath;
+    const mp3Path = `${wavPath}.stt.mp3`;
+    try {
+      const result = await this.runner(
+        this.ffmpegBin,
+        ['-y', '-v', 'error', '-i', wavPath, '-ar', '16000', '-ac', '1', '-c:a', 'libmp3lame', '-b:a', '48k', mp3Path],
+        { timeoutMs: 20_000 },
+      );
+      if (result.code === 0) return mp3Path;
+    } catch (error) {
+      this.options.logger.debug({ err: error }, 'Fallo la compresion para STT');
+    }
+    return wavPath;
   }
 
   /**
@@ -232,6 +285,48 @@ export class SttService {
     }
     throw new Error('STT Abacus sin texto');
   }
+}
+
+export const SCRIBE_LANGUAGES: Record<string, string> = {
+  es: 'spa',
+  en: 'eng',
+  pt: 'por',
+  fr: 'fra',
+  de: 'deu',
+  it: 'ita',
+  ja: 'jpn',
+  ko: 'kor',
+  zh: 'zho',
+  ru: 'rus',
+  ar: 'ara',
+  hi: 'hin',
+  tr: 'tur',
+  nl: 'nld',
+  pl: 'pol',
+  id: 'ind',
+  vi: 'vie',
+  th: 'tha',
+  uk: 'ukr',
+  sv: 'swe',
+  da: 'dan',
+  fi: 'fin',
+  no: 'nor',
+  cs: 'ces',
+  el: 'ell',
+  he: 'heb',
+  ro: 'ron',
+  hu: 'hun',
+  ca: 'cat',
+  gl: 'glg',
+  eu: 'eus',
+};
+
+/** Scribe espera ISO-639-3; la configuración usa ISO-639-1. */
+function scribeLanguage(language: string): string | undefined {
+  const key = (language ?? '').trim().toLowerCase();
+  if (!key) return undefined;
+  if (/^[a-z]{3}$/.test(key)) return key;
+  return SCRIBE_LANGUAGES[key] ?? SCRIBE_LANGUAGES[key.split('-')[0] ?? ''];
 }
 
 export function cleanWhisperOutput(stdout: string): string {

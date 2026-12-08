@@ -172,12 +172,14 @@ export const envSchema = z.object({
   KARAKORD_TTS_SUPERTONIC_SPEED: numberFromEnv(1.2).pipe(z.number().min(0.7).max(2)),
 
   // --- Voz: STT ---
-  KARAKORD_STT_PROVIDER: z.enum(['none', 'whisper', 'http', 'abacus']).default('none'),
+  KARAKORD_STT_PROVIDER: z.enum(['none', 'whisper', 'http', 'abacus', 'elevenlabs']).default('none'),
   KARAKORD_STT_WHISPER_BIN: z.string().default('whisper-cli'),
   KARAKORD_STT_WHISPER_MODEL: z.string().optional(),
   KARAKORD_STT_HTTP_URL: z.string().url().optional(),
   KARAKORD_STT_HTTP_TOKEN: z.string().optional(),
   KARAKORD_STT_HTTP_MODEL: z.string().default('whisper-1'),
+  KARAKORD_STT_ELEVENLABS_API_KEY: z.string().optional(),
+  KARAKORD_STT_ELEVENLABS_MODEL: z.string().default('scribe_v1'),
   KARAKORD_STT_LANGUAGE: z.string().default('es'),
   // --- STT en streaming (opcional, local) ---
   KARAKORD_STT_STREAMING_PROVIDER: z.enum(['none', 'vosk', 'sherpa']).default('none'),
@@ -284,12 +286,14 @@ export interface TtsConfig {
 }
 
 export interface SttConfig {
-  readonly provider: 'none' | 'whisper' | 'http' | 'abacus';
+  readonly provider: 'none' | 'whisper' | 'http' | 'abacus' | 'elevenlabs';
   readonly whisperBin: string;
   readonly whisperModel?: string;
   readonly httpUrl?: string;
   readonly httpToken?: string;
   readonly httpModel: string;
+  readonly elevenLabsApiKey?: string;
+  readonly elevenLabsModel?: string;
   readonly language: string;
   readonly streamingProvider?: 'none' | 'vosk' | 'sherpa';
   readonly voskUrl?: string;
@@ -591,6 +595,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       httpUrl: raw.KARAKORD_STT_HTTP_URL,
       httpToken: raw.KARAKORD_STT_HTTP_TOKEN,
       httpModel: raw.KARAKORD_STT_HTTP_MODEL,
+      elevenLabsApiKey:
+        raw.KARAKORD_STT_ELEVENLABS_API_KEY ?? raw.KARAKORD_TTS_ELEVENLABS_API_KEY,
+      elevenLabsModel: raw.KARAKORD_STT_ELEVENLABS_MODEL,
       language: raw.KARAKORD_STT_LANGUAGE,
       streamingProvider: raw.KARAKORD_STT_STREAMING_PROVIDER,
       voskUrl: raw.KARAKORD_STT_VOSK_URL,
