@@ -621,6 +621,15 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 14,
+    name: 'mensajes_citados',
+    up: (db) => {
+      db.exec(`
+        ALTER TABLE messages ADD COLUMN reply_to_id TEXT;
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {

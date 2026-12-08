@@ -78,6 +78,50 @@ describe('identidad configurable', () => {
     expect(messages[0]?.content).toContain('(hace 25 min)');
   });
 
+  it('marca a qué mensaje responde cada línea del historial', () => {
+    env = createTestEnv();
+    const settings = env.settings.get();
+    const messages = buildDiscordMessages({
+      authorId: 'u1',
+      authorName: 'Lerit',
+      content: 'hola',
+      channelId: 'c1',
+      channelName: 'general',
+      isDM: false,
+      isMentioned: true,
+      replyToBot: false,
+      persona: settings.identity,
+      botName: settings.identity.name,
+      history: [
+        {
+          id: 'm0',
+          channelId: 'c1',
+          guildId: 'g1',
+          userId: 'u2',
+          authorName: 'Zack',
+          role: 'user',
+          content: 'manden sus checkpoints',
+          createdAt: Date.now() - 60_000,
+          isDm: false,
+        },
+        {
+          id: 'm1',
+          channelId: 'c1',
+          guildId: 'g1',
+          userId: 'u3',
+          authorName: 'Razz',
+          role: 'user',
+          content: 'No',
+          createdAt: Date.now() - 30_000,
+          isDm: false,
+          replyToId: 'm0',
+        },
+      ],
+    });
+    expect(messages[0]?.content).toContain('responde a Zack');
+    expect(messages[0]?.content).toContain('manden sus checkpoints');
+  });
+
   it('usa el nombre configurado como wake word de voz', () => {
     expect(shouldRespondToTranscript('oye Nova, que tal', { botName: 'Nova' })).toBe(true);
     expect(shouldRespondToTranscript('oye KaraKord, que tal', { botName: 'Nova' })).toBe(false);

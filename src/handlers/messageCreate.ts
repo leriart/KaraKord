@@ -466,6 +466,7 @@ export async function handleMessageCreate(
     content: message.content,
     isDm: isDM,
     createdAt: message.createdTimestamp,
+    ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
   });
   if (!isNew && !options.force) {
     deps.logger.debug({ messageId: message.id }, 'Mensaje ya procesado; se ignora duplicado');

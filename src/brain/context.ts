@@ -276,9 +276,15 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
       if (hours < 24) return `hace ${hours} h`;
       return `hace ${Math.round(hours / 24)} d`;
     };
+    const byId = new Map(history.map((entry) => [entry.id, entry]));
     for (const message of history) {
       const who = message.role === 'assistant' ? botName : (message.authorName ?? message.userId);
-      lines.push(`${who} (${ago(message.createdAt)}): ${truncate(message.content, 280)}`);
+      // Marcar a qué responde cada mensaje evita leer una respuesta fuera de contexto.
+      const target = message.replyToId ? byId.get(message.replyToId) : undefined;
+      const ref = target
+        ? ` [responde a ${target.authorName ?? target.userId}: "${truncate(target.content, 60)}"]`
+        : '';
+      lines.push(`${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 280)}`);
     }
   }
 

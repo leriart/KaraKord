@@ -59,6 +59,8 @@ export interface MessageInput {
   tokensIn?: number;
   tokensOut?: number;
   costCents?: number;
+  /** Mensaje al que responde, si es una respuesta. */
+  replyToId?: string;
 }
 
 export interface MessageRecord {
@@ -71,6 +73,8 @@ export interface MessageRecord {
   content: string;
   createdAt: number;
   isDm: boolean;
+  /** Mensaje al que responde, si es una respuesta. */
+  replyToId?: string;
 }
 
 export interface FactRecord {
@@ -233,6 +237,7 @@ interface MessageRow {
   content: string;
   created_at: number;
   is_dm: number;
+  reply_to_id?: string | null;
 }
 
 interface ChannelRow {
@@ -623,8 +628,8 @@ export class MemoryStore {
     const result = this.db
       .prepare(
         `INSERT INTO messages(id, channel_id, guild_id, user_id, author_name, role, content,
-           created_at, tokens_in, tokens_out, cost_cents, is_dm)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           created_at, tokens_in, tokens_out, cost_cents, is_dm, reply_to_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       )
       .run(
@@ -640,6 +645,7 @@ export class MemoryStore {
         input.tokensOut ?? 0,
         input.costCents ?? 0,
         input.isDm ? 1 : 0,
+        input.replyToId ?? null,
       );
     if (result.changes > 0 && input.role === 'user') {
       this.ensureUser(input.userId, input.authorName ?? 'unknown', undefined, createdAt);
@@ -1778,6 +1784,7 @@ function mapMessage(row: MessageRow): MessageRecord {
     content: row.content,
     createdAt: row.created_at,
     isDm: row.is_dm === 1,
+    ...(row.reply_to_id ? { replyToId: row.reply_to_id } : {}),
   };
 }
 
