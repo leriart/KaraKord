@@ -197,6 +197,7 @@ export const envSchema = z.object({
   KARAKORD_VOICE_RESPOND_TO_ALL: boolFromEnv.default(false),
   KARAKORD_VOICE_STREAMING: boolFromEnv.default(true),
   KARAKORD_VOICE_TURN_QUIET_MS: intFromEnv(900, 200),
+  KARAKORD_VOICE_END_SILENCE_MS: intFromEnv(1_200, 400),
   KARAKORD_VOICE_DM_ANNOUNCE: boolFromEnv.default(true),
   KARAKORD_VOICE_MIN_RMS: numberFromEnv(0.012),
   KARAKORD_VOICE_MIN_SPEECH_RATIO: numberFromEnv(0.12),
@@ -236,6 +237,8 @@ export interface VoiceConfig {
   readonly respondToAll: boolean;
   readonly streaming: boolean;
   readonly turnQuietMs: number;
+  /** Silencio que Discord espera antes de cerrar el audio de un hablante. */
+  readonly endSilenceMs: number;
   readonly dmAnnounce: boolean;
   readonly minRms: number;
   readonly minSpeechRatio: number;
@@ -592,6 +595,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       respondToAll: raw.KARAKORD_VOICE_RESPOND_TO_ALL,
       streaming: raw.KARAKORD_VOICE_STREAMING,
       turnQuietMs: raw.KARAKORD_VOICE_TURN_QUIET_MS,
+      endSilenceMs: raw.KARAKORD_VOICE_END_SILENCE_MS,
       dmAnnounce: raw.KARAKORD_VOICE_DM_ANNOUNCE,
       minRms: raw.KARAKORD_VOICE_MIN_RMS,
       minSpeechRatio: raw.KARAKORD_VOICE_MIN_SPEECH_RATIO,

@@ -72,9 +72,9 @@ export const VOICE_BARGE_IN_GRACE_MS = 250;
 export const VOICE_TURN_QUIET_MS = 900;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
-/** Con STT en streaming el turno se cierra antes: el texto ya está listo. */
-const VOICE_STREAMING_END_SILENCE_MS = 700;
-/** Silencio extra tras el cierre del stream: el endpoint ya esperó 700 ms. */
+/** Fallback si la configuración no define el silencio de cierre. */
+const VOICE_STREAMING_END_SILENCE_MS = 1_200;
+/** Silencio extra tras el cierre del stream: el endpoint ya esperó el cierre. */
 const VOICE_STREAMING_TURN_QUIET_MS = 250;
 /** Cuánto vale un aviso de "te lo mando por privado". */
 const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
@@ -1025,7 +1025,9 @@ export class VoiceManager {
       stream = session.connection.receiver.subscribe(userId, {
         end: {
           behavior: EndBehaviorType.AfterSilence,
-          duration: liveStt ? VOICE_STREAMING_END_SILENCE_MS : 600,
+          duration: liveStt
+            ? (this.deps.config.voice.endSilenceMs ?? VOICE_STREAMING_END_SILENCE_MS)
+            : 600,
         },
       });
     } catch (error) {
