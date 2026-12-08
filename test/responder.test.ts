@@ -314,6 +314,28 @@ describe('ResponseService', () => {
     expect(fake.pins).toEqual([fake.sent[0]?.id]);
   });
 
+  it('retiene la respuesta si beforeSend devuelve false', async () => {
+    const { responder } = build('Hola');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      beforeSend: () => false,
+    });
+    expect(outcome.sent).toBe(false);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('envía cuando beforeSend devuelve true', async () => {
+    const { responder } = build('Hola');
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      beforeSend: () => true,
+    });
+    expect(outcome.sent).toBe(true);
+    expect(fake.sent).toHaveLength(1);
+  });
+
   it('respeta el silencio si el cerebro falla', async () => {
     const { responder, brain } = build('Hola');
     brain.error = new Error('gateway caido');
