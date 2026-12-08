@@ -290,6 +290,10 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     });
   }
 
+  // Algunos proveedores exigen que el primer turno tras el sistema sea del
+  // usuario; si el historial arranca con una respuesta del bot, se recorta.
+  while (turns.length > 0 && turns[0]?.role === 'assistant') turns.shift();
+
   if (input.pendingQuestions && input.pendingQuestions.length > 0) {
     lines.push('', 'Preguntas que te hicieron y quedaron sin respuesta (retómalas si aporta):');
     for (const pending of input.pendingQuestions.slice(0, 3)) {

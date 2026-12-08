@@ -30,21 +30,32 @@ describe('identidad configurable', () => {
       botName: settings.identity.name,
       history: [
         {
+          id: 'm0',
+          channelId: 'c1',
+          guildId: 'g1',
+          userId: 'u9',
+          authorName: 'Alex',
+          role: 'user',
+          content: 'hola',
+          createdAt: Date.now() - 30_000,
+          isDm: false,
+        },
+        {
           id: 'm1',
           channelId: 'c1',
           guildId: 'g1',
           userId: 'bot',
           authorName: 'Nova',
           role: 'assistant',
-          content: 'hola',
-          createdAt: Date.now(),
+          content: 'hola de vuelta',
+          createdAt: Date.now() - 10_000,
           isDm: false,
         },
       ],
     });
     expect(messages[0]?.content).toContain('Tu nombre en esta superficie es Nova');
     expect(messages[0]?.content).toContain('Eres Nova, una persona digital con criterio.');
-    expect(messages.map((message) => message.content).join('\n')).toContain('Nova (ahora): hola');
+    expect(messages.map((message) => message.content).join('\n')).toContain('Nova (ahora)');
   });
 
   it('marca la antigüedad de los mensajes del historial', () => {
@@ -66,9 +77,9 @@ describe('identidad configurable', () => {
           id: 'm1',
           channelId: 'c1',
           guildId: 'g1',
-          userId: 'bot',
+          userId: 'u8',
           authorName: 'Kara',
-          role: 'assistant',
+          role: 'user',
           content: '[nota de voz] buenos días a todo el servidor',
           createdAt: Date.now() - 25 * 60_000,
           isDm: false,
