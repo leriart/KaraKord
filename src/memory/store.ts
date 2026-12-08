@@ -1679,6 +1679,36 @@ export class MemoryStore {
     };
   }
 
+  /**
+   * Higiene de hechos: expira duplicados por sujeto/predicado/objeto
+   * conservando el más reciente, y los de baja confianza sin refuerzo.
+   * No borra: marca expires_at y el prune diario los elimina.
+   */
+  consolidateFacts(now = Date.now()): { duplicates: number; stale: number } {
+    const duplicateIds = this.db
+      .prepare(
+        `SELECT f.id AS id FROM facts f
+         JOIN (
+           SELECT subject_id, predicate, lower(object) AS obj, MAX(updated_at) AS newest
+           FROM facts WHERE expires_at IS NULL
+           GROUP BY subject_id, predicate, lower(object)
+           HAVING COUNT(*) > 1
+         ) d ON d.subject_id = f.subject_id AND d.predicate = f.predicate AND lower(f.object) = d.obj
+         WHERE f.expires_at IS NULL AND f.updated_at < d.newest`,
+      )
+      .all() as Array<{ id: string }>;
+    const expire = this.db.prepare('UPDATE facts SET expires_at = ? WHERE id = ?');
+    let duplicates = 0;
+    for (const row of duplicateIds) duplicates += expire.run(now, row.id).changes;
+    const staleCutoff = now - 60 * 24 * 60 * 60 * 1_000;
+    const stale = this.db
+      .prepare(
+        'UPDATE facts SET expires_at = ? WHERE expires_at IS NULL AND confidence < 0.35 AND updated_at < ?',
+      )
+      .run(now, staleCutoff).changes;
+    return { duplicates, stale };
+  }
+
   prune(retentionDays: number, now = Date.now()): { messages: number; embeddings: number; jobs: number } {
     const cutoff = now - retentionDays * 24 * 60 * 60 * 1_000;
     const expiredFacts = this.db.prepare('DELETE FROM facts WHERE expires_at IS NOT NULL AND expires_at <= ?').run(now).changes;

@@ -600,11 +600,12 @@ async function main(): Promise<void> {
         logger.info({ episodes: episodes.length }, 'Resumen diario completado');
       }),
       scheduleDaily(4, memory.timezone, async () => {
+        const facts = memory.consolidateFacts();
         const pruned = memory.prune(settings.get().memory.retentionDays);
         const cached = await tts.cleanup();
         const voiceFiles = await voice.cleanupMedia();
         const relationships = social.decayRelationships(1);
-        logger.info({ pruned, cached, voiceFiles, relationships }, 'Mantenimiento diario');
+        logger.info({ facts, pruned, cached, voiceFiles, relationships }, 'Mantenimiento diario');
       }),
       scheduleDaily(3, memory.timezone, async () => {
         const path = await backupDatabase(db, config.backupDir, config.backupKeep);
