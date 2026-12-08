@@ -65,6 +65,11 @@ export class BurstCoordinator {
     return this.isTyping?.(key) ?? false;
   }
 
+  /** true si hay grupos esperando el silencio del autor. */
+  hasPending(): boolean {
+    return this.pending.size > 0;
+  }
+
   /**
    * Devuelve el grupo completo al primer mensaje y null a los siguientes.
    * Si no hay coordinador configurado, el handler procesa el mensaje solo.

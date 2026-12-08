@@ -29,7 +29,7 @@ import { Scheduler } from './scheduler/scheduler.js';
 import { ReminderService } from './scheduler/reminders.js';
 import { PresenceService } from './scheduler/presence.js';
 import { scheduleDaily, scheduleInterval, type Stoppable } from './scheduler/recurring.js';
-import { inflightCount, waitForIdle } from './util/inflight.js';
+import { inflightCount } from './util/inflight.js';
 import { SummaryService } from './memory/summaries.js';
 import { CapabilityRegistry } from './capabilities/registry.js';
 import { createBuiltinCapabilities } from './capabilities/builtin.js';
@@ -726,12 +726,26 @@ async function main(): Promise<void> {
     // No cortar una respuesta a medio enviar: un despliegue no debe comerse
     // el mensaje que el modelo ya generó.
     const pending = inflightCount();
-    if (pending > 0) {
-      logger.info({ pending }, 'Esperando respuestas en curso antes de apagar');
+    const pendingBursts = deps.bursts?.hasPending() ?? false;
+    if (pending > 0 || pendingBursts) {
+      logger.info({ pending, pendingBursts }, 'Esperando respuestas en curso antes de apagar');
       // La respuesta completa tarda ~16 s de mediana; con 8 s se perdían
-      // mensajes en cada reinicio.
-      const drained = await waitForIdle(25_000);
-      if (!drained) logger.warn({ pending: inflightCount() }, 'Se agotó la espera de apagado');
+      // mensajes en cada reinicio. Los grupos de ráfaga también cuentan:
+      // si el autor está escribiendo, el turno aún no empezó y antes se
+      // cortaba sin esperar.
+      const deadline = Date.now() + 25_000;
+      while (Date.now() < deadline) {
+        if (inflightCount() === 0 && !(deps.bursts?.hasPending() ?? false)) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const remaining = inflightCount();
+      const remainingBursts = deps.bursts?.hasPending() ?? false;
+      if (remaining > 0 || remainingBursts) {
+        logger.warn(
+          { pending: remaining, pendingBursts: remainingBursts },
+          'Se agotó la espera de apagado',
+        );
+      }
     }
     presence.stop();
     await scheduler.stop();

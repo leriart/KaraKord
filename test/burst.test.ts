@@ -37,6 +37,16 @@ describe('BurstCoordinator', () => {
     await batch;
   });
 
+  it('expone si hay un grupo pendiente', async () => {
+    const burst = new BurstCoordinator(undefined, options);
+    expect(burst.hasPending()).toBe(false);
+    const message = createFakeMessage({ id: 'b-9', authorId: 'u-1', content: 'hola' });
+    const batch = burst.join(message.message);
+    expect(burst.hasPending()).toBe(true);
+    await batch;
+    expect(burst.hasPending()).toBe(false);
+  });
+
   it('detecta mensajes nuevos de cualquier autor en el canal', async () => {
     const burst = new BurstCoordinator(undefined, options);
     const before = Date.now() - 5;
