@@ -358,6 +358,16 @@ describe('TypingTracker', () => {
     expect(tracker.isTyping('u1', 'c2', NOW)).toBe(false);
   });
 
+  it('detecta si alguien más está escribiendo en el canal', () => {
+    const tracker = new TypingTracker();
+    tracker.note('u1', 'c1', NOW);
+
+    expect(tracker.isAnyoneTyping('c1', 'bot', NOW)).toBe(true);
+    expect(tracker.isAnyoneTyping('c1', 'u1', NOW)).toBe(false);
+    expect(tracker.isAnyoneTyping('c2', 'bot', NOW)).toBe(false);
+    expect(tracker.isAnyoneTyping('c1', 'bot', NOW + 8_000)).toBe(false);
+  });
+
   it('acepta un TTL personalizado y limpia por usuario, canal o todo', () => {
     const tracker = new TypingTracker();
     tracker.note('u1', 'c1', NOW);

@@ -909,6 +909,24 @@ export class TypingTracker {
     return elapsed >= 0 && elapsed < ttlMs;
   }
 
+  /** true si cualquier persona (salvo `exceptUserId`) está escribiendo en el canal. */
+  isAnyoneTyping(
+    channelId: string,
+    exceptUserId?: string,
+    now = Date.now(),
+    ttlMs = 8_000,
+  ): boolean {
+    if (!channelId || !Number.isFinite(now) || !Number.isFinite(ttlMs) || ttlMs <= 0) return false;
+    for (const [userId, channels] of this.byUser) {
+      if (exceptUserId && userId === exceptUserId) continue;
+      const notedAt = channels.get(channelId);
+      if (notedAt === undefined) continue;
+      const elapsed = now - notedAt;
+      if (elapsed >= 0 && elapsed < ttlMs) return true;
+    }
+    return false;
+  }
+
   /**
    * Sin argumentos limpia todo. Con `userId` limpia todos sus canales; con
    * canal limpia ese canal en todos los usuarios; con ambos, una sola entrada.

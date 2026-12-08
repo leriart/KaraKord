@@ -105,6 +105,8 @@ export interface ResponseOptions {
   partsOverride?: ChatContentPart[];
   /** true si el autor volvio a escribir y conviene retractarse antes de enviar. */
   shouldHold?: () => boolean;
+  /** Comprobación final antes de enviar; false retiene la respuesta. */
+  beforeSend?: () => boolean | Promise<boolean>;
   /** Cancela la generacion en curso si llega otro mensaje del mismo autor. */
   abortSignal?: AbortSignal;
   /** El autor esta en llamada de voz con el bot. */
@@ -812,6 +814,13 @@ export class ResponseService {
 
     if (held()) {
       this.deps.logger.debug({ channelId }, 'Respuesta retractada: el autor sigue escribiendo');
+      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
+    }
+    if (options.beforeSend && !(await options.beforeSend())) {
+      this.deps.logger.debug(
+        { channelId },
+        'Respuesta retenida: hay mensajes nuevos o alguien escribiendo',
+      );
       return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
     }
 

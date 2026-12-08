@@ -37,6 +37,15 @@ describe('BurstCoordinator', () => {
     await batch;
   });
 
+  it('detecta mensajes nuevos de cualquier autor en el canal', async () => {
+    const burst = new BurstCoordinator(undefined, options);
+    const before = Date.now() - 5;
+    const one = createFakeMessage({ id: 'b-8', authorId: 'u-1', content: 'hola' });
+    await burst.join(one.message);
+    expect(burst.hasNewerInChannel('channel-1', before)).toBe(true);
+    expect(burst.hasNewerInChannel('channel-1', before, 'u-1')).toBe(false);
+  });
+
   it('detecta mensajes nuevos despues del instante dado', async () => {
     const burst = new BurstCoordinator(undefined, options);
     const key = 'channel-1:u-1';

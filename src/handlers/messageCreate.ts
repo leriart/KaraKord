@@ -808,6 +808,9 @@ export async function handleMessageCreate(
   // conversacional solo informa al juez; no debe saltarse cooldowns ni límites.
   const hardDirect = isDM || mentioned || replyToBot;
   const direct = hardDirect || continuingConversation;
+  // Un mensaje directo, una mención o una respuesta al bot no esperan turno:
+  // la persona claramente le está hablando a Kara.
+  const urgent = direct || mentioned || replyToBot;
   const repliesLastHour = deps.memory.botResponseCountSince(message.channelId, now - 60 * 60_000);
   const overBudget = deps.cost.budgetExceeded();
   const inQuietHours =
@@ -1271,15 +1274,30 @@ export async function handleMessageCreate(
   const turnAbort = new AbortController();
   if (deps.bursts) deps.bursts.activate(burstKey, turnAbort);
 
-  // Si el autor sigue escribiendo, espera un poco a que termine para que el bot
-  // pueda leer el mensaje completo. Si no termina en 3 s, responde igual.
-  if (deps.typingTracker) {
+  // Antes de generar, espera a que la persona (o cualquiera en el canal) deje
+  // de escribir. Si el mensaje es urgente, responde de inmediato.
+  if (!urgent && deps.typingTracker) {
     const typingDeadline = Date.now() + 3_000;
     while (Date.now() < typingDeadline && !turnAbort.signal.aborted) {
-      if (!deps.typingTracker.isTyping(message.author.id, message.channelId)) break;
+      if (!deps.typingTracker.isAnyoneTyping(message.channelId, deps.client.user?.id)) break;
       await sleep(200);
     }
   }
+
+  const beforeSend = async (): Promise<boolean> => {
+    if (urgent) return true;
+    const typingDeadline = Date.now() + 3_000;
+    while (Date.now() < typingDeadline && !turnAbort.signal.aborted) {
+      if (!deps.typingTracker?.isAnyoneTyping(message.channelId, deps.client.user?.id)) break;
+      await sleep(200);
+    }
+    if (turnAbort.signal.aborted) return false;
+    if (deps.typingTracker?.isAnyoneTyping(message.channelId, deps.client.user?.id)) return false;
+    if (deps.bursts?.hasNewerInChannel(message.channelId, turnStartedAt, deps.client.user?.id)) {
+      return false;
+    }
+    return true;
+  };
 
   try {
     const outcome = await deps.responder.respond(lastTurn, 'reply', {
@@ -1300,6 +1318,7 @@ export async function handleMessageCreate(
       shouldHold: deps.bursts
         ? () => deps.bursts!.hasNewerSince(burstKey, turnStartedAt)
         : undefined,
+      beforeSend,
       abortSignal: turnAbort.signal,
       inVoice: Boolean(guildId && deps.voice?.status(guildId)),
     });

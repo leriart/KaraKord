@@ -35,6 +35,7 @@ const DEFAULTS: Required<BurstOptions> = {
 export class BurstCoordinator {
   private readonly pending = new Map<string, Pending>();
   private readonly latest = new Map<string, number>();
+  private readonly latestByChannel = new Map<string, { at: number; authorId: string }>();
   private readonly active = new Map<string, AbortController>();
 
   constructor(
@@ -51,6 +52,14 @@ export class BurstCoordinator {
     return (this.latest.get(key) ?? 0) > since;
   }
 
+  /** true si alguien más escribió en el canal después del instante dado. */
+  hasNewerInChannel(channelId: string, since: number, exceptAuthorId?: string): boolean {
+    const latest = this.latestByChannel.get(channelId);
+    if (!latest) return false;
+    if (exceptAuthorId && latest.authorId === exceptAuthorId) return false;
+    return latest.at > since;
+  }
+
   isTypingNow(key: string): boolean {
     return this.isTyping?.(key) ?? false;
   }
@@ -63,6 +72,7 @@ export class BurstCoordinator {
     const key = BurstCoordinator.keyOf(message);
     const now = Date.now();
     this.latest.set(key, now);
+    this.latestByChannel.set(message.channelId, { at: now, authorId: message.author.id });
     const config = { ...this.defaults, ...options };
     const existing = this.pending.get(key);
 
@@ -138,5 +148,6 @@ export class BurstCoordinator {
     }
     this.pending.clear();
     this.latest.clear();
+    this.latestByChannel.clear();
   }
 }

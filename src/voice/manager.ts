@@ -151,6 +151,8 @@ interface VoiceSession {
   lastSpokenAt?: number;
   /** Parciales de STT por hablante para confirmar barge-in real. */
   bargePartial: Map<string, string>;
+  /** Nombres vistos en el VC, incluso después de que alguien se salga. */
+  knownNames: Map<string, { names: string[]; seenAt: number }>;
 }
 
 export interface VoiceStatus {
@@ -251,6 +253,7 @@ export class VoiceManager {
       turnEpoch: 0,
       dmExpectations: new Map(),
       bargePartial: new Map(),
+      knownNames: new Map(),
     };
     this.sessions.set(guild.id, session);
     connection.receiver.speaking.on('start', session.speakingListener);
@@ -1623,21 +1626,44 @@ export class VoiceManager {
         this.deps.client.user?.globalName,
       ].filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
       const guild = this.deps.client.guilds.cache.get(session.guildId);
+      const botId = this.deps.client.user?.id;
       const humanParticipants = (() => {
         if (!guild) return 0;
         const humans = new Set<string>();
         for (const state of guild.voiceStates.cache.values()) {
           if (state.channelId !== session.channelId) continue;
-          if (state.id === this.deps.client.user?.id) continue;
+          if (state.id === botId) continue;
           const member = state.member ?? guild.members.cache.get(state.id);
           if (!member?.user?.bot) humans.add(state.id);
         }
         return humans.size;
       })();
+      // Recordamos nombres de quienes están o estuvieron en el VC para no
+      // confundir un pedido dirigido a otra persona con uno dirigido al bot.
+      const otherNames: string[] = [];
+      if (guild) {
+        for (const state of guild.voiceStates.cache.values()) {
+          if (state.channelId !== session.channelId || state.id === botId) continue;
+          const member = state.member ?? guild.members.cache.get(state.id);
+          if (!member || member.user.bot) continue;
+          const names = [member.displayName, member.user.username, member.user.globalName]
+            .filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
+          session.knownNames.set(state.id, { names, seenAt: Date.now() });
+        }
+      }
+      const namesNow = Date.now();
+      for (const [id, entry] of session.knownNames) {
+        if (namesNow - entry.seenAt > 30 * 60_000) {
+          session.knownNames.delete(id);
+          continue;
+        }
+        if (id !== botId && id !== userId) otherNames.push(...entry.names);
+      }
       const addressed = mentionsBotName(query, {
         botName: identity.name,
         aliases,
       });
+      const addressedToOther = !addressed && mentionsOtherPerson(query, otherNames);
       // En una llamada 1:1 no hace falta que lo nombre: no hay otro humano al
       // que le esté hablando. En grupo sigue haciendo falta el nombre.
       const soloCall = humanParticipants === 1;
@@ -1710,11 +1736,19 @@ export class VoiceManager {
         }
       }
 
-      const respond = addressed || voiceSettings.respondToAll || soloCall;
+      const respond =
+        !addressedToOther && (addressed || voiceSettings.respondToAll || soloCall);
       if (!respond) {
         this.deps.logger.debug(
-          { userId, chars: transcript.text.length, text: transcript.text.slice(0, 200) },
-          'Transcripcion no dirigida al bot',
+          {
+            userId,
+            chars: transcript.text.length,
+            text: transcript.text.slice(0, 200),
+            addressedToOther,
+          },
+          addressedToOther
+            ? 'Transcripcion dirigida a otra persona; no se responde'
+            : 'Transcripcion no dirigida al bot',
         );
         return;
       }
@@ -2290,6 +2324,49 @@ export class VoiceManager {
     }, seconds * 1_000);
     session.idleTimer.unref?.();
   }
+}
+
+function normalizeVoiceText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeVoiceRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Pedido en segunda persona que suele ir dirigido a otra persona del VC. */
+const REQUEST_TO_OTHER_RE =
+  /\b(?:te puedes|puedes|podrias|salte|sal|vete|retirate|muteate|silencia|callate|espera|deja|ven|entra|sube|baja|dile|pasale|preguntale|disculpa)\b/iu;
+
+/**
+ * true si el texto nombra a otra persona del VC cerca del inicio o dentro de un
+ * pedido en segunda persona. Evita que Kara se apropie de instrucciones como
+ * "Néstor, te puedes salir de la llamada".
+ */
+export function mentionsOtherPerson(text: string, names: string[]): boolean {
+  const normalized = normalizeVoiceText(text);
+  if (!normalized || names.length === 0) return false;
+  const early = new Set(normalized.split(' ').slice(0, 4));
+  const hasRequest = REQUEST_TO_OTHER_RE.test(normalized);
+  if (!hasRequest) return false;
+  for (const name of names) {
+    const clean = normalizeVoiceText(name);
+    if (clean.length < 3) continue;
+    const first = clean.split(' ')[0];
+    if (!first) continue;
+    const appears = new RegExp(
+      `(?:^|\\s)${escapeVoiceRegExp(first)}(?:\\s|$)`,
+      'u',
+    ).test(normalized);
+    if (appears && early.has(first)) return true;
+  }
+  return false;
 }
 
 function normalizeSpeculation(text: string): string {

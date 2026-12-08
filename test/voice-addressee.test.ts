@@ -1,0 +1,22 @@
+import { describe, expect, it } from 'vitest';
+import { mentionsOtherPerson } from '../src/voice/manager.js';
+
+describe('mentionsOtherPerson', () => {
+  it('detecta un pedido dirigido a otra persona del VC', () => {
+    expect(
+      mentionsOtherPerson('eh Néstor, te puedes salir de la llamada', ['Néstor', 'Lerit']),
+    ).toBe(true);
+  });
+
+  it('no se activa cuando el pedido es para el bot', () => {
+    expect(mentionsOtherPerson('Kara, te puedes salir de la llamada', ['Néstor'])).toBe(false);
+  });
+
+  it('no se activa por una mención casual sin pedido', () => {
+    expect(mentionsOtherPerson('Néstor es un crack', ['Néstor'])).toBe(false);
+  });
+
+  it('tolera acentos y mayúsculas', () => {
+    expect(mentionsOtherPerson('NESTOR, SALTE DE LA LLAMADA', ['Néstor'])).toBe(true);
+  });
+});
