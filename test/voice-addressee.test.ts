@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mentionsOtherName, mentionsOtherPerson } from '../src/voice/manager.js';
+import { mentionsOtherName, mentionsOtherPerson, mentionsVoiceVocative } from '../src/voice/manager.js';
 import { mentionsBotName } from '../src/voice/stt.js';
 
 describe('mentionsOtherPerson', () => {
@@ -37,5 +37,13 @@ describe('mentionsBotName con variantes del STT', () => {
 
   it('no confunde una mención casual a otra persona', () => {
     expect(mentionsBotName('Hola Néstor', { botName: 'Kara' })).toBe(false);
+  });
+});
+
+describe('mentionsVoiceVocative', () => {
+  it('acepta variantes comunes solo como vocativo', () => {
+    expect(mentionsVoiceVocative('Mesa, ¿cómo estás?', ['mesa'])).toBe(true);
+    expect(mentionsVoiceVocative('Hola mesa', ['mesa'])).toBe(true);
+    expect(mentionsVoiceVocative('la mesa está sucia', ['mesa'])).toBe(false);
   });
 });

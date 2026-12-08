@@ -84,7 +84,7 @@ const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
  */
 const VOICE_NAME_VARIANTS = [
   'Anaisa', 'Anaísa', 'Niza', 'Nisa', 'Nice', 'Neissa', 'Nesa',
-  'Neito', 'Ney', 'Neysa', 'Nisson', 'Nisher', 'Nissan', 'Zeniza',
+  'Ney', 'Neysa', 'Nisson', 'Nisher', 'Nissan', 'Zeniza',
 ];
 /** Variantes que también son palabras comunes: solo cuentan como vocativo. */
 const VOICE_VOCATIVE_VARIANTS = ['mesa', 'aiza', 'liza'];
@@ -2400,7 +2400,7 @@ export class VoiceManager {
 }
 
 /** Variantes tipo "mesa" solo cuentan al inicio o después de un saludo. */
-function mentionsVoiceVocative(text: string, variants: string[]): boolean {
+export function mentionsVoiceVocative(text: string, variants: string[]): boolean {
   const normalized = normalizeVoiceText(text);
   if (!normalized) return false;
   const tokens = normalized.split(' ').filter(Boolean);
