@@ -11,6 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Sin referencias privadas
+        run: |
+          if git grep -rniI "$(printf 'bmVpc2E=' | base64 -d)" -- . ':!node_modules'; then
+            echo "Se encontro una referencia privada; quitala antes de continuar."
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
