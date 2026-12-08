@@ -1456,6 +1456,10 @@ export class VoiceManager {
 
   private scheduleBargeIn(session: VoiceSession, userId: string): void {
     if (!this.deps.settings.get().voice.bargeIn) return;
+    // Sin STT en streaming no hay parciales para distinguir voz de eco. El
+    // respaldo por energía cortaba frases cuando el micrófono captaba al bot;
+    // se prefiere terminar la frase y escuchar después.
+    if (!this.deps.stt.streamingEnabled) return;
     if (session.bargeTimers.has(userId)) return;
     if (session.player.state.status !== AudioPlayerStatus.Playing) return;
     const startedAt = Date.now();
