@@ -394,10 +394,13 @@ describe('agente autónomo', () => {
       messageId: 'message-1',
     });
     const context = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as {
+      recent?: Array<{ id?: string; authorId?: string }>;
       continuation?: { allowed?: boolean; interest?: { humanMessagesRecently?: number } };
     };
     expect(context.continuation?.allowed).toBe(true);
     expect(context.continuation?.interest?.humanMessagesRecently).toBe(0);
+    expect(context.recent?.[0]?.id).toBe('bot-reply');
+    expect(context.recent?.[0]?.authorId).toBe('bot');
   });
 
   it('cita un mensaje concreto con reply_message', async () => {

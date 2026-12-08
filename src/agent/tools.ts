@@ -468,7 +468,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'reply_message',
     description:
-      'Responder a un mensaje citándolo (reply de Discord). Úsalo cuando quieras dejar claro a qué mensaje contestas.',
+      'Responder a un mensaje citándolo (reply de Discord). Usa el id de un mensaje de recent o triggerMessageId; sirve para retomar una charla con contexto.',
     parameters: object(
       {
         messageId: string('ID del mensaje que se cita.'),
@@ -513,7 +513,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'schedule_intent',
     description:
-      'Programar una acción futura para ti misma. Tú eliges cuándo; no sigas una rutina fija.',
+      'Programar una acción futura para ti misma: retomar una charla abierta, cumplir un «al rato» o continuar un tema. Tú eliges cuándo; no sigas una rutina fija.',
     reply: true,
     parameters: object(
       {

@@ -72,6 +72,18 @@ describe('señales sociales', () => {
     expect(hint?.followUpAt).toBeGreaterThan(NOW);
   });
 
+  it('recuerda un "al rato" como charla pendiente', () => {
+    const [bare] = extractCommitments('al rato', NOW);
+    expect(bare?.kind).toBe('open_loop');
+    expect(bare?.followUpAt).toBe(NOW + 90 * 60_000);
+
+    const [phrase] = extractCommitments('al rato hablamos', NOW);
+    expect(phrase?.kind).toBe('open_loop');
+    expect(phrase?.followUpAt).toBe(NOW + 90 * 60_000);
+
+    expect(extractCommitments('luego', NOW)[0]?.followUpAt).toBe(NOW + 2 * 3_600_000);
+  });
+
   it('ignora mensajes sin señales', () => {
     expect(extractProfileHints('hola, todo bien?')).toEqual({});
     expect(extractCommitments('jajaja', NOW)).toEqual([]);

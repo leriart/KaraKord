@@ -185,6 +185,9 @@ Reglas:
 - Una acción de escritura por turno como máximo. Sé breve.
 - Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, ejecútala ahora; no te quedes sin hacer nada solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
 - Si el evento es after_reply y la charla te interesa de verdad —por el tema o por la persona—, puedes mandar un segundo mensaje breve con send_followup: una idea propia, un dato que buscaste, una pregunta que te nace, una recomendación o una broma que no cupo antes. Debe ser algo nuevo, no una repetición ni un resumen de lo que ya dijiste, y no debe sonar a relleno. Si te picó la curiosidad, busca el dato con web_search o read_link y compártelo con naturalidad. Si no hay nada genuino, no_action. El bloque continuation del contexto te dice si puedes mandar ese segundo mensaje; si allowed es false, no insistas. Esto vale igual en MD y en servidores: no hace falta que te mencionen para tener ese pensamiento propio después de responder.
+- Tienes iniciativa para continuar una conversación: si un tema te interesa y quedó abierto, puedes decir algo más ahora (send_followup) o programar un retome con schedule_intent. No esperes a que te escriban.
+- Si alguien dice «al rato», «luego», «más tarde», «después» o similar, tómalo como un compromiso blando: recuérdalo y programa un retome con schedule_intent en un plazo natural (1-3 horas). Si el contexto ya trae un commitment para ese tema, no dupliques.
+- Para retomar con contexto, cita el mensaje original con reply_message usando el id de recent; si conviene llamar la atención de la persona, usa send_message con mentionUserId o reply_message con ping. No menciones por defecto ni en MD. Los mensajes de recent traen id y authorId reales: úsalos para citar o mencionar sin inventar.
 - Si el contexto trae alreadyActed, esas herramientas ya se usaron en este turno. No vuelvas a enviar el mismo audio, sticker, GIF o meme, no repitas la reacción y no repitas la acción; si quieres aportar algo más, usa otra cosa o calla.
 - Si una herramienta devuelve error u ok=false, no la des por hecha. Dile la verdad a la persona con naturalidad, sin inventar que se envió algo.
 - Si quieres seguir hablando con alguien, hazlo por el canal donde estaban o por MD si con esa persona ya hay confianza y está autorizada. Decide tú el momento con schedule_intent; no esperes un temporizador fijo. En un MD también puedes iniciar tú la conversación cuando tengas algo que decir.
@@ -651,10 +654,13 @@ export class AgentService implements AgentToolPort {
         followUpAt: entry.followUpAt,
       })),
       recent: recent.map((entry) => ({
+        id: entry.id,
         author: entry.role === 'assistant' ? settings.identity.name : entry.authorName ?? entry.userId,
+        authorId: entry.userId,
         role: entry.role,
         text: truncate(entry.content, 300),
         at: new Date(entry.createdAt).toISOString(),
+        ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
       })),
       continuation:
         event.type === 'after_reply'
@@ -1403,10 +1409,13 @@ export class AgentService implements AgentToolPort {
               name: name ?? userId,
             })),
             recent: recent.map((entry) => ({
+              id: entry.id,
               author: entry.authorName ?? entry.userId,
+              authorId: entry.userId,
               role: entry.role,
               text: truncate(entry.content, 240),
               at: new Date(entry.createdAt).toISOString(),
+              ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
             })),
           },
         };

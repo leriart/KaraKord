@@ -117,12 +117,17 @@ const COMMITMENT_PATTERNS: Array<{ pattern: RegExp; kind: CommitmentHint['kind']
   { pattern: /\bluego te (?:digo|cuento|aviso|escribo|mando)\b/i, kind: 'promise' },
   { pattern: /\bdespués te (?:digo|cuento|aviso|escribo|mando)\b/i, kind: 'promise' },
   { pattern: /\bal rato te (?:digo|cuento|aviso|escribo|mando)\b/i, kind: 'promise' },
+  { pattern: /\b(?:al rato|luego|después|mas tarde|más tarde)\s+(?:hablamos|seguimos|continuamos|retomamos|seguir|retomar)\b/i, kind: 'open_loop' },
+  { pattern: /\b(?:hablamos|seguimos|continuamos|retomamos)\s+(?:al rato|luego|después|mas tarde|más tarde)\b/i, kind: 'open_loop' },
   { pattern: /\bte (?:escribo|mando|busco) (?:luego|mañana|al rato|después)\b/i, kind: 'promise' },
   { pattern: /\bte paso (?:el|la|los|las|un|una)\b/i, kind: 'promise' },
   { pattern: /\bte tengo (?:una|un|el|la)\b/i, kind: 'open_loop' },
 ];
 
 const RELATIVE_TIME = /\ben\s+(\d{1,4})\s+(minutos?|horas?|días?|dias?|semanas?)\b/i;
+
+/** Un "al rato" suelto también es una charla que queda pendiente. */
+const SOFT_DELAY = /^(?:al rato|al ratito|ahorita|lueguito|luego|después|mas tarde|más tarde)[.!…]*$/i;
 
 const CONSENT_PATTERNS: Array<{ pattern: RegExp; key: keyof ConsentHints; value: boolean }> = [
   {
@@ -242,7 +247,20 @@ export function extractCommitments(
   const clean = normalizeText(text);
   if (!clean) return [];
   const hint = COMMITMENT_PATTERNS.find((entry) => entry.pattern.test(clean));
-  if (!hint) return [];
+  if (!hint) {
+    if (clean.length <= 24 && SOFT_DELAY.test(clean)) {
+      const dueAt = estimateDueAt(clean, now, timeZone) ?? now + 90 * 60_000;
+      return [
+        {
+          description: 'Retomar la charla que quedó para más tarde',
+          kind: 'open_loop',
+          dueAt,
+          followUpAt: dueAt,
+        },
+      ];
+    }
+    return [];
+  }
   const dueAt = estimateDueAt(clean, now, timeZone);
   return [
     {
@@ -316,6 +334,11 @@ export function estimateDueAt(
     if (/\bdespués de desayunar\b/i.test(text)) return nextLocalTime(now, 10, 0, timeZone);
   }
   if (/\ben un rato\b/i.test(text)) return now + 45 * 60_000;
+  if (/\bal rato\b|\bal ratito\b|\bahorita\b|\blueguito\b/i.test(text)) {
+    return now + 90 * 60_000;
+  }
+  if (/\bluego\b/i.test(text)) return now + 2 * 3_600_000;
+  if (/\bdespués\b/i.test(text)) return now + 3 * 3_600_000;
   if (/\besta (?:noche|nochecita)\b/i.test(text)) return now + 6 * 3_600_000;
   if (/\besta (?:tarde|tardecita)\b/i.test(text)) return now + 4 * 3_600_000;
   if (/\b(?:hoy|más tarde|mas tarde)\b/i.test(text) && !/\bmañana\b/i.test(text)) {
