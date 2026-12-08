@@ -2231,8 +2231,16 @@ export class VoiceManager {
         }
       }
       const leaveRequested = /\[\[\s*(?:leave|voice_leave|salir)\s*\]\]/i.test(reply.text);
+      const leaveRequestedByUser = isLeaveRequest(query);
+      const shouldLeave = leaveRequested || leaveRequestedByUser;
+      if (leaveRequestedByUser && !leaveRequested) {
+        this.deps.logger.debug(
+          { guildId: session.guildId, userId, text: query.slice(0, 120) },
+          'Salida de voz pedida por el usuario',
+        );
+      }
       const spokenReply = cleanVoiceReply(reply.text);
-      if (!spokenReply && !leaveRequested) return;
+      if (!spokenReply && !shouldLeave) return;
       session.lastSpokenText = spokenReply;
       session.lastSpokenAt = Date.now();
       const botMessageId = newId('voice_bot');
@@ -2279,7 +2287,7 @@ export class VoiceManager {
           }
         }
       }
-      if (leaveRequested) {
+      if (shouldLeave) {
         await this.leave(session.guildId);
         return;
       }
@@ -2397,6 +2405,15 @@ export class VoiceManager {
     }, seconds * 1_000);
     session.idleTimer.unref?.();
   }
+}
+
+/** Petición explícita de salir de la llamada, sin depender del LLM. */
+export function isLeaveRequest(text: string): boolean {
+  const normalized = normalizeVoiceText(text);
+  if (!normalized) return false;
+  return /(?:desconectate|desconectese|desconectarse|te puedes desconectar|ya te puedes desconectar|te puedes salir|ya te puedes salir|salte|salte del|sal de la|salir de la llamada|salir del vc|vete|retirate|cuelga|colgar|termina la llamada|deja la llamada)/iu.test(
+    normalized,
+  );
 }
 
 /** Variantes tipo "mesa" solo cuentan al inicio o después de un saludo. */
