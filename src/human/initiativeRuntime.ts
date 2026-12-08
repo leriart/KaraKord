@@ -368,12 +368,14 @@ function createDataPort(deps: InitiativeRuntimeDeps): InitiativeDataPort {
     async countInitiativesSince(since, guildId) {
       return social
         .initiativesSince(since, guildId)
+        .filter((entry) => !entry.kind.startsWith('agent.'))
         .filter((entry) => entry.status === 'sent' || entry.status === 'planned').length;
     },
 
     async listInitiativesSince(since, guildId) {
       return social
         .initiativesSince(since, guildId)
+        .filter((entry) => !entry.kind.startsWith('agent.'))
         .map(mapLog)
         .filter((entry) => entry.status === 'sent' || entry.status === 'planned');
     },

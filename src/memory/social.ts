@@ -1125,13 +1125,17 @@ export class SocialMemory {
   }
 
   initiativeCountSince(since: number, guildId?: string): number {
+    // Solo cuentan las iniciativas sociales de verdad. Las acciones del agente
+    // (agent.react, agent.send_message...) se registran para auditoría y no
+    // deben consumir el cupo diario de iniciativa.
+    const filter = "created_at >= ? AND kind NOT LIKE 'agent.%'";
     const row =
       guildId === undefined
-        ? (this.stmt(
-            'SELECT COUNT(*) AS count FROM initiative_log WHERE created_at >= ?',
-          ).get(since) as { count: number })
+        ? (this.stmt(`SELECT COUNT(*) AS count FROM initiative_log WHERE ${filter}`).get(
+            since,
+          ) as { count: number })
         : (this.stmt(
-            'SELECT COUNT(*) AS count FROM initiative_log WHERE created_at >= ? AND guild_id = ?',
+            `SELECT COUNT(*) AS count FROM initiative_log WHERE ${filter} AND guild_id = ?`,
           ).get(since, guildId) as { count: number });
     return row.count;
   }

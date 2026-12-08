@@ -369,6 +369,9 @@ describe('SocialMemory', () => {
     expect(social.initiativeCountSince(1_500, 'g1')).toBe(1);
     expect(social.initiativeCountSince(0, 'g2')).toBe(1);
 
+    social.logInitiative({ kind: 'agent.react', guildId: 'g1', createdAt: 3_500 });
+    expect(social.initiativeCountSince(0, 'g1')).toBe(2);
+
     expect(social.markInitiative(first.id, 'sent', 4_000)).toBe(true);
     const sent = social.getInitiative(first.id);
     expect(sent?.status).toBe('sent');
