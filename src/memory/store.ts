@@ -61,6 +61,8 @@ export interface MessageInput {
   costCents?: number;
   /** Mensaje al que responde, si es una respuesta. */
   replyToId?: string;
+  /** Superficie donde se dijo; permite separar voz de texto sin ambigüedad. */
+  surface?: 'text' | 'voice' | 'dm';
 }
 
 export interface MessageRecord {
@@ -73,6 +75,8 @@ export interface MessageRecord {
   content: string;
   createdAt: number;
   isDm: boolean;
+  /** Superficie donde se dijo: texto, voz o MD. */
+  surface?: 'text' | 'voice' | 'dm';
   /** Mensaje al que responde, si es una respuesta. */
   replyToId?: string;
 }
@@ -237,6 +241,7 @@ interface MessageRow {
   content: string;
   created_at: number;
   is_dm: number;
+  surface?: string | null;
   reply_to_id?: string | null;
 }
 
@@ -628,8 +633,8 @@ export class MemoryStore {
     const result = this.db
       .prepare(
         `INSERT INTO messages(id, channel_id, guild_id, user_id, author_name, role, content,
-           created_at, tokens_in, tokens_out, cost_cents, is_dm, reply_to_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           created_at, tokens_in, tokens_out, cost_cents, is_dm, surface, reply_to_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       )
       .run(
@@ -645,6 +650,7 @@ export class MemoryStore {
         input.tokensOut ?? 0,
         input.costCents ?? 0,
         input.isDm ? 1 : 0,
+        input.surface ?? (input.isDm ? 'dm' : 'text'),
         input.replyToId ?? null,
       );
     if (result.changes > 0 && input.role === 'user') {
@@ -678,6 +684,16 @@ export class MemoryStore {
     const rows = this.db
       .prepare(
         'SELECT * FROM messages WHERE guild_id = ? AND is_dm = 0 ORDER BY created_at DESC LIMIT ?',
+      )
+      .all(guildId, Math.max(0, limit)) as MessageRow[];
+    return rows.reverse().map(mapMessage);
+  }
+
+  /** Últimos mensajes dichos en canales de voz del guild. */
+  recentVoiceMessages(guildId: string, limit = 40): MessageRecord[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM messages WHERE guild_id = ? AND is_dm = 0 AND surface = 'voice' ORDER BY created_at DESC LIMIT ?",
       )
       .all(guildId, Math.max(0, limit)) as MessageRow[];
     return rows.reverse().map(mapMessage);
@@ -1784,6 +1800,7 @@ function mapMessage(row: MessageRow): MessageRecord {
     content: row.content,
     createdAt: row.created_at,
     isDm: row.is_dm === 1,
+    surface: row.surface === 'voice' ? 'voice' : row.surface === 'dm' ? 'dm' : 'text',
     ...(row.reply_to_id ? { replyToId: row.reply_to_id } : {}),
   };
 }

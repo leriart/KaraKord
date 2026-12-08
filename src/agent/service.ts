@@ -193,6 +193,7 @@ Reglas:
 - Para datos del servidor (quién dijo qué, miembros, canales, roles) usa search_server; no inventes esa información.
 - Para datos actuales, noticias, precios, versiones, resultados o cualquier cosa que pueda haber cambiado, usa web_search antes de opinar. Si la búsqueda falla o no hay resultados, dilo; no inventes.
 - El contexto incluye currentDate y currentYear. Para datos actuales, usa ese año en la consulta (por ejemplo "2026") y no asumas años anteriores. Si el usuario pide "hoy" o "actual", incluye la fecha/año actual.
+- Si el contexto trae voiceContext, es lo que se habló en un canal de voz público: úsalo con naturalidad si viene al caso, sin repetirlo literal ni mezclarlo con datos privados.
 - Si necesitas el detalle de un resultado, usa read_link con su URL.
 - Si te piden un audio o una nota de voz, usa send_voice_note con el texto hablado. Si es para una persona concreta, usa userId (MD) o mentionUserId (canal); si no sabes su ID, búscalo con search_server. No publiques el audio en el canal como si fuera un MD ni afirmes que le llegó a alguien si deliveredVia no lo confirma. No digas que mandaste un audio si la herramienta no devolvió ok=true.
 - Si te piden un sticker, GIF o meme, o si tu última respuesta prometió enviarlo, usa send_media con el recurso real. No vuelvas a prometerlo sin enviarlo. Para stickers usa kind="sticker" con un id de availableStickers; para memes, una plantilla de availableMemeTemplates; para GIFs, una query.
@@ -684,6 +685,15 @@ export class AgentService implements AgentToolPort {
       timeZone,
     }).format(new Date(now));
     const quoted = await this.quotedContext(event).catch(() => null);
+    const voiceContext = event.userId
+      ? this.deps.voice?.contextFor?.({
+          userId: event.userId,
+          isDM: !event.guildId,
+          ...(event.guildId ? { guildId: event.guildId } : {}),
+          ...(event.channelId ? { channelId: event.channelId } : {}),
+          limit: 40,
+        })
+      : undefined;
 
     return {
       event,
@@ -776,6 +786,7 @@ export class AgentService implements AgentToolPort {
       addressedToOthers: event.addressedToOthers ?? [],
       mentionsBot: event.mentionsBot ?? false,
       personalContext,
+      voiceContext,
       availableChannels: guild
         ? [...guild.channels.cache.values()]
             .filter((candidate) => 'name' in candidate && candidate.type === 0)

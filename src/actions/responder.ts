@@ -61,6 +61,14 @@ export interface TtsPort {
 export interface VoicePort {
   speakFile(guildId: string, path: string): Promise<boolean>;
   isConnected(guildId: string): boolean;
+  /** Contexto reciente y público de lo hablado en voz, si hay algo. */
+  contextFor?(options: {
+    guildId?: string;
+    userId: string;
+    isDM: boolean;
+    channelId?: string;
+    limit?: number;
+  }): string | undefined;
 }
 
 export interface ResponseDeps {
@@ -344,6 +352,13 @@ export class ResponseService {
       // dan continuidad, no el arranque de la conversación.
       return transcript.length > 1_500 ? '…' + transcript.slice(-1_500) : transcript;
     })();
+    const voiceContext = this.deps.voice?.contextFor?.({
+      userId: authorId,
+      isDM,
+      ...(guildId ? { guildId } : {}),
+      channelId,
+      limit: 40,
+    });
     const personalContext =
       !this.deps.social || this.deps.social.canRemember(authorId, guildKey)
         ? buildPersonalContext(this.deps.memory, authorId, {
@@ -386,6 +401,7 @@ export class ResponseService {
       mentionsBot,
       recallContext: recall.context,
       privateContext: privateContext || undefined,
+      voiceContext,
       personalContext,
       history,
       historyWindow: settings.behavior.historyWindow,

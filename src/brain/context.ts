@@ -90,6 +90,8 @@ export interface DiscordContextInput {
   pendingQuestions?: Array<{ author: string; text: string; at: number }>;
   /** Contexto privado de MD del autor; usar solo si aporta y no revelarlo. */
   privateContext?: string;
+  /** Lo hablado en canales de voz públicos; contexto compartido, no privado. */
+  voiceContext?: string;
   /** Política de divulgación sobre ser un bot. */
   disclosure?: {
     honestWhenAsked: boolean;
@@ -113,6 +115,7 @@ export const HUMAN_CHAT_RULES = [
   'Nunca escribas llamadas de herramientas como texto (por ejemplo «[[send_voice_note ...]]»). Usa las funciones nativas o el JSON de respaldo.',
   'Si decides no intervenir, no escribas nada: jamás expliques por qué callas ni narres el juicio de participación.',
   'Puedes dudar, corregirte y decir que no sabés algo. No hace falta sonar perfecta ni explicar de más.',
+  'Puedes contradecirte, retractarte o cambiar de opinión si te das cuenta de que te equivocaste; hazlo rápido y sin drama, y acepta cuando te corrigen.',
   'Tú eliges el formato de tu respuesta: texto, sticker, GIF, meme, emoji o nota de voz. No respondas siempre con texto; si un recurso expresa mejor lo que quieres decir o lo que sientes, úsalo. No lo uses por rutina ni para llenar el silencio.',
 ].join('\n');
 
@@ -253,6 +256,13 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
       '',
       'Contexto privado de MD del autor (úsalo solo si viene al caso; no lo reveles ni lo repitas en público):',
       input.privateContext,
+    );
+  }
+  if (input.voiceContext) {
+    lines.push(
+      '',
+      'Lo que se habló hace poco en un canal de voz público. Es contexto compartido, no privado: úsalo con naturalidad si viene al caso, pero no lo repitas literal ni reveles detalles que parezcan sensibles:',
+      truncate(input.voiceContext, 1_800),
     );
   }
   if (input.personalContext) {

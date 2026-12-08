@@ -121,6 +121,24 @@ describe('speakIncrementally', () => {
     expect(played).toEqual(['uno', 'dos']);
   });
 
+  it('pasa el texto anterior para mantener la prosodia entre trozos', async () => {
+    const queue = new AsyncTextQueue();
+    const contexts: Array<string | undefined> = [];
+    const run = speakIncrementally({
+      chunks: queue,
+      synthesize: async (text, context) => {
+        contexts.push(context?.previousText);
+        return audio(text);
+      },
+      play: async () => undefined,
+    });
+    queue.push('uno');
+    queue.push('dos');
+    queue.close();
+    await run;
+    expect(contexts).toEqual([undefined, 'uno']);
+  });
+
   it('se detiene al cancelar sin reproducir el resto', async () => {
     const queue = new AsyncTextQueue();
     const played: string[] = [];

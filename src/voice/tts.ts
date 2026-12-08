@@ -32,8 +32,12 @@ export interface SynthesizeOptions {
   pitch?: string;
   volume?: string;
   style?: SpeechStyle;
-  /** Velocidad elegida para todo el turno (hoy la usa Supertonic). */
+  /** Velocidad elegida para todo el turno. */
   speed?: number;
+  /** Texto anterior para mantener la prosodia entre trozos (ElevenLabs). */
+  previousText?: string;
+  /** Texto siguiente para mantener la prosodia entre trozos (ElevenLabs). */
+  nextText?: string;
   /**
    * `false` conserva el comportamiento anterior (sin expandir abreviaturas ni
    * insertar pausas). Por defecto se aplica prosodia.
@@ -47,7 +51,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '16';
+const TTS_PIPELINE_VERSION = '17';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 /** Supertonic no acepta velocidades menores a 0.7. */
@@ -88,7 +92,7 @@ export class TtsService {
     const voice = overrideVoice ?? config.voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voice}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -121,7 +125,7 @@ export class TtsService {
           format = 'wav';
           break;
         case 'elevenlabs':
-          audio = await this.elevenLabs(clean, config, voice);
+          audio = await this.elevenLabs(clean, config, voice, options);
           format = sniffFormat(audio);
           break;
         case 'http':
@@ -269,7 +273,12 @@ export class TtsService {
     return readFile(wav);
   }
 
-  private async elevenLabs(text: string, config: TtsConfig, voice: string): Promise<Buffer> {
+  private async elevenLabs(
+    text: string,
+    config: TtsConfig,
+    voice: string,
+    options: SynthesizeOptions = {},
+  ): Promise<Buffer> {
     if (!config.elevenLabsApiKey) throw new Error('Falta KARAKORD_TTS_ELEVENLABS_API_KEY');
     const voiceId = config.elevenLabsVoiceId ?? voice;
     // /stream empieza a devolver audio antes de terminar la síntesis: menos
@@ -290,11 +299,13 @@ export class TtsService {
         body: JSON.stringify({
           text,
           model_id: config.elevenLabsModel,
+          apply_text_normalization: 'on',
+          ...(options.previousText
+            ? { previous_text: truncate(options.previousText, 1_000) }
+            : {}),
+          ...(options.nextText ? { next_text: truncate(options.nextText, 1_000) } : {}),
           voice_settings: {
-            stability: config.elevenLabsStability ?? 0.4,
-            similarity_boost: config.elevenLabsSimilarity ?? 0.8,
-            style: config.elevenLabsStyle ?? 0.25,
-            use_speaker_boost: config.elevenLabsSpeakerBoost ?? true,
+            ...elevenLabsVoiceSettings(config, options),
           },
         }),
         signal: AbortSignal.timeout(30_000),
@@ -546,6 +557,46 @@ function validEdgeValue(value: string, unit: '%' | 'Hz', fallback: string): stri
   return new RegExp(`^[+-]\\d+(?:\\.\\d+)?${unit === '%' ? '%' : 'Hz'}$`).test(value)
     ? value
     : fallback;
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+/** Ajusta estabilidad, estilo y velocidad de ElevenLabs al tono del turno. */
+function elevenLabsVoiceSettings(
+  config: TtsConfig,
+  options: SynthesizeOptions,
+): Record<string, unknown> {
+  const style = options.style;
+  const styleBoost =
+    style === 'excited'
+      ? 0.18
+      : style === 'warm'
+        ? 0.05
+        : style === 'tired'
+          ? -0.12
+          : style === 'serious'
+            ? -0.1
+            : 0;
+  const stabilityShift =
+    style === 'excited'
+      ? -0.08
+      : style === 'warm'
+        ? 0
+        : style === 'tired'
+          ? 0.08
+          : style === 'serious'
+            ? 0.12
+            : 0;
+  const speed = Math.max(0.7, Math.min(1.2, options.speed ?? 1));
+  return {
+    stability: clamp01((config.elevenLabsStability ?? 0.4) + stabilityShift),
+    similarity_boost: clamp01(config.elevenLabsSimilarity ?? 0.8),
+    style: clamp01((config.elevenLabsStyle ?? 0.25) + styleBoost),
+    use_speaker_boost: config.elevenLabsSpeakerBoost ?? true,
+    speed: Number(speed.toFixed(2)),
+  };
 }
 
 /** Instrucción de tono para proveedores que aceptan estilo en el prompt (Abacus). */

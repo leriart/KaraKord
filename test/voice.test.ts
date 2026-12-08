@@ -73,6 +73,54 @@ describe('TtsService', () => {
     expect(fetchCount).toBe(1);
   });
 
+  it('ajusta ElevenLabs al estilo, la velocidad y la prosodia entre trozos', async () => {
+    const config = ttsConfig({
+      provider: 'elevenlabs',
+      elevenLabsApiKey: 'test-key',
+      elevenLabsVoiceId: 'voice-1',
+      elevenLabsModel: 'eleven_turbo_v2_5',
+      elevenLabsStability: 0.4,
+      elevenLabsSimilarity: 0.8,
+      elevenLabsStyle: 0.3,
+      elevenLabsSpeakerBoost: true,
+      elevenLabsOptimize: 3,
+    });
+    let url = '';
+    let body: Record<string, unknown> = {};
+    const ogg = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(32, 1)]);
+    const service = new TtsService({
+      getConfig: () => config,
+      logger,
+      fetchImpl: (async (target: string, init: RequestInit) => {
+        url = String(target);
+        body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return new Response(ogg, { status: 200, headers: { 'content-type': 'audio/ogg' } });
+      }) as typeof fetch,
+      runner: async (_bin, args) => {
+        if (args.includes('-show_entries')) return { stdout: '1.25\\n', stderr: '', code: 0 };
+        return { stdout: '', stderr: '', code: 0 };
+      },
+    });
+    const result = await service.synthesize('Hola desde ElevenLabs', undefined, {
+      style: 'excited',
+      speed: 1.1,
+      previousText: 'una frase anterior',
+    });
+    expect(url).toContain('/v1/text-to-speech/voice-1/stream');
+    expect(body).toMatchObject({
+      model_id: 'eleven_turbo_v2_5',
+      apply_text_normalization: 'on',
+      previous_text: 'una frase anterior',
+    });
+    const settings = body.voice_settings as Record<string, unknown>;
+    expect(settings.stability).toBeCloseTo(0.32);
+    expect(settings.similarity_boost).toBeCloseTo(0.8);
+    expect(settings.style).toBeCloseTo(0.48);
+    expect(settings.speed).toBeCloseTo(1.1);
+    expect(settings.use_speaker_boost).toBe(true);
+    expect(result.provider).toBe('elevenlabs');
+  });
+
   it('sintetiza con un endpoint compatible con OpenAI', async () => {
     const config = ttsConfig({
       provider: 'openai',

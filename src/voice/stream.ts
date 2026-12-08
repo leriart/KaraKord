@@ -283,7 +283,10 @@ function isSpeakable(text: string): boolean {
 export interface IncrementalSpeechOptions {
   /** Trozos de texto en orden, normalmente desde AsyncTextQueue. */
   chunks: AsyncIterable<string>;
-  synthesize: (text: string) => Promise<TtsResult>;
+  synthesize: (
+    text: string,
+    context?: { previousText?: string; nextText?: string },
+  ) => Promise<TtsResult>;
   play: (audio: TtsResult) => Promise<void>;
   /** Se consulta antes de sintetizar y antes de reproducir cada trozo. */
   cancelled?: () => boolean;
@@ -335,6 +338,7 @@ export async function speakIncrementally(
   };
 
   const producer = (async (): Promise<void> => {
+    let previousText: string | undefined;
     try {
       for await (const text of options.chunks) {
         if (isCancelled()) break;
@@ -346,7 +350,11 @@ export async function speakIncrementally(
         if (isCancelled()) break;
         if (!text.trim()) continue;
         try {
-          const audio = await options.synthesize(text);
+          const audio = await options.synthesize(
+            text,
+            previousText ? { previousText } : undefined,
+          );
+          previousText = text;
           if (isCancelled()) break;
           buffered.push(audio);
           wakeConsumer();

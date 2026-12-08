@@ -630,6 +630,15 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 15,
+    name: 'mensajes_superficie',
+    up: (db) => {
+      db.exec(`
+        ALTER TABLE messages ADD COLUMN surface TEXT NOT NULL DEFAULT 'text';
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {

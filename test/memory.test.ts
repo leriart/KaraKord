@@ -114,6 +114,33 @@ describe('MemoryStore', () => {
     expect(guild.hits.some((hit) => hit.text.includes('Bea'))).toBe(false);
   });
 
+  it('separa los mensajes de voz del texto para el contexto entre superficies', () => {
+    env = createTestEnv();
+    env.memory.recordMessage({
+      id: 'v1',
+      channelId: 'vc1',
+      guildId: 'g1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: '[voz] probando el micro',
+      surface: 'voice',
+      createdAt: 1_000,
+    });
+    env.memory.recordMessage({
+      id: 't1',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'mensaje de texto',
+      createdAt: 2_000,
+    });
+    expect(env.memory.recentVoiceMessages('g1', 10).map((entry) => entry.id)).toEqual(['v1']);
+    expect(env.memory.recentVoiceMessages('g1', 10)[0]?.surface).toBe('voice');
+  });
+
   it('busca mensajes indexados en el canal', async () => {
     env = createTestEnv();
     await seedUser(env);

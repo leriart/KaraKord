@@ -1,3 +1,4 @@
+import { ChannelType } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import { Metrics } from '../src/observability/metrics.js';
 import { logger } from '../src/logger.js';
@@ -72,6 +73,64 @@ describe('VoiceManager: puente de MD y expectativa', () => {
     expect(looksLikeVoiceToolRequest('mándame un sticker')).toBe(true);
     expect(looksLikeVoiceToolRequest('https://example.com')).toBe(true);
     expect(looksLikeVoiceToolRequest('¿cómo estás?')).toBe(false);
+  });
+
+  it('no filtra conversaciones de canales de voz privados al contexto', () => {
+    const { manager } = fakeManager();
+    const deps = (
+      manager as unknown as {
+        deps: {
+          memory: { recentVoiceMessages: unknown };
+          client: { guilds: { cache: Map<string, unknown> } };
+        };
+      }
+    ).deps;
+    deps.memory.recentVoiceMessages = () => [
+      {
+        id: 'v1',
+        channelId: 'public',
+        guildId: 'g1',
+        userId: 'u2',
+        authorName: 'Ana',
+        role: 'user',
+        content: '[voz] hola publico',
+        createdAt: Date.now(),
+        isDm: false,
+        surface: 'voice',
+      },
+      {
+        id: 'v2',
+        channelId: 'private',
+        guildId: 'g1',
+        userId: 'u2',
+        authorName: 'Ana',
+        role: 'user',
+        content: '[voz] secreto',
+        createdAt: Date.now(),
+        isDm: false,
+        surface: 'voice',
+      },
+    ];
+    const guild = deps.client.guilds.cache.get('g1') as {
+      channels: { cache: Map<string, unknown> };
+      roles?: unknown;
+    };
+    guild.channels.cache.set('public', {
+      type: ChannelType.GuildVoice,
+      permissionsFor: () => ({ has: () => true }),
+    });
+    guild.channels.cache.set('private', {
+      type: ChannelType.GuildVoice,
+      permissionsFor: () => ({ has: () => false }),
+    });
+    guild.roles = { everyone: {} };
+    const context = (
+      manager as unknown as {
+        contextFor: (options: Record<string, unknown>) => string | undefined;
+      }
+    ).contextFor({ guildId: 'g1', userId: 'u1', isDM: false, channelId: 'c1' });
+    expect(context).toContain('hola publico');
+    expect(context).not.toContain('secreto');
   });
 
   it('incluye a las personas presentes en el contexto de la llamada', () => {

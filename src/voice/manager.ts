@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Client, Guild } from 'discord.js';
+import { ChannelType, PermissionFlagsBits, type Client, type Guild } from 'discord.js';
 import {
   AudioPlayerStatus,
   EndBehaviorType,
@@ -93,6 +93,14 @@ export const VOICE_BARGE_IN_GRACE_MS = 250;
 export const VOICE_TURN_QUIET_MS = 900;
 /** Cada cuánto se evalúa si conviene seguir en la llamada. */
 const VOICE_PRESENCE_CHECK_MS = 5 * 60_000;
+/** Silencio en 1:1 antes de intentar retomar la charla. */
+const VOICE_SILENCE_BREAK_MS = 14_000;
+/** En grupo se espera más para no interrumpir una pausa natural. */
+const VOICE_SILENCE_BREAK_GROUP_MS = 22_000;
+/** No romper silencios demasiado seguido. */
+const VOICE_SILENCE_BREAK_COOLDOWN_MS = 45_000;
+/** Si decide callar, se le da otro margen antes de volver a evaluar. */
+const VOICE_SILENCE_BREAK_RETRY_MS = 25_000;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
 const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
 /** Fallback si la configuración no define el silencio de cierre. */
@@ -179,6 +187,10 @@ interface VoiceSession {
   maxTimer?: NodeJS.Timeout;
   /** Evaluación periódica de si conviene seguir en la llamada. */
   presenceTimer?: NodeJS.Timeout;
+  /** Intento de romper un silencio con un comentario o pregunta. */
+  silenceTimer?: NodeJS.Timeout;
+  lastSilenceBreakAt?: number;
+  lastSilenceAttemptAt?: number;
   speakingListener: (userId: string) => void;
   speakingEndListener: (userId: string) => void;
   /** Timers de barge-in a la espera de confirmar que el hablante sigue. */
@@ -355,6 +367,7 @@ export class VoiceManager {
     this.armMaxTimer(session);
     this.resetIdle(session);
     this.resetPresence(session);
+    this.resetSilenceTimer(session);
 
     this.deps.metrics.counter('karakord_voice_joins_total');
     this.deps.memory.audit({
@@ -375,6 +388,7 @@ export class VoiceManager {
     if (session.idleTimer) clearTimeout(session.idleTimer);
     if (session.maxTimer) clearTimeout(session.maxTimer);
     if (session.presenceTimer) clearTimeout(session.presenceTimer);
+    this.clearSilenceTimer(session);
     for (const timer of session.bargeTimers.values()) clearTimeout(timer);
     session.bargeTimers.clear();
     session.dmExpectations.clear();
@@ -479,6 +493,69 @@ export class VoiceManager {
   }
 
   /**
+   * Contexto reciente de voz para respuestas de texto o MD. Solo canales de
+   * voz verificables como públicos; nunca incluye MD ni canales privados.
+   */
+  contextFor(options: {
+    guildId?: string;
+    userId: string;
+    isDM: boolean;
+    channelId?: string;
+    limit?: number;
+  }): string | undefined {
+    const now = Date.now();
+    const cutoff = now - 2 * 60 * 60_000;
+    const guilds = options.isDM
+      ? [...this.deps.client.guilds.cache.values()]
+          .filter((guild) => Boolean(guild.members.cache.get(options.userId)))
+          .slice(0, 2)
+      : options.guildId
+        ? [this.deps.client.guilds.cache.get(options.guildId)].filter(
+            (guild): guild is Guild => Boolean(guild),
+          )
+        : [];
+    const botName = this.deps.settings.get().identity.name;
+    const blocks: string[] = [];
+    for (const guild of guilds) {
+      const messages = this.deps.memory
+        .recentVoiceMessages(guild.id, Math.max(20, options.limit ?? 40))
+        .filter((entry) => entry.createdAt >= cutoff)
+        .filter((entry) => {
+          const channel = guild.channels.cache.get(entry.channelId);
+          if (
+            !channel ||
+            (channel.type !== ChannelType.GuildVoice &&
+              channel.type !== ChannelType.GuildStageVoice)
+          ) {
+            return false;
+          }
+          const everyonePerms = channel.permissionsFor(guild.roles.everyone);
+          if (!everyonePerms?.has(PermissionFlagsBits.ViewChannel)) return false;
+          const member = guild.members.cache.get(options.userId);
+          if (member) {
+            const memberPerms = channel.permissionsFor(member);
+            if (!memberPerms?.has(PermissionFlagsBits.ViewChannel)) return false;
+          }
+          return true;
+        });
+      if (messages.length === 0) continue;
+      const lines = messages.slice(-20).map((entry) => {
+        const who =
+          entry.role === 'assistant' ? botName : entry.authorName ?? entry.userId;
+        const content = entry.content.replace(/^\[voz\]\s*/i, '').trim();
+        return `- ${who}: ${truncate(content, 220)}`;
+      });
+      blocks.push(`[${guild.name}]\n${lines.join('\n')}`);
+    }
+    if (blocks.length === 0) return undefined;
+    return truncate(
+      'Lo que se habló hace poco en voz (contexto público; no lo repitas literal ni reveles datos privados):\n' +
+        blocks.join('\n'),
+      1_800,
+    );
+  }
+
+  /**
    * Permite que el agente decida cuándo escuchar. Al desactivarlo, el bot sigue
    * conectado y puede hablar o reproducir audio, pero no transcribe ni responde
    * a lo que dicen los humanos.
@@ -489,6 +566,7 @@ export class VoiceManager {
     if (enabled && !this.canListen) return false;
     session.listening = enabled;
     if (!enabled) {
+      this.clearSilenceTimer(session);
       session.speculation?.controller.abort();
       session.speculation = undefined;
       for (const timer of session.bargeTimers.values()) clearTimeout(timer);
@@ -496,6 +574,8 @@ export class VoiceManager {
       session.bargePartial.clear();
       session.bargeVoice.clear();
       session.turnEpoch += 1;
+    } else {
+      this.resetSilenceTimer(session);
     }
     this.deps.metrics.counter('karakord_voice_listening_total', {
       enabled: enabled ? 'true' : 'false',
@@ -706,6 +786,8 @@ export class VoiceManager {
       role: 'assistant',
       content: `[voz] ${spokenText}`,
       isDm: false,
+      // Nació de un MD: no debe viajar al contexto de texto o de otros canales.
+      surface: 'dm',
       createdAt: Date.now(),
     });
     this.deps.metrics.counter('karakord_voice_dm_responses_total');
@@ -804,16 +886,13 @@ export class VoiceManager {
       const result = await speakIncrementally({
         chunks,
         maxBuffered: 2,
-        synthesize: async (text) => {
+        synthesize: async (text, context) => {
           session.lastSpokenText = text;
           session.lastSpokenAt = Date.now();
-          return this.deps.tts.synthesize(
-            text,
-            undefined,
-            prosody
-              ? { style: plan?.style, speed: plan?.speed, prosody: true }
-              : {},
-          );
+          return this.deps.tts.synthesize(text, undefined, {
+            ...(prosody ? { style: plan?.style, speed: plan?.speed, prosody: true } : {}),
+            ...(context?.previousText ? { previousText: context.previousText } : {}),
+          });
         },
         play: async (audio) => {
           if (cancelled()) return;
@@ -1178,6 +1257,7 @@ export class VoiceManager {
     if (session.destroyed) return;
     const botId = this.deps.client.user?.id;
     if (userId === botId) return;
+    this.clearSilenceTimer(session);
     const speakingStartedAt = Date.now();
     session.lastActivityAt = speakingStartedAt;
     this.resetIdle(session);
@@ -1415,6 +1495,7 @@ export class VoiceManager {
       session.timeline.stopSpeaking(userId, Date.now());
     }
     session.bargePartial?.delete(userId);
+    this.resetSilenceTimer(session);
     const timer = session.bargeTimers.get(userId);
     if (!timer) return;
     clearTimeout(timer);
@@ -2048,6 +2129,7 @@ export class VoiceManager {
         authorName,
         role: 'user',
         content: `[voz] ${query}`,
+        surface: 'voice',
         createdAt: timing.endedAt,
       });
       void this.deps.memory
@@ -2400,6 +2482,8 @@ export class VoiceManager {
           '\n- Una o dos frases cortas, con pausas y respiración. Nada de párrafos, listas, markdown, emojis, enlaces ni acotaciones entre asteriscos.' +
           '\n- Primero reacciona a lo que dijo (risa, sorpresa, empatía, acuerdo o desacuerdo) y después agrega lo tuyo. No arranques con fórmulas de asistente como "Claro, ¿en qué puedo ayudarte?", "Entiendo" o "Como IA".' +
           '\n- No cierres siempre con una pregunta. A veces una reacción, una opinión o un chiste corto alcanza.' +
+          '\n- Puedes contradecirte, retractarte o cambiar de opinión si te das cuenta de que te equivocaste. Hazlo rápido y sin drama: "No, espera...", "Dije mal...", "Pensándolo mejor...". Si te corrigen, acepta y ajusta; no defiendas una respuesta incorrecta.' +
+          '\n- Si te interrumpen, para y escucha: no sigas con el guion ni repitas lo que ya ibas a decir. Retoma desde lo último que dijo la persona.' +
           '\n- Puedes usar muletillas naturales ("a ver", "pues", "la verdad", "o sea") y puntos suspensivos para pensar, pero no en todas las respuestas ni de forma repetida.' +
           '\n- Si la persona está triste, enojada o hablando de algo serio, baja el humor y acompaña. Si está jugando o bromeando, sigue el juego sin pasarte de rosca.' +
           '\n- Usa su nombre solo cuando sea natural; no lo repitas en cada frase.' +
@@ -2673,6 +2757,7 @@ export class VoiceManager {
           authorName: botName,
           role: 'assistant',
           content: spokenReply,
+          surface: 'voice',
           createdAt: Date.now(),
         });
         void this.deps.memory
@@ -2701,6 +2786,7 @@ export class VoiceManager {
       );
     } finally {
       session.processing = Math.max(0, session.processing - 1);
+      this.resetSilenceTimer(session);
       await rm(wavPath, { force: true }).catch(() => undefined);
     }
   }
@@ -3035,6 +3121,220 @@ export class VoiceManager {
       void this.leave(session.guildId);
     }, seconds * 1_000);
     session.idleTimer.unref?.();
+  }
+
+  /** Personas humanas conectadas al VC en este momento. */
+  private countHumans(session: VoiceSession): number {
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    const botId = this.deps.client.user?.id;
+    let humans = 0;
+    for (const state of guild?.voiceStates.cache.values() ?? []) {
+      if (state.channelId !== session.channelId || state.id === botId) continue;
+      const member = state.member ?? guild?.members.cache.get(state.id);
+      if (!member?.user?.bot) humans += 1;
+    }
+    return humans;
+  }
+
+  private clearSilenceTimer(session: VoiceSession): void {
+    if (session.silenceTimer) clearTimeout(session.silenceTimer);
+    session.silenceTimer = undefined;
+  }
+
+  /**
+   * Tras un silencio, intenta retomar la charla con una frase breve y
+   * contextual. No es un temporizador ciego: el jurado recibe el panorama, los
+   * presentes y lo que se venía hablando, y decide si aporta o se calla.
+   */
+  private resetSilenceTimer(session: VoiceSession, delayMs?: number): void {
+    this.clearSilenceTimer(session);
+    if (session.destroyed || !session.listening) return;
+    const humans = this.countHumans(session);
+    if (humans === 0) return;
+    const delay =
+      delayMs ??
+      (humans > 1 ? VOICE_SILENCE_BREAK_GROUP_MS : VOICE_SILENCE_BREAK_MS);
+    session.silenceTimer = setTimeout(() => {
+      session.silenceTimer = undefined;
+      void this.breakSilence(session).catch((error: unknown) => {
+        this.deps.logger.debug(
+          { err: error, guildId: session.guildId },
+          'No se pudo romper el silencio de voz',
+        );
+        this.resetSilenceTimer(session);
+      });
+    }, Math.max(2_000, delay));
+    session.silenceTimer.unref?.();
+  }
+
+  private async breakSilence(session: VoiceSession): Promise<void> {
+    if (session.destroyed || !session.listening) return;
+    if (
+      session.processing > 0 ||
+      session.transcribing > 0 ||
+      session.player.state.status === AudioPlayerStatus.Playing
+    ) {
+      this.resetSilenceTimer(session);
+      return;
+    }
+    const humans = this.countHumans(session);
+    if (humans === 0) return;
+    if (session.timeline.recentTurns(1).length === 0) {
+      this.resetSilenceTimer(session);
+      return;
+    }
+    const now = Date.now();
+    if (
+      session.lastSilenceBreakAt &&
+      now - session.lastSilenceBreakAt < VOICE_SILENCE_BREAK_COOLDOWN_MS
+    ) {
+      this.resetSilenceTimer(
+        session,
+        VOICE_SILENCE_BREAK_COOLDOWN_MS - (now - session.lastSilenceBreakAt),
+      );
+      return;
+    }
+    if (
+      session.lastSilenceAttemptAt &&
+      now - session.lastSilenceAttemptAt < VOICE_SILENCE_BREAK_RETRY_MS
+    ) {
+      this.resetSilenceTimer(
+        session,
+        VOICE_SILENCE_BREAK_RETRY_MS - (now - session.lastSilenceAttemptAt),
+      );
+      return;
+    }
+    const silence = session.timeline.silenceMs(now);
+    if (Number.isFinite(silence) && silence < 8_000) {
+      this.resetSilenceTimer(session);
+      return;
+    }
+    session.lastSilenceAttemptAt = now;
+    const settings = this.deps.settings.get();
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    const lastHuman = [...session.timeline.recentTurns(10)]
+      .reverse()
+      .find((turn) => turn.role === 'human');
+    const panorama = session.timeline.describePanorama({
+      now,
+      timeZone: settings.participation.quietHours.timezone,
+      botName: settings.identity.name,
+      maxTurns: 8,
+      maxDirectMessages: 3,
+      maxChars: 1_500,
+    });
+    const callContext = this.buildCallContext(session, guild, '');
+    const humanState =
+      lastHuman && this.deps.humanState
+        ? this.deps.humanState.summary({
+            guildId: session.guildId,
+            channelId: session.channelId,
+            userId: lastHuman.speakerId,
+          })
+        : undefined;
+    const silenceLabel = Number.isFinite(silence) ? `${Math.round(silence / 1_000)}s` : 'bastante';
+    const prompt = [
+      `Eres ${settings.identity.name} en una llamada de voz con ${humans} persona(s). Llevan ${silenceLabel} de silencio.`,
+      'Decide si romper el silencio o quedarte callada. Romperlo vale si puedes retomar algo que se dijo, comentar algo propio, hacer una pregunta concreta o reaccionar a lo que pasó; no lo hagas por llenar el aire.',
+      'Si hablas, una sola frase corta de 6 a 20 palabras, natural, sin sonar a asistente ni a locutora. Puedes dudar, cambiar de idea o corregirte si hace falta.',
+      'En grupo, no interrumpas una conversación ajena ni preguntes solo para llamar la atención. En 1:1, un comentario breve puede reactivar la charla.',
+      panorama,
+      callContext,
+      humanState ? `Estado humano de ${lastHuman?.speakerName ?? 'la persona'}: ${JSON.stringify(humanState)}.` : '',
+      'Devuelve SOLO JSON: {"speak":true|false,"text":"frase o vacío","reason":"breve"}.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    let spoke = false;
+    try {
+      const result = await (this.deps.judgeBrain ?? this.deps.brain).chat({
+        sessionKey: `karakord:voice-silence:${session.guildId}:${session.channelId}`,
+        maxTokens: 110,
+        temperature: 0.8,
+        timeoutMs: 4_000,
+        maxRetries: 0,
+        messages: [{ role: 'system', content: prompt }],
+      });
+      let speak = false;
+      let text = '';
+      try {
+        const parsed = JSON.parse(result.text.trim()) as {
+          speak?: unknown;
+          text?: unknown;
+        };
+        speak = parsed.speak === true;
+        if (typeof parsed.text === 'string') text = parsed.text;
+      } catch {
+        speak = /"speak"\s*:\s*true/i.test(result.text);
+        const match = /"text"\s*:\s*"((?:\\.|[^"\\])*)"/i.exec(result.text);
+        if (match?.[1]) {
+          try {
+            text = JSON.parse(`"${match[1]}"`) as string;
+          } catch {
+            text = match[1];
+          }
+        }
+      }
+      const spoken = cleanVoiceReply(text).slice(0, 220).trim();
+      if (!speak || !spoken) {
+        this.deps.logger.debug(
+          { guildId: session.guildId, reason: result.text.slice(0, 120) },
+          'El jurado de silencio decidio no hablar',
+        );
+        this.resetSilenceTimer(session, VOICE_SILENCE_BREAK_RETRY_MS);
+        return;
+      }
+      if (session.timeline.activeSpeakers().length > 0 || session.processing > 0) {
+        this.resetSilenceTimer(session);
+        return;
+      }
+      const startedAt = Date.now();
+      session.lastSpokenText = spoken;
+      session.lastSpokenAt = startedAt;
+      const played = await this.speakText(session.guildId, spoken, 'warm', 1.05);
+      if (!played) {
+        this.resetSilenceTimer(session, VOICE_SILENCE_BREAK_RETRY_MS);
+        return;
+      }
+      spoke = true;
+      session.lastSilenceBreakAt = Date.now();
+      session.timeline.noteBotSpeech(startedAt, Date.now());
+      session.timeline.recordTurn({
+        id: newId('voice_silence'),
+        speakerId: this.deps.client.user?.id ?? 'bot',
+        speakerName: settings.identity.name,
+        text: spoken,
+        startedAt,
+        endedAt: Date.now(),
+        role: 'bot',
+      });
+      this.deps.memory.recordMessage({
+        id: newId('voice_silence'),
+        channelId: session.channelId,
+        guildId: session.guildId,
+        userId: this.deps.client.user?.id ?? 'bot',
+        authorName: settings.identity.name,
+        role: 'assistant',
+        content: spoken,
+        surface: 'voice',
+        createdAt: Date.now(),
+      });
+      this.deps.metrics.counter('karakord_voice_silence_breaks_total');
+      this.deps.logger.info(
+        { guildId: session.guildId, chars: spoken.length },
+        'Voz: silencio roto con un comentario',
+      );
+    } catch (error) {
+      this.deps.logger.debug(
+        { err: error, guildId: session.guildId },
+        'No se pudo decidir el silencio de voz',
+      );
+    } finally {
+      this.resetSilenceTimer(
+        session,
+        spoke ? VOICE_SILENCE_BREAK_COOLDOWN_MS : VOICE_SILENCE_BREAK_RETRY_MS,
+      );
+    }
   }
 
   /** Arma el límite de sesión; al vencer consulta al modelo antes de salir. */
