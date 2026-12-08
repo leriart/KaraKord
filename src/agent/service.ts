@@ -2393,6 +2393,27 @@ export class AgentService implements AgentToolPort {
             400,
           );
           const recipient = idArg(args.recipientUserId);
+          const deliverTo = stringArg(args.deliverTo) === 'dm' ? 'dm' : 'channel';
+          if (deliverTo === 'dm') {
+            if (!recipient) {
+              return { kind: 'write', sent: false, ok: false, error: 'falta recipientUserId para enviar por MD' };
+            }
+            const user = await this.deps.client.users.fetch(recipient).catch(() => null);
+            if (!user) return { kind: 'write', sent: false, ok: false, error: 'no encontré a esa persona' };
+            const sent = await user.send({ content: caption, files: [result.path] });
+            return {
+              kind: 'write',
+              sent: true,
+              ok: true,
+              result: {
+                imageId: result.id,
+                model: result.model,
+                corrections: result.corrections,
+                messageId: sent.id,
+                delivery: 'dm',
+              },
+            };
+          }
           const content = recipient ? `<@${recipient}> ${caption}` : caption;
           const sent = await channel.send({
             content,
@@ -2408,6 +2429,7 @@ export class AgentService implements AgentToolPort {
               model: result.model,
               corrections: result.corrections,
               messageId: sent.id,
+              delivery: 'channel',
             },
           };
         } catch (error) {

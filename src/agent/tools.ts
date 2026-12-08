@@ -564,6 +564,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
         caption: string('Texto breve que acompaña al dibujo.'),
         correctionOf: string('ID del dibujo anterior si es una corrección.'),
         referenceMessageId: string('Mensaje del owner con imágenes de referencia del OC; úsalo cuando te las pase.'),
+        deliverTo: { type: 'string', enum: ['channel', 'dm'], description: 'channel por defecto; dm para una sorpresa por privado.' },
       },
       ['prompt'],
     ),
