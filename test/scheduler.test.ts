@@ -22,6 +22,8 @@ describe('parseWhen', () => {
     expect(parseWhen('en 2 horas', now, 'UTC').at).toBe(now.getTime() + 7_200_000);
     expect(parseWhen('en media hora', now, 'UTC').at).toBe(now.getTime() + 1_800_000);
     expect(parseWhen('en 1 dia', now, 'UTC').at).toBe(now.getTime() + 86_400_000);
+    expect(parseWhen('al rato', now, 'UTC').at).toBe(now.getTime() + 90 * 60_000);
+    expect(parseWhen('luego', now, 'UTC').at).toBe(now.getTime() + 2 * 3_600_000);
     expect(parseWhen('2026-12-09 10:00:00', now, 'UTC').at).toBe(Date.parse('2026-12-09T10:00:00Z'));
   });
 

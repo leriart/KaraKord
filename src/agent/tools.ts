@@ -517,7 +517,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     reply: true,
     parameters: object(
       {
-        when: string('Momento futuro, por ejemplo «en 2 horas» o «mañana a las 18:00».'),
+        when: string('Momento futuro, por ejemplo «en 2 horas», «al rato» o «mañana a las 18:00».'),
         goal: string('Qué quieres hacer o retomar entonces.'),
         reason: string('Por qué lo programas.'),
         channelId: string('Canal donde retomarlo; por defecto el actual.'),

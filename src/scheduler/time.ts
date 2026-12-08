@@ -83,6 +83,16 @@ export function parseWhen(
     return { at: now.getTime() + 30 * 60_000, description: 'en media hora' };
   }
 
+  if (/^(?:al rato|al ratito|ahorita|lueguito)$/.test(text)) {
+    return { at: now.getTime() + 90 * 60_000, description: 'en un rato' };
+  }
+  if (/^luego$/.test(text)) {
+    return { at: now.getTime() + 2 * 3_600_000, description: 'más tarde' };
+  }
+  if (/^(?:más tarde|mas tarde|después|despues)$/.test(text)) {
+    return { at: now.getTime() + 3 * 3_600_000, description: 'más tarde' };
+  }
+
   const dateTime = /^(\d{4})-(\d{2})-(\d{2})(?:\s+|t)(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(text);
   if (dateTime) {
     const at = zonedTimeToUtc(
