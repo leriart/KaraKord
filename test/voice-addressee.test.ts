@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mentionsOtherName, mentionsOtherPerson } from '../src/voice/manager.js';
+import { mentionsBotName } from '../src/voice/stt.js';
 
 describe('mentionsOtherPerson', () => {
   it('detecta un pedido dirigido a otra persona del VC', () => {
@@ -25,5 +26,16 @@ describe('mentionsOtherName', () => {
   it('detecta el nombre de otra persona al inicio de una pregunta', () => {
     expect(mentionsOtherName('Néstor, ¿te vas?', ['Néstor'])).toBe(true);
     expect(mentionsOtherName('¿Qué opinas?', ['Néstor'])).toBe(false);
+  });
+});
+
+describe('mentionsBotName con variantes del STT', () => {
+  it('reconoce variantes con prefijo y sufijo', () => {
+    expect(mentionsBotName('Hola Anaisa', { botName: 'Kara' })).toBe(true);
+    expect(mentionsBotName('Hola Niza', { botName: 'Kara', aliases: ['Niza'] })).toBe(true);
+  });
+
+  it('no confunde una mención casual a otra persona', () => {
+    expect(mentionsBotName('Hola Néstor', { botName: 'Kara' })).toBe(false);
   });
 });

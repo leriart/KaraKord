@@ -78,6 +78,16 @@ const VOICE_STREAMING_END_SILENCE_MS = 1_200;
 const VOICE_STREAMING_TURN_QUIET_MS = 250;
 /** Cuánto vale un aviso de "te lo mando por privado". */
 const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
+/**
+ * Variantes que el STT suele devolver para "Kara". Se usan solo en voz; en
+ * texto el nombre se escribe bien y no queremos falsos positivos.
+ */
+const VOICE_NAME_VARIANTS = [
+  'Anaisa', 'Anaísa', 'Niza', 'Nisa', 'Nice', 'Neissa', 'Nesa',
+  'Neito', 'Ney', 'Neysa', 'Nisson', 'Nisher', 'Nissan', 'Zeniza',
+];
+/** Variantes que también son palabras comunes: solo cuentan como vocativo. */
+const VOICE_VOCATIVE_VARIANTS = ['mesa', 'aiza', 'liza'];
 
 const require = createRequire(import.meta.url);
 const { opus } = require('prism-media') as {
@@ -1269,11 +1279,14 @@ export class VoiceManager {
     const runtime = this.deps.settings.get();
     const identity = runtime.identity;
     const aliases = [
+      ...VOICE_NAME_VARIANTS,
       identity.nickname,
       this.deps.client.user?.username,
       this.deps.client.user?.globalName,
     ].filter((value): value is string => typeof value === 'string' && value.trim().length >= 2);
-    const addressed = mentionsBotName(clean, { botName: identity.name, aliases });
+    const addressed =
+      mentionsBotName(clean, { botName: identity.name, aliases }) ||
+      mentionsVoiceVocative(clean, VOICE_VOCATIVE_VARIANTS);
     const guild = this.deps.client.guilds.cache.get(session.guildId);
     let humans = 0;
     for (const state of guild?.voiceStates.cache.values() ?? []) {
@@ -1655,6 +1668,7 @@ export class VoiceManager {
       const query = transcript.text;
       const identity = runtime.identity;
       const aliases = [
+        ...VOICE_NAME_VARIANTS,
         identity.nickname,
         this.deps.client.user?.username,
         this.deps.client.user?.globalName,
@@ -1693,10 +1707,11 @@ export class VoiceManager {
         }
         if (id !== botId && id !== userId) otherNames.push(...entry.names);
       }
-      const addressed = mentionsBotName(query, {
-        botName: identity.name,
-        aliases,
-      });
+      const addressed =
+        mentionsBotName(query, {
+          botName: identity.name,
+          aliases,
+        }) || mentionsVoiceVocative(query, VOICE_VOCATIVE_VARIANTS);
       const addressedToOther = !addressed && mentionsOtherPerson(query, otherNames);
       // En una llamada 1:1 no hace falta que lo nombre: no hay otro humano al
       // que le esté hablando. En grupo solo interviene si la nombran o si la
@@ -2382,6 +2397,19 @@ export class VoiceManager {
     }, seconds * 1_000);
     session.idleTimer.unref?.();
   }
+}
+
+/** Variantes tipo "mesa" solo cuentan al inicio o después de un saludo. */
+function mentionsVoiceVocative(text: string, variants: string[]): boolean {
+  const normalized = normalizeVoiceText(text);
+  if (!normalized) return false;
+  const tokens = normalized.split(' ').filter(Boolean);
+  if (tokens.length === 0) return false;
+  const first = tokens[0] ?? '';
+  if (variants.includes(first)) return true;
+  const greetings = new Set(['hola', 'oye', 'hey', 'eh', 'buenas', 'saludos']);
+  const second = tokens[1] ?? '';
+  return greetings.has(first) && variants.includes(second);
 }
 
 function normalizeVoiceText(text: string): string {
