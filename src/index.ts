@@ -504,7 +504,7 @@ async function main(): Promise<void> {
       if (!runtime.humanity.initiative.enabled || !runtime.humanity.initiative.dmEnabled) return false;
       if (runtime.access.dmWhitelist.length === 0) return false;
       const nowMs = Date.now();
-      if (nowMs - lastDmPulseAt < 90 * 60_000) return false;
+      if (nowMs - lastDmPulseAt < 45 * 60_000) return false;
       const botId = readyClient.user?.id;
       if (!botId) return false;
       const whitelist = new Set(runtime.access.dmWhitelist);
@@ -520,7 +520,7 @@ async function main(): Promise<void> {
         if (!whitelist.has(conversation.partnerId)) return false;
         if (!social.canProactive(conversation.partnerId, '')) return false;
         const age = nowMs - conversation.lastAt;
-        if (age < 3 * 3_600_000) return false; // charla activa: no interrumpas
+        if (age < 90 * 60_000) return false; // charla reciente: no interrumpas
         if (age > 5 * 86_400_000) return false; // demasiado frío para retomar
         if (blocked.has(conversation.partnerId)) return false;
         // Si la última palabra fue suya, deja pasar más tiempo antes de insistir.

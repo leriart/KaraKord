@@ -1432,7 +1432,7 @@ export async function handleMessageCreate(
 
   const finishInflight = beginInflight();
   try {
-    const outcome = await deps.responder.respond(lastTurn, 'reply', {
+    let outcome = await deps.responder.respond(lastTurn, 'reply', {
       isMentioned: mentioned,
       replyToBot,
       mentionAuthor: decision.mentionAuthor,
@@ -1457,6 +1457,41 @@ export async function handleMessageCreate(
       abortSignal: turnAbort.signal,
       inVoice: Boolean(guildId && deps.voice?.status(guildId)),
     });
+    // Garantía mínima: si la decisión fue responder y no salió ningún mensaje,
+    // se reintenta una vez. No se reintenta si el turno se abortó o si el
+    // autor seguía escribiendo (ahí el silencio es intencional).
+    if (!outcome.sent && !turnAbort.signal.aborted && outcome.messageIds.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      try {
+        outcome = await deps.responder.respond(lastTurn, 'reply', {
+          isMentioned: mentioned,
+          replyToBot,
+          mentionAuthor: decision.mentionAuthor,
+          useVoice: decision.useVoice,
+          stickerId,
+          gifUrl,
+          memeUrl,
+          mediaFile,
+          mediaOnly: decision.mediaOnly === true,
+          availableEmojis,
+          quote: decision.quote === true,
+          thread: decision.thread === true,
+          contentOverride: enriched.text,
+          partsOverride: enriched.parts,
+          pendingQuestions,
+          abortSignal: turnAbort.signal,
+          inVoice: Boolean(guildId && deps.voice?.status(guildId)),
+        });
+      } catch (error) {
+        deps.logger.error({ err: error, messageId: message.id }, 'Fallo al reintentar la respuesta');
+      }
+      if (!outcome.sent) {
+        deps.logger.error(
+          { messageId: message.id, channelId: message.channelId },
+          'La decisión de responder no llegó a enviar mensaje',
+        );
+      }
+    }
     if (!outcome.sent) {
       // El turno no llegó a enviar nada (modelo caído, retenido por typing,
       // NO_REPLY, error de Discord...). Liberar el claim para no quemar el
