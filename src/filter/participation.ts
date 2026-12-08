@@ -161,7 +161,7 @@ Emojis personalizados: si availableEmojis no está vacío, puedes usar como máx
 
 Reglas de cada capacidad:
 - mentionAuthor: true solo si mencionar al autor aporta y está permitido.
-- quote: true solo si citar el mensaje actual ayuda a entender la respuesta (varias conversaciones a la vez, un mensaje largo, una pregunta concreta o un salto temporal). Por defecto false: no cites todos los mensajes.
+- quote: tú decides si citar. Marca true cuando el hilo sea ambiguo o cuando el autor esté respondiendo a otro mensaje y convenga dejar claro a qué contestas (varias conversaciones a la vez, un mensaje largo, una pregunta concreta o un salto temporal). Si es el mensaje inmediatamente anterior y no hay ambigüedad, false: no cites todo.
 - useVoice: true solo si la voz está permitida y una nota de voz encaja mejor que el texto.
 - emoji: un único emoji Unicode adecuado para reaccionar al mensaje, o null. No repitas siempre el mismo. En el texto de la respuesta también puedes usar emojis con naturalidad, sin saturar.
 - stickerId: debe ser exactamente uno de los IDs disponibles; si no hay uno claramente apropiado, null.

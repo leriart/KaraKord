@@ -1428,9 +1428,9 @@ export async function handleMessageCreate(
       mediaFile,
       mediaOnly: decision.mediaOnly === true,
       availableEmojis,
-      // Si el autor está respondiendo a otra persona, citar deja claro a
-      // qué mensaje contesta el bot. Si ya le respondía a ella, no hace falta.
-      quote: decision.quote === true || (Boolean(message.reference?.messageId) && !replyToBot),
+      // Citar o no es decisión del juez, no una regla fija: él ve el hilo
+      // completo y sabe si la cita aclara o solo ensucia.
+      quote: decision.quote === true,
       thread: decision.thread === true,
       contentOverride: enriched.text,
       partsOverride: enriched.parts,
