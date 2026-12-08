@@ -24,6 +24,13 @@ const integer = (description: string, minimum = 1, maximum = 100): Record<string
   maximum,
 });
 
+const number = (description: string, minimum = 0, maximum = 1): Record<string, unknown> => ({
+  type: 'number',
+  description,
+  minimum,
+  maximum,
+});
+
 const boolean = (description: string): Record<string, unknown> => ({
   type: 'boolean',
   description,
@@ -223,6 +230,200 @@ export const AGENT_TOOLS: ToolDefinition[] = [
       communicationStyle: string('Cómo prefiere hablar.'),
       commitment: string('Compromiso o pendiente que debes recordar.'),
       when: string('Cuándo retomarlo, por ejemplo «en 2 horas» o «mañana».'),
+    }),
+  },
+  {
+    name: 'get_human_state',
+    description:
+      'Ver tu estado humano persistente: energía, disponibilidad, foco actual, recuerdos salientes y pensamientos pendientes. Úsalo al retomar un tema importante o cuando no recuerdes cómo estabas.',
+    readOnly: true,
+    reply: true,
+    parameters: EMPTY,
+  },
+  {
+    name: 'update_self',
+    description:
+      'Actualizar tu yo estable: valores, gustos, opiniones, proyectos, límites o una nota de ánimo. Úsalo cuando aprendas algo sobre ti misma o cambie tu situación; no lo uses para inventar una vida falsa.',
+    reply: true,
+    parameters: object({
+      values: strings('Valores que te definen.'),
+      tastes: strings('Gustos personales estables.'),
+      opinions: strings('Opiniones propias que querés mantener coherentes.'),
+      projects: strings('Cosas que estás haciendo o te importan ahora.'),
+      boundaries: strings('Límites que querés respetar.'),
+      moodNote: string('Cómo te sentís ahora, en una frase.'),
+    }),
+  },
+  {
+    name: 'set_focus',
+    description:
+      'Actualizar tu memoria de trabajo de este canal: tema actual, participantes, preguntas abiertas y clima. Úsalo cuando cambie el tema, entren nuevas personas o quede algo pendiente.',
+    reply: true,
+    parameters: object({
+      topic: string('Tema actual de la conversación.'),
+      participants: {
+        type: 'array',
+        description: 'Personas relevantes en este momento.',
+        items: object(
+          {
+            userId: string('ID de Discord.'),
+            name: string('Nombre visible.'),
+          },
+          ['userId'],
+        ),
+      },
+      openQuestions: strings('Preguntas o temas que quedaron abiertos.'),
+      emotionalTemperature: {
+        type: 'string',
+        enum: ['warm', 'neutral', 'playful', 'tense', 'sad'],
+        description: 'Clima emocional del canal.',
+      },
+      ttlMinutes: integer('Cuánto dura este foco antes de olvidarse.', 5, 720),
+    }),
+  },
+  {
+    name: 'remember_moment',
+    description:
+      'Guardar un momento o interés con carga emocional sobre una persona: algo que le importa, una broma que funcionó, un límite, una promesa o una reparación. Es distinto de remember: esto es memoria social y emotiva, no solo datos.',
+    reply: true,
+    parameters: object(
+      {
+        userId: string('ID de la persona.'),
+        text: string('Qué pasó o qué recordás, breve y concreto.'),
+        emotion: string('Emoción asociada, por ejemplo alegría, tristeza, vergüenza.'),
+        kind: {
+          type: 'string',
+          enum: ['moment', 'emotion', 'interest', 'boundary', 'joke', 'commitment', 'repair'],
+          description: 'Tipo de recuerdo.',
+        },
+        salience: number('Cuán importante es (0 a 1).', 0, 1),
+        ttlDays: integer('Días antes de olvidarlo; vacío = permanente.', 1, 3650),
+      },
+      ['userId', 'text'],
+    ),
+  },
+  {
+    name: 'recall_moments',
+    description:
+      'Recuperar momentos, intereses, bromas o límites guardados sobre una persona. Úsalo para mostrar interés y retomar algo que le importaba.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      userId: string('ID de la persona; vacío usa al autor actual si está disponible.'),
+      query: string('Texto a buscar.'),
+      limit: integer('Máximo de recuerdos.', 1, 12),
+    }),
+  },
+  {
+    name: 'note_thought',
+    description:
+      'Anotar una idea o cosa que te recordó a alguien para compartirla más tarde con naturalidad. Evita mandarla al instante si no encaja.',
+    reply: true,
+    parameters: object(
+      {
+        text: string('La idea o cosa que querés compartir.'),
+        userId: string('Persona a la que le puede interesar.'),
+        channelId: string('Canal donde compartirla después.'),
+        motive: string('Por qué te acordaste de esa persona.'),
+      },
+      ['text'],
+    ),
+  },
+  {
+    name: 'list_thoughts',
+    description:
+      'Ver pensamientos e ideas pendientes de compartir. Úsalo antes de iniciar una conversación para tener un motivo real.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      userId: string('Filtrar por persona.'),
+      status: {
+        type: 'string',
+        enum: ['pending', 'shared', 'discarded'],
+        description: 'Estado de los pensamientos.',
+      },
+      limit: integer('Máximo de resultados.', 1, 20),
+    }),
+  },
+  {
+    name: 'set_energy',
+    description:
+      'Ajustar tu energía y disponibilidad: después de una charla intensa, una llamada o un descanso. Una energía baja te vuelve más breve; nunca justifica ignorar una mención directa.',
+    reply: true,
+    parameters: object(
+      {
+        energy: number('Nivel de energía de 0 a 1.', 0, 1),
+        availability: {
+          type: 'string',
+          enum: ['available', 'busy', 'resting', 'away'],
+          description: 'Tu disponibilidad actual.',
+        },
+        note: string('Nota breve sobre por qué cambió.'),
+      },
+      ['energy'],
+    ),
+  },
+  {
+    name: 'group_snapshot',
+    description:
+      'Ver quién está participando en este canal, qué se dijo hace poco, quién habló con quién y qué quedó pendiente. Úsalo cuando haya varias personas conversando a la vez.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      channelId: string('Canal a mirar; por defecto el actual.'),
+      limit: integer('Mensajes recientes a resumir.', 3, 30),
+    }),
+  },
+  {
+    name: 'save_reflection',
+    description:
+      'Guardar una autocrítica breve del día o de una conversación: qué hiciste bien, qué repetiste, qué podrías mejorar. Te ayuda a no ser siempre la misma.',
+    reply: true,
+    parameters: object(
+      {
+        summary: string('Reflexión breve.'),
+        insights: strings('Aprendizajes concretos para la próxima.'),
+      },
+      ['summary'],
+    ),
+  },
+  {
+    name: 'get_human_report',
+    description:
+      'Ver un informe de tu vida social reciente: energía, recuerdos, pensamientos pendientes, reflexiones y actividad. Úsalo para autoevaluarte o preparar una iniciativa.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      limit: integer('Cantidad de recuerdos y pensamientos a incluir.', 1, 20),
+    }),
+  },
+  {
+    name: 'repair_moment',
+    description:
+      'Registrar que incomodaste a alguien y cómo pensás repararlo. Úsalo para pedir perdón o cambiar de actitud, sin insistir ni justificarte de más.',
+    reply: true,
+    parameters: object(
+      {
+        userId: string('ID de la persona.'),
+        what: string('Qué pasó o qué pudo incomodar.'),
+        action: string('Qué vas a hacer para repararlo.'),
+      },
+      ['userId', 'what'],
+    ),
+  },
+  {
+    name: 'voice_backchannel',
+    description:
+      'Hacer un sonido corto de acompañamiento en el canal de voz: «mmm», «claro», una risa o un suspiro. Úsalo para sonar presente sin robar el turno.',
+    reply: true,
+    parameters: object({
+      kind: {
+        type: 'string',
+        enum: ['mmm', 'claro', 'jaja', 'sigh'],
+        description: 'Tipo de backchannel.',
+      },
+      channelId: string('Canal de voz; por defecto el actual.'),
+      guildId: string('Servidor, necesario en MD.'),
     }),
   },
   {

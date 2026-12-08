@@ -132,6 +132,29 @@ iniciativa: el agente decide si actuar ahora, si callar o si programar algo para
 el momento que elija. Los límites de acciones, consentimiento, horario,
 presupuesto y permisos se aplican antes de ejecutar.
 
+## Estado humano (`src/human/state.ts`)
+
+El agente no tiene una personalidad hardcodeada: tiene un **estado persistente**
+que consulta y actualiza con herramientas. Vive en SQLite (`human_state`,
+`human_memories`, `human_thoughts`, `human_reflections`) y guarda:
+
+- **Yo estable:** valores, gustos, opiniones, proyectos, límites y una nota de
+  ánimo por servidor.
+- **Foco:** tema actual, participantes, preguntas abiertas y clima emocional por
+  canal, con expiración.
+- **Memoria emocional:** momentos, intereses, bromas, límites, promesas y
+  reparaciones, con saliencia y caducidad.
+- **Pensamientos:** ideas que el bot quiere compartir más tarde, con motivo.
+- **Energía y disponibilidad:** sube con el tiempo, baja tras conversaciones
+  intensas; nunca justifica ignorar una mención directa.
+- **Reflexiones:** autocrítica breve y aprendizajes para no repetirse.
+
+El modelo decide cuándo usar `get_human_state`, `set_focus`,
+`remember_moment`, `recall_moments`, `note_thought`, `set_energy`,
+`group_snapshot`, `save_reflection`, `get_human_report`, `repair_moment` o
+`voice_backchannel`. El contexto incluye un resumen compacto para que pueda
+usarlas sin tener que pedirlas siempre.
+
 ## Módulos
 
 ### Configuración (`src/config.ts`)

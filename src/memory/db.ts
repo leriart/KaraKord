@@ -564,6 +564,63 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 13,
+    name: 'estado_humano',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS human_state (
+          key TEXT PRIMARY KEY,
+          payload TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS human_memories (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          guild_id TEXT,
+          channel_id TEXT,
+          kind TEXT NOT NULL,
+          text TEXT NOT NULL,
+          emotion TEXT,
+          salience REAL NOT NULL DEFAULT 0.5,
+          source TEXT,
+          created_at INTEGER NOT NULL,
+          last_used_at INTEGER,
+          expires_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_human_memories_user
+          ON human_memories(user_id, guild_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_human_memories_salience
+          ON human_memories(salience, created_at);
+
+        CREATE TABLE IF NOT EXISTS human_thoughts (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT,
+          channel_id TEXT,
+          user_id TEXT,
+          text TEXT NOT NULL,
+          motive TEXT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at INTEGER NOT NULL,
+          shared_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_human_thoughts_status
+          ON human_thoughts(status, created_at);
+
+        CREATE TABLE IF NOT EXISTS human_reflections (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT,
+          day TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          insights TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_human_reflections_day
+          ON human_reflections(guild_id, day, created_at);
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {

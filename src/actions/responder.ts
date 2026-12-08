@@ -18,6 +18,7 @@ import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
 import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
+import type { HumanStateService } from '../human/state.js';
 import { jaccard, splitMessage, splitParagraphs, truncate } from '../util/text.js';
 import { safeTimezone } from '../util/ids.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
@@ -74,6 +75,8 @@ export interface ResponseDeps {
   webSearch?: WebSearchPort;
   /** Herramientas del agente disponibles durante la respuesta. */
   tools?: AgentToolPort;
+  /** Estado humano persistente para que el modelo lo use. */
+  humanState?: HumanStateService;
   sessionPrefix?: string;
   onProposal?: (manifest: unknown, source: { userId: string; channelId: string; guildId?: string }) => void;
 }
@@ -412,6 +415,13 @@ export class ResponseService {
 
     const nativeTools =
       this.deps.tools && settings.agent.enabled ? this.deps.tools.replyTools() : [];
+    const humanState = this.deps.humanState && personalMemoryAllowed
+      ? this.deps.humanState.summary({
+          guildId,
+          channelId,
+          userId: authorId,
+        })
+      : undefined;
 
     const systemMessage = messages.find((entry) => entry.role === 'system');
     if (systemMessage) {
@@ -462,6 +472,18 @@ export class ResponseService {
       if (available.has('send_media')) {
         hints.push('si pide un sticker, GIF o meme, llama a send_media');
       }
+      if (available.has('group_snapshot')) {
+        hints.push('si hay varias personas hablando, usa group_snapshot antes de contestar');
+      }
+      if (available.has('remember_moment')) {
+        hints.push('si alguien cuenta algo que le importa, guarda un remember_moment y retómalo con recall_moments');
+      }
+      if (available.has('note_thought')) {
+        hints.push('si algo te recuerda a alguien, anótalo con note_thought para compartirlo después');
+      }
+      if (available.has('set_focus')) {
+        hints.push('si cambia el tema o queda algo pendiente, actualiza set_focus');
+      }
       systemMessage.content +=
         `\nHERRAMIENTAS NATIVAS: tienes acceso real a ${names}. Úsalas tú misma cuando el pedido lo requiera: no anuncies que las vas a usar, no pidas permiso para una herramienta permitida y no escribas un plan. Haz la llamada y después contesta con naturalidad. ` +
         'Nunca afirmes que enviaste un audio, sticker, GIF o meme si la herramienta no devolvió ok=true; si falla, dilo con sencillez y sin inventar. ' +
@@ -488,6 +510,12 @@ export class ResponseService {
         }
       }
       if (catalog.length > 0) systemMessage.content += '\n' + catalog.join(' ');
+    }
+
+    if (systemMessage && humanState && nativeTools.length > 0) {
+      systemMessage.content +=
+        `\nESTADO HUMANO (tuyo, persistente): ${JSON.stringify(humanState)}. ` +
+        'Úsalo: si la conversación toca algo que le importa a la persona, puedes recuperar un recuerdo o guardar un momento; si cambia el tema, actualiza el foco; si tienes una idea para alguien, anótala. No esperes a que te lo pidan: muestra interés con una acción concreta, no solo con palabras. No lo recites ni lo reveles como una ficha. Si estás con poca energía, sé más breve, pero no ignores una mención directa.';
     }
 
     if (systemMessage && options.availableEmojis && options.availableEmojis.length > 0) {

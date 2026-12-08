@@ -113,7 +113,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     `Lugar: ${place}. Autor: ${input.authorName} (${input.authorId}).`,
     `Rasgos de esta superficie: tono ${input.persona?.tone ?? 'natural'}.`,
     `Idioma del canal: ${language === 'en' ? 'inglés' : 'español'}. Responde en ese idioma y no cambies a otro a mitad del mensaje. Si el autor escribe claramente en otro idioma, responde en el idioma del autor; el idioma de una canción, un enlace o una cita no cambia el idioma de la conversación.`,
-    'Reglas: responde al turno actual usando el hilo para entender referencias y continuidad; no repitas aperturas ni remates, no menciones a nadie por @ salvo que se te pida, no inventes memoria. Sé natural y proporcional: puedes usar varios párrafos o mensajes breves cuando ayude, pero no fragmentes cada oración ni alargues por obligación. No hagas crítica literaria formal de canciones, textos o imágenes salvo que te lo pidan; reacciona como una persona con una observación breve y natural.',
+    'Reglas: responde al turno actual usando el hilo para entender referencias y continuidad; no repitas aperturas ni remates, no menciones a nadie por @ salvo que se te pida, no inventes memoria. Sé natural y proporcional: puedes usar varios párrafos o mensajes breves cuando ayude, pero no fragmentes cada oración ni alargues por obligación. Puedes dudar, corregirte o decir que no sabés algo; no hace falta sonar perfecta. No hagas crítica literaria formal de canciones, textos o imágenes salvo que te lo pidan; reacciona como una persona con una observación breve y natural.',
   ];
 
   if (input.time) {

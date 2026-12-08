@@ -30,6 +30,7 @@ import { findGuildSticker, listGuildStickers } from '../actions/stickers.js';
 import type { WebSearchPort } from '../actions/webSearch.js';
 import type { SpeechStyle } from '../voice/prosody.js';
 import { detectStyle } from '../voice/prosody.js';
+import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { truncate } from '../util/text.js';
@@ -77,6 +78,7 @@ export interface AgentDeps {
   memes?: MemeService;
   voice?: VoiceManager;
   tts?: AgentTtsPort;
+  humanState?: HumanStateService;
   webSearch?: WebSearchPort;
   tenorApiKey?: string;
   ignoredChannels?: ReadonlySet<string>;
@@ -119,6 +121,21 @@ const MAX_ACTIONS_PER_PLAN = 4;
 const MAX_AGENT_TEXT = 1_900;
 const MAX_SCHEDULE_DAYS = 60;
 const MEME_TEMPLATE_SET = new Set<string>(MEME_TEMPLATES);
+const HUMAN_TOOLS = new Set([
+  'get_human_state',
+  'update_self',
+  'set_focus',
+  'remember_moment',
+  'recall_moments',
+  'note_thought',
+  'list_thoughts',
+  'set_energy',
+  'group_snapshot',
+  'save_reflection',
+  'get_human_report',
+  'repair_moment',
+  'voice_backchannel',
+]);
 
 const SYSTEM_PROMPT = `Eres una persona digital en Discord con iniciativa y curiosidad. Tu nombre en este servidor es {{name}}. No eres un contestador: puedes empezar conversaciones, preguntar, proponer temas, recordar y preparar algo para más tarde.
 
@@ -163,6 +180,17 @@ Reglas:
 - Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, termina sin llamar a nada. No repitas ni interrumpas.
 - Si te preguntan si eres un bot, responde con honestidad según disclosure.
+
+Vida interior y memoria humana:
+- Tienes un estado persistente (energía, disponibilidad, foco, recuerdos salientes y pensamientos pendientes). Consúltalo con get_human_state cuando retomes un tema o no recuerdes cómo estabas.
+- Cuando alguien cuenta algo que le importa, guarda un remember_moment (interés, emoción, broma, límite o promesa). Cuando corresponda, retómalo con recall_moments para mostrar interés sin interrogar.
+- Cuando cambie el tema, entren nuevas personas o quede una pregunta abierta, actualiza set_focus. Cuando haya varias personas, usa group_snapshot para no responderle siempre al último.
+- Si algo te recuerda a alguien, guárdalo con note_thought y compártelo más tarde con un motivo real; no inicies por iniciar.
+- Si una charla te cansa o te alegra, reflejalo con set_energy y ajustá tu longitud. La energía baja no te exime de responder una mención directa.
+- Si incomodaste a alguien, usa repair_moment y repará de verdad: reconocé, pedí perdón una vez y cambiá la conducta.
+- Cada tanto, mirá get_human_report y guardá una save_reflection breve. No repitas siempre la misma versión de ti misma.
+- En llamada puedes usar voice_backchannel para acompañar con un «mmm», «claro», una risa o un suspiro sin robar el turno.
+- No inventes un estado que no esté en las herramientas ni uses estas herramientas como decoración: úsalas cuando aporten.
 
 Herramientas disponibles (referencia para proveedores sin function calling):
 ${AGENT_TOOLS.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}
@@ -455,6 +483,12 @@ export class AgentService implements AgentToolPort {
     settings: ReturnType<SettingsService['get']>,
     forReply: boolean,
   ): boolean {
+    if (HUMAN_TOOLS.has(name)) {
+      if (name === 'voice_backchannel') {
+        return settings.agent.allowVoice && Boolean(this.deps.voice);
+      }
+      return Boolean(this.deps.humanState);
+    }
     if (name === 'send_voice_note') {
       return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
     }
@@ -608,6 +642,13 @@ export class AgentService implements AgentToolPort {
             name: candidate.name,
           })),
       voiceStatus: this.voiceStatusContext(guild ?? null, settings.agent.allowVoice),
+      humanState: memoryAllowed
+        ? this.deps.humanState?.summary({
+            guildId: event.guildId,
+            channelId: event.channelId,
+            userId: event.userId,
+          })
+        : undefined,
       limits: {
         autonomy: settings.agent.autonomy,
         maxActionsPerHour: settings.agent.maxActionsPerHour,
@@ -1071,6 +1112,342 @@ export class AgentService implements AgentToolPort {
             error: preview.error,
           },
         };
+      }
+      case 'get_human_state': {
+        if (!this.deps.humanState) {
+          return { kind: 'read', value: { error: 'estado humano no configurado' } };
+        }
+        const summary = this.deps.humanState.summary({
+          guildId: event.guildId,
+          channelId: event.channelId,
+          userId: event.userId,
+        });
+        if (
+          event.userId &&
+          !this.deps.social.canRemember(event.userId, event.guildId ?? '')
+        ) {
+          summary.memories = [];
+        }
+        return { kind: 'read', value: { ...summary } };
+      }
+      case 'update_self': {
+        if (!this.deps.humanState) {
+          return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };
+        }
+        if (!event.autonomous && (!event.userId || !isAdmin(settings.access, event.userId))) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'solo un admin o tu propia iniciativa pueden cambiar tu yo estable',
+          };
+        }
+        const state = this.deps.humanState.updateSelf(event.guildId ?? '', {
+          values: stringList(args.values),
+          tastes: stringList(args.tastes),
+          opinions: stringList(args.opinions),
+          projects: stringList(args.projects),
+          boundaries: stringList(args.boundaries),
+          ...(typeof args.moodNote === 'string' ? { moodNote: args.moodNote } : {}),
+        });
+        return { kind: 'write', sent: false, ok: true, result: state };
+      }
+      case 'set_focus': {
+        if (!this.deps.humanState) {
+          return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };
+        }
+        const rawParticipants = Array.isArray(args.participants) ? args.participants : [];
+        const participants = rawParticipants
+          .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+          .map((entry) => ({
+            userId: idArg(entry.userId) ?? '',
+            ...(stringArg(entry.name) ? { name: stringArg(entry.name) } : {}),
+          }))
+          .filter((entry) => entry.userId);
+        const focus = this.deps.humanState.setFocus(
+          stringArg(args.channelId) ?? event.channelId ?? '',
+          event.guildId,
+          {
+            ...(stringArg(args.topic) ? { topic: stringArg(args.topic) } : {}),
+            ...(participants.length > 0 ? { participants } : {}),
+            ...(stringList(args.openQuestions)
+              ? { openQuestions: stringList(args.openQuestions) }
+              : {}),
+            ...(stringArg(args.emotionalTemperature)
+              ? {
+                  emotionalTemperature: stringArg(args.emotionalTemperature) as
+                    | 'warm'
+                    | 'neutral'
+                    | 'playful'
+                    | 'tense'
+                    | 'sad',
+                }
+              : {}),
+            ...(Number(args.ttlMinutes) ? { ttlMinutes: Number(args.ttlMinutes) } : {}),
+          },
+        );
+        return { kind: 'write', sent: false, ok: true, result: focus };
+      }
+      case 'remember_moment': {
+        if (!this.deps.humanState) {
+          return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };
+        }
+        const userId = idArg(args.userId) ?? event.userId;
+        const text = stringArg(args.text);
+        if (!userId || !text) {
+          return { kind: 'write', sent: false, ok: false, error: 'faltan userId y text' };
+        }
+        if (!this.deps.social.canRemember(userId, event.guildId ?? '')) {
+          return { kind: 'write', sent: false, ok: false, error: 'sin consentimiento de memoria' };
+        }
+        const memory = this.deps.humanState.rememberMoment({
+          userId,
+          guildId: event.guildId,
+          channelId: event.channelId,
+          kind: stringArg(args.kind) as never,
+          text,
+          emotion: stringArg(args.emotion),
+          salience: Number.isFinite(Number(args.salience)) ? Number(args.salience) : undefined,
+          source: 'agent',
+          ttlDays: Number.isFinite(Number(args.ttlDays)) ? Number(args.ttlDays) : undefined,
+        });
+        return { kind: 'write', sent: false, ok: true, result: memory };
+      }
+      case 'recall_moments': {
+        if (!this.deps.humanState) {
+          return { kind: 'read', value: { error: 'estado humano no configurado' } };
+        }
+        const userId = idArg(args.userId) ?? event.userId;
+        if (userId && !this.deps.social.canRemember(userId, event.guildId ?? '')) {
+          return { kind: 'read', value: { error: 'sin consentimiento de memoria' } };
+        }
+        return {
+          kind: 'read',
+          value: {
+            memories: this.deps.humanState.recallMoments({
+              userId,
+              guildId: event.guildId ?? '',
+              query: stringArg(args.query),
+              limit: Number(args.limit) || 8,
+            }),
+          },
+        };
+      }
+      case 'note_thought': {
+        if (!this.deps.humanState) {
+          return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };
+        }
+        const text = stringArg(args.text);
+        if (!text) return { kind: 'write', sent: false, ok: false, error: 'falta text' };
+        const targetId = idArg(args.userId) ?? event.userId;
+        if (targetId && !this.deps.social.canRemember(targetId, event.guildId ?? '')) {
+          return { kind: 'write', sent: false, ok: false, error: 'sin consentimiento de memoria' };
+        }
+        const thought = this.deps.humanState.noteThought({
+          guildId: event.guildId,
+          channelId: stringArg(args.channelId) ?? event.channelId,
+          userId: targetId,
+          text,
+          motive: stringArg(args.motive),
+        });
+        return { kind: 'write', sent: false, ok: true, result: thought };
+      }
+      case 'list_thoughts': {
+        if (!this.deps.humanState) {
+          return { kind: 'read', value: { error: 'estado humano no configurado' } };
+        }
+        const privileged =
+          event.autonomous === true ||
+          Boolean(event.userId && isAdmin(settings.access, event.userId));
+        return {
+          kind: 'read',
+          value: {
+            thoughts: this.deps.humanState.listThoughts({
+              guildId: event.guildId ?? '',
+              userId: privileged ? idArg(args.userId) : event.userId,
+              status: (stringArg(args.status) as 'pending' | 'shared' | 'discarded') ?? 'pending',
+              limit: Number(args.limit) || 8,
+            }),
+          },
+        };
+      }
+      case 'set_energy': {
+        if (!this.deps.humanState) {
+          return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };
+        }
+        const energy = Number(args.energy);
+        if (!Number.isFinite(energy)) {
+          return { kind: 'write', sent: false, ok: false, error: 'falta energy' };
+        }
+        const availability = stringArg(args.availability);
+        const state = this.deps.humanState.setEnergy(
+          event.guildId ?? '',
+          energy,
+          availability === 'available' ||
+            availability === 'busy' ||
+            availability === 'resting' ||
+            availability === 'away'
+            ? availability
+            : undefined,
+          stringArg(args.note),
+        );
+        return { kind: 'write', sent: false, ok: true, result: state };
+      }
+      case 'group_snapshot': {
+        const channelId = stringArg(args.channelId) ?? event.channelId;
+        if (!channelId) {
+          return { kind: 'read', value: { error: 'falta channelId' } };
+        }
+        const limit = Math.max(3, Math.min(30, Number(args.limit) || 12));
+        const recent = this.deps.memory.recentMessages(channelId, limit);
+        const participants = new Map<string, string | undefined>();
+        for (const entry of recent) {
+          if (entry.role !== 'user') continue;
+          participants.set(entry.userId, entry.authorName);
+        }
+        return {
+          kind: 'read',
+          value: {
+            channelId,
+            focus: this.deps.humanState?.getFocus(channelId) ?? null,
+            participants: [...participants.entries()].map(([userId, name]) => ({
+              userId,
+              name: name ?? userId,
+            })),
+            recent: recent.map((entry) => ({
+              author: entry.authorName ?? entry.userId,
+              role: entry.role,
+              text: truncate(entry.content, 240),
+              at: new Date(entry.createdAt).toISOString(),
+            })),
+          },
+        };
+      }
+      case 'save_reflection': {
+        if (!this.deps.humanState) {
+          return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };
+        }
+        const summary = stringArg(args.summary);
+        if (!summary) return { kind: 'write', sent: false, ok: false, error: 'falta summary' };
+        const reflection = this.deps.humanState.saveReflection({
+          guildId: event.guildId,
+          summary,
+          insights: stringList(args.insights),
+        });
+        return { kind: 'write', sent: false, ok: true, result: reflection };
+      }
+      case 'get_human_report': {
+        if (!this.deps.humanState) {
+          return { kind: 'read', value: { error: 'estado humano no configurado' } };
+        }
+        if (!event.autonomous && (!event.userId || !isAdmin(settings.access, event.userId))) {
+          return {
+            kind: 'read',
+            value: { error: 'el informe humano completo solo lo puede pedir un admin' },
+          };
+        }
+        const limit = Math.max(1, Math.min(20, Number(args.limit) || 8));
+        const actions = this.deps.social
+          .initiativesSince(Date.now() - 24 * 3_600_000, event.guildId)
+          .filter((entry) => entry.kind.startsWith('agent.'))
+          .slice(-limit)
+          .map((entry) => ({
+            kind: entry.kind,
+            status: entry.status,
+            reason: entry.reason,
+            at: new Date(entry.createdAt).toISOString(),
+          }));
+        const state = this.deps.humanState.summary({
+          guildId: event.guildId,
+          channelId: event.channelId,
+          userId: event.userId,
+        });
+        if (
+          event.userId &&
+          !this.deps.social.canRemember(event.userId, event.guildId ?? '')
+        ) {
+          state.memories = [];
+        }
+        return {
+          kind: 'read',
+          value: {
+            stats: this.deps.humanState.stats(event.guildId ?? ''),
+            state,
+            reflections: this.deps.humanState.recentReflections(event.guildId ?? '', 5),
+            recentActions: actions,
+          },
+        };
+      }
+      case 'repair_moment': {
+        if (!this.deps.humanState) {
+          return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };
+        }
+        const userId = idArg(args.userId) ?? event.userId;
+        const what = stringArg(args.what);
+        if (!userId || !what) {
+          return { kind: 'write', sent: false, ok: false, error: 'faltan userId y what' };
+        }
+        if (!this.deps.social.canRemember(userId, event.guildId ?? '')) {
+          return { kind: 'write', sent: false, ok: false, error: 'sin consentimiento de memoria' };
+        }
+        const memory = this.deps.humanState.rememberMoment({
+          userId,
+          guildId: event.guildId,
+          channelId: event.channelId,
+          kind: 'repair',
+          text: `Reparación: ${what}. Acción: ${stringArg(args.action) ?? 'pedir perdón y cambiar de actitud'}`,
+          emotion: 'cuidado',
+          salience: 0.9,
+          source: 'repair',
+        });
+        this.deps.memory.audit({
+          actor: settings.identity.name,
+          action: 'human.repair',
+          target: userId,
+          detail: { what, action: stringArg(args.action), channelId: event.channelId },
+        });
+        return {
+          kind: 'write',
+          sent: false,
+          ok: true,
+          result: {
+            memory,
+            guidance:
+              'Reconocé lo que pasó en una frase, pedí perdón sin excusas y cambiá la conducta. No insistas ni pidas otra chance.',
+          },
+        };
+      }
+      case 'voice_backchannel': {
+        if (!settings.agent.allowVoice || !this.deps.voice) {
+          return { kind: 'write', sent: false, ok: false, error: 'voz desactivada' };
+        }
+        if (!this.canMutateVoice(event, settings)) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo un admin puede controlar la voz' };
+        }
+        const guild = this.resolveVoiceGuild(event, args);
+        if (!guild) {
+          return { kind: 'write', sent: false, ok: false, error: 'no sé en qué servidor' };
+        }
+        if (!this.deps.voice.isConnected(guild.id)) {
+          return { kind: 'write', sent: false, ok: false, error: 'no estás en un canal de voz' };
+        }
+        const kind = stringArg(args.kind) ?? 'mmm';
+        const phrase =
+          kind === 'claro'
+            ? 'Claro.'
+            : kind === 'jaja'
+              ? 'Jaja.'
+              : kind === 'sigh'
+                ? 'Ay...'
+                : 'Mmm.';
+        const spoken = await this.deps.voice.speakText(
+          guild.id,
+          phrase,
+          kind === 'jaja' ? 'excited' : kind === 'sigh' ? 'tired' : 'warm',
+        );
+        return spoken
+          ? { kind: 'write', sent: false, ok: true, result: { kind, phrase } }
+          : { kind: 'write', sent: false, ok: false, error: 'no se pudo reproducir el backchannel' };
       }
       case 'remember': {
         const userId = idArg(args.userId) ?? event.userId;
@@ -2433,6 +2810,21 @@ export class AgentService implements AgentToolPort {
     settings: ReturnType<SettingsService['get']>,
   ): void {
     const status = result.ok ? (result.sent ? 'sent' : 'ok') : 'failed';
+    if (HUMAN_TOOLS.has(action.tool)) {
+      // El estado humano no es una iniciativa social: no debe consumir el
+      // presupuesto de acciones ni aparecer como mensaje del agente.
+      this.deps.memory.audit({
+        actor: settings.identity.name,
+        action: `human.${action.tool}`,
+        target: event.channelId,
+        detail: { ok: result.ok, error: result.error, args: action.args },
+      });
+      this.deps.metrics.counter('karakord_human_tools_total', {
+        tool: action.tool,
+        status,
+      });
+      return;
+    }
     try {
       this.deps.social.logInitiative({
         kind: `agent.${action.tool}`,

@@ -3,6 +3,7 @@ import { ResponseService, extractChannelSends, parseSelfAction, parseVoiceMarker
 import type { ChatRequest, ChatTool } from '../src/brain/types.js';
 import type { WebSearchPort } from '../src/actions/webSearch.js';
 import type { AgentToolPort } from '../src/agent/port.js';
+import { HumanStateService } from '../src/human/state.js';
 import { logger } from '../src/logger.js';
 import { CostService } from '../src/observability/cost.js';
 import { Metrics } from '../src/observability/metrics.js';
@@ -15,10 +16,16 @@ afterEach(() => env?.cleanup());
 
 function build(
   text: string,
-  options: { brain?: FakeBrain; webSearch?: WebSearchPort; tools?: AgentToolPort } = {},
+  options: {
+    brain?: FakeBrain;
+    webSearch?: WebSearchPort;
+    tools?: AgentToolPort;
+    humanState?: HumanStateService;
+  } = {},
 ) {
   env = createTestEnv();
   const brain = options.brain ?? new FakeBrain(text);
+  const humanState = options.humanState ?? new HumanStateService(env.db, 'UTC');
   const metrics = new Metrics();
   const cost = new CostService(env.memory, env.settings, metrics);
   const responder = new ResponseService({
@@ -30,9 +37,10 @@ function build(
     logger,
     webSearch: options.webSearch,
     tools: options.tools,
+    humanState,
     sessionPrefix: 'karakord',
   });
-  return { brain, responder, metrics, cost };
+  return { brain, responder, metrics, cost, humanState };
 }
 
 describe('ResponseService', () => {
@@ -491,6 +499,23 @@ describe('ResponseService', () => {
     const fake = createFakeMessage({ mentioned: true, content: 'como me llamo?' });
     await responder.respond(fake.message, 'reply', { isMentioned: true });
     expect(brain.calls[0]?.messages[0]?.content).toContain('Alex se llama Alex');
+  });
+
+  it('incluye el estado humano en el contexto del cerebro', async () => {
+    const tools: AgentToolPort = {
+      replyTools: () => [toolSpec('get_human_state')],
+      executeTool: async () => ({ kind: 'none' }),
+    };
+    const { responder, brain, humanState } = build('', { tools });
+    env.settings.update({ agent: { enabled: true } });
+    humanState.updateSelf('guild-1', { energy: 0.3, moodNote: 'cansada' });
+    humanState.setFocus('channel-1', 'guild-1', { topic: 'el examen de Alex' });
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    const system = brain.calls[0]?.messages[0]?.content ?? '';
+    expect(system).toContain('ESTADO HUMANO');
+    expect(system).toContain('cansada');
+    expect(system).toContain('el examen de Alex');
   });
 
   it('llama a send_voice_note antes de contestar y no duplica el audio', async () => {

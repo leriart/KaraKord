@@ -128,6 +128,22 @@ El agente usa **function calling nativo** cuando el proveedor lo soporta: el mod
 | `pick_option` | Elegir una opción al azar. |
 | `set_persona` | Cambiar nombre, apodo, tono o personalidad solo en el servidor actual, solo para admins. |
 
+### Vida interior
+
+Además de las herramientas de Discord, el agente tiene un estado humano persistente que consulta y actualiza con herramientas, no con reglas fijas:
+
+| Herramienta | Uso |
+| --- | --- |
+| `get_human_state` | Ver energía, disponibilidad, foco actual, recuerdos salientes y pensamientos pendientes. |
+| `set_focus` | Guardar el tema, participantes y preguntas abiertas del canal. |
+| `remember_moment` / `recall_moments` | Guardar y recuperar momentos emocionales, intereses, bromas, límites o promesas. |
+| `note_thought` / `list_thoughts` | Anotar algo que le recordó a alguien y compartirlo después con un motivo. |
+| `set_energy` | Ajustar su energía y disponibilidad después de una charla o un descanso. |
+| `group_snapshot` | Ver quién participa, qué se dijo y qué quedó pendiente cuando hay varias personas. |
+| `save_reflection` / `get_human_report` | Autoevaluarse y ajustar su forma de conversar. |
+| `repair_moment` | Registrar una incomodidad y repararla sin insistir. |
+| `voice_backchannel` | Acompañar en llamada con un «mmm», «claro», una risa o un suspiro. |
+
 ## Dashboard
 
 El panel incluye:

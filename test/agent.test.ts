@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
 import { AgentService, parseAgentPlan, type AgentTtsPort } from '../src/agent/service.js';
+import { HumanStateService } from '../src/human/state.js';
 import type { GifService } from '../src/actions/gifs.js';
 import type { MemeService } from '../src/actions/memes.js';
 import type { WebSearchPort } from '../src/actions/webSearch.js';
@@ -98,9 +99,11 @@ function build(
     tenorApiKey?: string;
     voice?: VoiceManager;
     tts?: AgentTtsPort;
+    humanState?: HumanStateService;
   } = {},
 ) {
   env = createTestEnv();
+  const humanState = options.humanState ?? new HumanStateService(env.db, 'UTC');
   const reactions: Array<{ messageId: string; emoji: string }> = [];
   const replies: Array<Record<string, unknown>> = [];
   const channel = {
@@ -200,11 +203,12 @@ function build(
     tenorApiKey: options.tenorApiKey,
     voice: options.voice,
     tts: options.tts,
+    humanState,
     scheduleIntent: scheduleIntent
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
   });
-  return { agent, brain, reactions, dms, replies };
+  return { agent, brain, reactions, dms, replies, humanState };
 }
 
 describe('agente autónomo', () => {
@@ -1026,6 +1030,26 @@ describe('agente autónomo', () => {
     expect(names).toContain('send_media');
   });
 
+  it('reproduce un backchannel corto en la llamada', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    voice.setConnected(true);
+    const { agent } = build(
+      sent,
+      '{"thought":"acompaño","actions":[{"tool":"voice_backchannel","args":{"kind":"mmm"}}]}',
+      undefined,
+      { voice: voice as unknown as VoiceManager },
+    );
+    env.settings.update({ agent: { allowVoice: true }, access: { ownerUsers: ['user-1'] } });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    });
+    expect(voice.spoken).toContain('Mmm.');
+  });
+
   it('envía una nota de voz real con send_voice_note', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const tts: AgentTtsPort = {
@@ -1054,6 +1078,99 @@ describe('agente autónomo', () => {
     expect(result.sent).toBe(true);
     expect(sent[0]?.files).toHaveLength(1);
     expect(sent[0]?.flags).toBeTruthy();
+  });
+
+  it('expone las herramientas humanas al modelo', () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '{"thought":"no aporta","actions":[]}');
+    const names = agent.replyTools().map((tool) => tool.function.name);
+    expect(names).toContain('get_human_state');
+    expect(names).toContain('set_focus');
+    expect(names).toContain('remember_moment');
+    expect(names).toContain('recall_moments');
+    expect(names).toContain('note_thought');
+    expect(names).toContain('set_energy');
+    expect(names).toContain('group_snapshot');
+    expect(names).toContain('save_reflection');
+    expect(names).toContain('repair_moment');
+  });
+
+  it('usa las herramientas humanas para foco, memoria emocional y pensamientos', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '{"thought":"no aporta","actions":[]}');
+    const event = {
+      type: 'after_reply' as const,
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    };
+    const focus = await agent.executeTool(
+      'set_focus',
+      {
+        topic: 'el examen de Alex',
+        openQuestions: ['¿cómo le fue?'],
+        emotionalTemperature: 'warm',
+      },
+      event,
+    );
+    expect(focus.kind).toBe('write');
+    const state = await agent.executeTool('get_human_state', {}, event);
+    expect(state.kind).toBe('read');
+    if (state.kind === 'read') {
+      expect((state.value.focus as { topic?: string }).topic).toContain('examen');
+    }
+    const moment = await agent.executeTool(
+      'remember_moment',
+      { userId: 'user-1', text: 'Le importaba mucho el examen', kind: 'emotion', salience: 0.9 },
+      event,
+    );
+    expect(moment.kind).toBe('write');
+    const recall = await agent.executeTool('recall_moments', { userId: 'user-1' }, event);
+    expect(recall.kind).toBe('read');
+    if (recall.kind === 'read') {
+      expect(JSON.stringify(recall.value)).toContain('examen');
+    }
+    const thought = await agent.executeTool(
+      'note_thought',
+      { text: 'Preguntarle cómo le fue', userId: 'user-1', motive: 'se lo prometí' },
+      event,
+    );
+    expect(thought.kind).toBe('write');
+    const thoughts = await agent.executeTool('list_thoughts', {}, event);
+    expect(thoughts.kind).toBe('read');
+    if (thoughts.kind === 'read') {
+      expect(JSON.stringify(thoughts.value)).toContain('Preguntarle');
+    }
+  });
+
+  it('actualiza energía, guarda una reflexión y genera un informe humano', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '{"thought":"no aporta","actions":[]}');
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
+    const event = {
+      type: 'after_reply' as const,
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+    };
+    const energy = await agent.executeTool(
+      'set_energy',
+      { energy: 0.2, availability: 'resting', note: 'después de una charla intensa' },
+      event,
+    );
+    expect(energy.kind).toBe('write');
+    const reflection = await agent.executeTool(
+      'save_reflection',
+      { summary: 'Hoy hablé de más', insights: ['esperar el turno'] },
+      event,
+    );
+    expect(reflection.kind).toBe('write');
+    const report = await agent.executeTool('get_human_report', {}, event);
+    expect(report.kind).toBe('read');
+    if (report.kind === 'read') {
+      expect(JSON.stringify(report.value)).toContain('Hoy hablé de más');
+    }
   });
 
   it('encola dos turnos del agente en el mismo canal en vez de descartarlos', async () => {

@@ -781,7 +781,7 @@ async function renderHumanity(main) {
 
       <div class="panel">
         <h2>Agente</h2>
-        <p class="hint">El agente usa function calling nativo: puede buscar memoria, servidor o internet, reaccionar, mandar stickers, GIFs, memes o notas de voz reales, entrar a voz y actuar antes de contestar. No hay intervalos fijos ni saludos automáticos: cada evento es una oportunidad, no una obligación.</p>
+        <p class="hint">El agente usa function calling nativo: puede buscar memoria, servidor o internet, reaccionar, mandar stickers, GIFs, memes o notas de voz reales, entrar a voz y actuar antes de contestar. También tiene un estado humano persistente (energía, foco, recuerdos emocionales y pensamientos pendientes) que consulta y actualiza con herramientas.</p>
         <div class="notice warn"><b>Límites:</b> el agente solo actúa en canales permitidos, respeta el consentimiento de DM y las horas de silencio, y cada acción queda auditada. «Autonomía» permite que añada algo después de responder o programe una iniciativa; si la apagas, solo usa herramientas cuando se le pide explícitamente.</div>
         <div class="grid two">
           <label class="check"><input data-path="agent.enabled" data-kind="bool" type="checkbox" ${s.agent.enabled ? 'checked' : ''} /> Activar agente</label>
