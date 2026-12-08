@@ -284,10 +284,16 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     const ref = target
       ? ` [responde a ${target.authorName ?? target.userId}: "${truncate(target.content, 160)}"]`
       : '';
-    turns.push({
-      role: message.role === 'assistant' ? 'assistant' : 'user',
-      content: `${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 600)}`,
-    });
+    // En los turnos del bot va solo el texto: si se etiqueta con "Neisa
+    // (hace 1 min):" el modelo copia esa etiqueta al responder.
+    turns.push(
+      message.role === 'assistant'
+        ? { role: 'assistant', content: truncate(message.content, 600) }
+        : {
+            role: 'user',
+            content: `${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 600)}`,
+          },
+    );
   }
 
   // Algunos proveedores exigen que el primer turno tras el sistema sea del

@@ -55,7 +55,8 @@ describe('identidad configurable', () => {
     });
     expect(messages[0]?.content).toContain('Tu nombre en esta superficie es Nova');
     expect(messages[0]?.content).toContain('Eres Nova, una persona digital con criterio.');
-    expect(messages.map((message) => message.content).join('\n')).toContain('Nova (ahora)');
+    expect(messages.map((message) => message.content).join('\n')).toContain('hola de vuelta');
+    expect(messages.find((message) => message.role === 'assistant')?.content).toBe('hola de vuelta');
   });
 
   it('marca la antigüedad de los mensajes del historial', () => {
