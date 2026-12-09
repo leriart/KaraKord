@@ -213,9 +213,7 @@ export class ComfyUiClient {
     config: ImageConfig,
     referenceImages: string[] = [],
   ): Record<string, ComfyWorkflowNode> {
-    const negative =
-      'manos deformes, dedos de más, dedos de menos, dedos fusionados, pies deformes, ' +
-      'anatomía incorrecta, texto, marca de agua, firma, baja calidad, borroso';
+    const negative = config.negativePrompt;
 
     const nodes: Record<string, ComfyWorkflowNode> = {
       '1': {
