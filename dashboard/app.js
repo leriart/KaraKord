@@ -874,7 +874,7 @@ async function renderHumanity(main) {
           <label class="check"><input data-path="humanity.actions.customEmojis" data-kind="bool" type="checkbox" ${h.actions.customEmojis ? 'checked' : ''} /> Emojis personalizados del servidor</label>
           <label class="check"><input data-path="humanity.actions.linkReading" data-kind="bool" type="checkbox" ${h.actions.linkReading ? 'checked' : ''} /> Leer enlaces compartidos</label>
           <label class="check"><input data-path="humanity.actions.attachments" data-kind="bool" type="checkbox" ${h.actions.attachments ? 'checked' : ''} /> Adjuntos salientes</label>
-          <label class="check"><input data-path="humanity.actions.imageGeneration" data-kind="bool" type="checkbox" ${h.actions.imageGeneration ? 'checked' : ''} /> Generar imágenes (coste)</label>
+          <label class="check"><input data-path="humanity.actions.imageGeneration" data-kind="bool" type="checkbox" ${h.actions.imageGeneration ? 'checked' : ''} /> Dibujos por MD del owner</label>
         </div>
       </div>
 

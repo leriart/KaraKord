@@ -15,7 +15,6 @@ interface ImageRecord {
   path: string;
   parentId?: string;
   corrections: number;
-  autonomous: boolean;
   createdAt: number;
 }
 
@@ -30,7 +29,6 @@ export interface ImageGenerationRequest {
   channelId: string;
   guildId?: string;
   userId: string;
-  autonomous: boolean;
   correctionOf?: string;
   caption?: string;
 }
@@ -86,19 +84,6 @@ export class ImageGenerationService {
     if (corrections > config.maxCorrections) {
       throw new Error(`máximo ${config.maxCorrections} correcciones por imagen`);
     }
-    if (input.autonomous) {
-      const today = this.dayKey();
-      const scope = input.guildId ? `guild:${input.guildId}` : `dm:${input.channelId}`;
-      const count = state.records.filter((record) => {
-        if (!record.autonomous || this.dayKey(record.createdAt) !== today) return false;
-        const recordScope = record.guildId ? `guild:${record.guildId}` : `dm:${record.channelId}`;
-        return recordScope === scope;
-      }).length;
-      if (count >= config.dailyLimit) {
-        throw new Error('ya hice mis dibujos propios de hoy en este espacio');
-      }
-    }
-
     const references = await this.loadReferences(config, parent?.path, input.referenceUrls);
     const fullPrompt = this.buildPrompt(prompt, Boolean(parent), references.length);
     const { data, model } = config.localEnabled
@@ -118,13 +103,12 @@ export class ImageGenerationService {
       path,
       ...(parent ? { parentId: parent.id } : {}),
       corrections,
-      autonomous: input.autonomous,
       createdAt: Date.now(),
     };
     state.records.push(record);
     await this.writeState(config.outputDir, state);
     this.deps.logger.info(
-      { imageId: id, model, corrections, autonomous: input.autonomous },
+      { imageId: id, model, corrections },
       'Dibujo generado',
     );
     return { id, path, model, prompt, corrections };
@@ -302,10 +286,6 @@ export class ImageGenerationService {
     await mkdir(dirname(target), { recursive: true });
     await writeFile(temp, JSON.stringify(state), 'utf8');
     await rename(temp, target);
-  }
-
-  private dayKey(at = Date.now()): string {
-    return new Date(at).toISOString().slice(0, 10);
   }
 
   private extensionFor(contentType: string, url?: string): string {

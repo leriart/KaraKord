@@ -1506,3 +1506,46 @@ describe('agente autónomo', () => {
     expect(results.every((result) => !result.skipped)).toBe(true);
   });
 });
+
+describe('dibujos restringidos al MD del owner', () => {
+  it('niega dibujar en un servidor aunque sea el owner', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"dibujo","actions":[{"tool":"draw_image","args":{"prompt":"un gato"}}]}',
+    );
+    env.settings.update({
+      access: { ownerUsers: ['user-1'] },
+      humanity: { actions: { imageGeneration: true } },
+    });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('niega dibujar a quien no es el owner', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"dibujo","actions":[{"tool":"draw_image","args":{"prompt":"un gato"}}]}',
+    );
+    env.settings.update({
+      access: { ownerUsers: ['owner-1'] },
+      humanity: { actions: { imageGeneration: true } },
+    });
+    const result = await agent.run({
+      type: 'after_reply',
+      channelId: 'dm-channel-1',
+      userId: 'intruso',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+});

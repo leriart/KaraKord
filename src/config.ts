@@ -173,7 +173,6 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_FALLBACK_MODELS: z.string().default('grok_imagine_image,flux2_pro'),
   KARAKORD_IMAGE_STYLE_REFERENCES: z.string().default(''),
   KARAKORD_IMAGE_OUTPUT_DIR: z.string().default('./data/generated'),
-  KARAKORD_IMAGE_DAILY_LIMIT: intFromEnv(2, 1),
   KARAKORD_IMAGE_MAX_CORRECTIONS: intFromEnv(3, 0),
   KARAKORD_IMAGE_TIMEOUT_MS: intFromEnv(120_000, 10_000),
   // --- Imágenes locales (ComfyUI en la PC del owner) ---
@@ -319,7 +318,6 @@ export interface ImageConfig {
   readonly fallbackModels: readonly string[];
   readonly styleReferences: readonly string[];
   readonly outputDir: string;
-  readonly dailyLimit: number;
   readonly maxCorrections: number;
   readonly timeoutMs: number;
   /** Generación en la PC del owner con ComfyUI (sin filtro de proveedor). */
@@ -621,7 +619,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         .map((value) => value.trim())
         .filter(Boolean),
       outputDir: raw.KARAKORD_IMAGE_OUTPUT_DIR,
-      dailyLimit: raw.KARAKORD_IMAGE_DAILY_LIMIT,
       maxCorrections: raw.KARAKORD_IMAGE_MAX_CORRECTIONS,
       timeoutMs: raw.KARAKORD_IMAGE_TIMEOUT_MS,
       localEnabled: raw.KARAKORD_IMAGE_LOCAL_ENABLED,

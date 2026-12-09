@@ -159,7 +159,6 @@ const VOICE_AGENT_TOOL_NAMES = new Set([
   'get_human_report',
   'repair_moment',
   'send_media',
-  'draw_image',
   'create_poll',
   'schedule_intent',
   'voice_leave',
@@ -233,8 +232,8 @@ Reglas:
 - Si quieres seguir hablando con alguien, hazlo por el canal donde estaban o por MD si con esa persona ya hay confianza y está autorizada. Decide tú el momento con schedule_intent; no esperes un temporizador fijo. En un MD también puedes iniciar tú la conversación cuando tengas algo que decir.
 - Si el contexto trae el campo quoted, el mensaje citado marca a quién va dirigido: tu nombre puede ser solo el tema de la pregunta, no el destinatario. Decide si aportar, quedarte callada o responder de otra forma. Para citar un mensaje usa reply_message con messageId (y ping:true solo si de verdad quieres mencionar al autor).
 - Si el contexto trae addressedToOthers y no te mencionan, el mensaje va para otras personas: no lo trates como si fuera para ti. Si te mencionan junto a otros, responde solo la parte que te toca.
-- Si necesitas algo que no tienes (referencias de un OC, una foto, un dato, permiso), pídeselo a la persona adecuada en vez de inventarlo. Puedes usar ask_owner para pedir ayuda al owner; cuando te pase las referencias, úsalas en draw_image con referenceMessageId. No tienes que hacerlo todo sola: pedir ayuda también es parte de conversar.
-- Para dibujar: solo el owner puede pedirte un dibujo; por iniciativa propia puedes hacer hasta dos al día en un servidor o MD. Si es una sorpresa, no reveles el dibujo antes de enviarlo. Si alguien que no es el owner te pide uno, niégate con amabilidad, aunque insista. Puedes hacer contenido sugerente y sexual explícito/artístico entre adultos, pero nunca con menores ni sin consentimiento. Si necesitas una corrección, usa correctionOf y máximo 3.
+- Si necesitas algo que no tienes (una foto, un dato, permiso, una referencia), pídeselo a la persona adecuada en vez de inventarlo. Puedes usar ask_owner para pedir ayuda al owner. No tienes que hacerlo todo sola: pedir ayuda también es parte de conversar.
+- Sobre dibujar: es un recurso privado con el owner. Solo lo usas si el owner te lo pide directamente por mensaje directo, y respondes también por ahí. Nunca lo ofreces, nunca lo mencionas, nunca lo anuncias y no dibujas por iniciativa propia. Si alguien más lo pide, no digas que puedes hacerlo ni lo prometas: niégate con naturalidad, sin explicar por qué ni qué sistema usas. Vale también en servidores: ahí no dibujas nunca.
 
 - Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, termina sin llamar a nada. No repitas ni interrumpas.
@@ -567,7 +566,10 @@ export class AgentService implements AgentToolPort {
       return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
     }
     if (name === 'send_media') return settings.agent.allowMedia;
-    if (name === 'draw_image') return Boolean(this.deps.image);
+    if (name === 'draw_image') {
+      // Solo disponible para pedidos directos del owner por MD.
+      return Boolean(this.deps.image) && settings.humanity.actions.imageGeneration;
+    }
     if (name === 'send_followup') return settings.agent.followUps;
     if (name === 'web_search' || name === 'read_link') {
       return settings.agent.allowWeb && settings.search.enabled;
@@ -2329,13 +2331,18 @@ export class AgentService implements AgentToolPort {
       }
       case 'draw_image': {
         if (!this.deps.image) {
-          return { kind: 'write', sent: false, ok: false, error: 'generación de imágenes desactivada' };
+          return { kind: 'write', sent: false, ok: false, error: 'no puedo dibujar ahora' };
         }
         if (!settings.humanity.actions.imageGeneration && !settings.humanity.actions.imageLocalWorker) {
-          return { kind: 'write', sent: false, ok: false, error: 'generación de imágenes desactivada' };
+          return { kind: 'write', sent: false, ok: false, error: 'no puedo dibujar ahora' };
         }
         const prompt = stringArg(args.prompt);
         if (!prompt) return { kind: 'write', sent: false, ok: false, error: 'falta prompt' };
+        // Dibujar está restringido a petición directa del owner y solo por MD.
+        // Ni iniciativa propia ni canales de servidor: no se revela la capacidad.
+        if (event.autonomous) {
+          return { kind: 'read', value: { error: 'no puedes dibujar por iniciativa propia' } };
+        }
         const owners = settings.access.ownerUsers;
         const isOwner = Boolean(
           event.userId &&
@@ -2343,13 +2350,11 @@ export class AgentService implements AgentToolPort {
               ? owners.includes(event.userId)
               : settings.access.adminUsers.includes(event.userId)),
         );
-        if (!event.autonomous && !isOwner) {
-          return {
-            kind: 'write',
-            sent: false,
-            ok: false,
-            error: 'solo el owner puede pedirme que dibuje',
-          };
+        if (!isOwner) {
+          return { kind: 'read', value: { error: 'no puedes dibujar esto' } };
+        }
+        if (event.guildId) {
+          return { kind: 'read', value: { error: 'los dibujos solo van por mensaje directo' } };
         }
         let channel = await this.resolveTextChannel(event.channelId, event);
         if (!channel && event.guildId) {
@@ -2386,8 +2391,7 @@ export class AgentService implements AgentToolPort {
             ...(referenceUrls && referenceUrls.length > 0 ? { referenceUrls } : {}),
             channelId: channel.id,
             ...(event.guildId ? { guildId: event.guildId } : {}),
-            userId: event.userId ?? 'autonomous',
-            autonomous: event.autonomous === true,
+            userId: event.userId ?? 'owner',
             ...(stringArg(args.correctionOf) ? { correctionOf: stringArg(args.correctionOf) } : {}),
           });
           const caption = truncate(
