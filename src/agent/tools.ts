@@ -82,6 +82,59 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'search_history',
+    description:
+      'Buscar en el historial guardado qué se dijo sobre algo, con autor y fecha. Úsalo antes de afirmar que alguien ya dijo, preguntó o pidió algo. En un servidor busca en este canal; solo un admin puede mirar otro canal del mismo servidor.',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      {
+        query: string('Texto a buscar (2-120 caracteres).'),
+        userId: string('Solo mensajes de esta persona.'),
+        fromSelf: boolean('true: solo mensajes del propio bot.'),
+        days: integer('Días hacia atrás.', 1, 90),
+        limit: integer('Máximo de coincidencias.', 1, 15),
+        channelId: string('Otro canal del servidor actual (solo admins).'),
+      },
+      ['query'],
+    ),
+  },
+  {
+    name: 'count_mentions',
+    description:
+      'Contar cuántas veces una persona dijo o preguntó algo parecido y cuántas fueron hoy. Úsalo antes de afirmar cifras como «es la segunda vez que me lo preguntas».',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      {
+        query: string('Texto o tema a contar (2-120 caracteres).'),
+        userId: string('Persona a contar; por defecto el autor del mensaje actual.'),
+        days: integer('Días hacia atrás.', 1, 90),
+      },
+      ['query'],
+    ),
+  },
+  {
+    name: 'last_interaction',
+    description:
+      'Ver cuándo fue la última vez que hablaste con una persona en este canal y de qué. Úsalo para saludar distinto a quien viste hace minutos que a quien no ves hace semanas; «¡cuánto tiempo!» solo si es verdad.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      userId: string('Persona a consultar; por defecto el autor del mensaje actual.'),
+    }),
+  },
+  {
+    name: 'my_recent_messages',
+    description:
+      'Ver lo último que dijiste tú en este canal. Úsalo antes de repetir una idea, contradecirte o volver a prometer algo.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      limit: integer('Cuántos mensajes propios mirar.', 1, 15),
+    }),
+  },
+  {
     name: 'get_person',
     description:
       'Ver perfil, relación, gustos, límites y hechos guardados de una persona. Sin userId usa al autor del mensaje actual.',

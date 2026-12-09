@@ -21,6 +21,8 @@ import { OpinionStore } from './human/opinions.js';
 import { LifeJournal } from './human/life.js';
 import { buildLifeContext } from './human/lifeContext.js';
 import { BondMemory } from './memory/bonds.js';
+import { SelfMemory } from './human/selfMemory.js';
+import { analyzeChatStyle, describeChatStyle, replyLengthBudget } from './human/mirror.js';
 import { ActivityService } from './community/activities.js';
 import { ResponseService, type ResponseOptions } from './actions/responder.js';
 import { GifService } from './actions/gifs.js';
@@ -80,6 +82,39 @@ async function main(): Promise<void> {
   const opinions = new OpinionStore(db);
   const journal = new LifeJournal(db, config.karakord.timezone);
   const bonds = new BondMemory(db, social);
+  const selfMemory = new SelfMemory(db);
+  /** Ámbito de la memoria propia: el servidor, o el canal del MD. */
+  const selfScopeOf = (input: { guildId?: string; channelId: string; isDm?: boolean }): string =>
+    input.isDm || !input.guildId ? `dm:${input.channelId}` : input.guildId;
+  // Todo lo que el bot envía pasa por `recordMessage`: es el único punto donde
+  // se puede anotar lo que dijo de sí mismo sin tocar cada camino de envío.
+  const recordMessage = memory.recordMessage.bind(memory);
+  memory.recordMessage = (input) => {
+    const result = recordMessage(input);
+    try {
+      const life = settings.get().humanity.life;
+      if (
+        input.role === 'assistant' &&
+        life.enabled &&
+        life.opinions &&
+        input.content &&
+        !input.content.startsWith('[')
+      ) {
+        selfMemory.record({
+          scope: selfScopeOf({
+            guildId: input.guildId,
+            channelId: input.channelId,
+            isDm: input.isDm,
+          }),
+          text: input.content,
+          sourceMessageId: input.id,
+        });
+      }
+    } catch (error) {
+      logger.debug({ err: error }, 'No se pudo anotar la memoria propia');
+    }
+    return result;
+  };
   const activities = new ActivityService(db);
   const gifs = new GifService({
     localDir: './data/gifs',
@@ -347,6 +382,31 @@ async function main(): Promise<void> {
       }
       if (life.activities && input.guildId && !input.isDm) {
         blocks.push(activities.describe({ guildId: input.guildId, channelId: input.channelId }));
+      }
+      if (life.opinions) {
+        blocks.push(
+          selfMemory.describe(
+            selfScopeOf({ guildId: input.guildId, channelId: input.channelId, isDm: input.isDm }),
+            input.text,
+          ),
+        );
+      }
+      // Espejo de estilo: escribir con la forma del canal, no como un informe.
+      const style = analyzeChatStyle(
+        memory.recentMessages(input.channelId, 40).map((entry) => ({
+          role: entry.role === 'assistant' ? ('assistant' as const) : ('user' as const),
+          content: entry.content,
+          userId: entry.userId,
+        })),
+        { authorId: input.userId },
+      );
+      const styleBlock = describeChatStyle(style);
+      if (styleBlock) {
+        const words = input.text.trim().split(/\s+/).filter(Boolean).length;
+        const budget = replyLengthBudget(style, words);
+        blocks.push(
+          `${styleBlock}\nPara este mensaje, apunta a unas ${Math.max(budget.targetWords, 8)} palabras y no pases de ${Math.max(budget.maxWords, 40)} salvo que te pidan una explicación o el tema lo merezca.`,
+        );
       }
       return blocks.filter(Boolean).join('\n\n');
     },
@@ -894,6 +954,7 @@ async function main(): Promise<void> {
         bonds.decay(1);
         activities.closeExpired();
         journal.prune(60);
+        selfMemory.prune();
         const facts = memory.consolidateFacts();
         const pruned = memory.prune(settings.get().memory.retentionDays);
         const cached = await tts.cleanup();

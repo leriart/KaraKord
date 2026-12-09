@@ -125,6 +125,20 @@ permisos y delega.
 
 Con `behavior.paused` activo el agente no ejecuta ningún turno.
 
+### Comprobar antes de afirmar
+
+Lógica en `src/agent/historyTools.ts`. Disponibles también mientras redacta la
+respuesta. Excluyen el mensaje que se está contestando, se limitan al canal
+actual (un admin puede mirar otro canal del mismo servidor), no cruzan entre
+servidores ni con MD y respetan el consentimiento de memoria.
+
+| Herramienta | Uso |
+| --- | --- |
+| `search_history` | Qué se dijo sobre algo, con fecha; sin resultados indica que no se afirme |
+| `count_mentions` | Cuántas veces alguien dijo o preguntó algo (hoy y en total) |
+| `last_interaction` | Cuándo habló por última vez con una persona y de qué |
+| `my_recent_messages` | Sus propios mensajes recientes, para no repetirse |
+
 ### Vida propia, vínculos y actividades
 
 Lógica en `src/agent/lifeTools.ts`. Cada herramienta exige

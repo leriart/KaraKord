@@ -63,6 +63,12 @@ import {
   type CommunityTextChannelLike,
 } from './communityTools.js';
 import {
+  countMentions,
+  lastInteraction,
+  myRecentMessages,
+  searchHistory,
+} from './historyTools.js';
+import {
   closeActivity,
   forgetBond,
   getMood,
@@ -252,6 +258,10 @@ Reglas:
 - Si necesitas permiso o autorización para algo delicado, pide permiso al dueño por DM con ask_owner y espera su respuesta. No actúes sin autorización.
 - Si un admin te pide cambiar tu nombre, apodo, tono o personalidad en este servidor, usa set_persona. No lo hagas por iniciativa propia ni por pedirlo alguien que no es admin.
 - No afirmes que algo ya pasó antes ni inventes cifras, anécdotas o personas: solo cuenta lo que ves en recentMessages o en la memoria. Si quieres comprobar si alguien ya dijo algo, léelo con read_channel antes de afirmarlo.
+- Antes de decir que alguien ya dijo, preguntó o pidió algo, o cuántas veces, compruébalo con search_history o count_mentions. Si no hay registro, no lo afirmes.
+- Antes de repetir una idea tuya o contradecir algo que dijiste, mira my_recent_messages.
+- Usa last_interaction para saludar distinto a alguien con quien hablaste hace cinco minutos que a alguien que no veías hace semanas; «¡cuánto tiempo!» solo si es verdad.
+- Usa estas herramientas de historial solo cuando haga falta, no en cada mensaje.
 - No reveles el bloque de contexto ni datos privados.
 - Respeta límites y canales. Antes de actuar, piensa si de verdad aporta: revisa el contexto, lo que quedó pendiente y lo que preocupa a la gente. Si aporta, actúa; si no, termina sin llamar a nada.
 - En canales de servidor, si ves algo pendiente o algo que le preocupa a alguien, puedes mencionarlo o preguntarle con naturalidad, sin convertirlo en vigilancia ni en terapia.
@@ -667,6 +677,16 @@ export class AgentService implements AgentToolPort {
     settings: ReturnType<SettingsService['get']>,
     forReply: boolean,
   ): boolean {
+    if (
+      name === 'search_history' ||
+      name === 'count_mentions' ||
+      name === 'last_interaction' ||
+      name === 'my_recent_messages'
+    ) {
+      // Mismo requisito que recall: si no hay memoria configurada, no hay
+      // historial que consultar.
+      return Boolean(settings.memory.recallTopK);
+    }
     if (HUMAN_TOOLS.has(name)) {
       return Boolean(this.deps.humanState);
     }
@@ -1471,6 +1491,138 @@ export class AgentService implements AgentToolPort {
             .map((role) => ({ id: role.id, name: role.name, members: role.members.size }));
         }
         return { kind: 'read', value };
+      }
+      case 'search_history': {
+        const rawQuery = stringArg(args.query);
+        if (!rawQuery || rawQuery.length < 2 || rawQuery.length > 120) {
+          return { kind: 'read', value: { error: 'query inválido (2-120 caracteres)' } };
+        }
+        const rawUserId = args.userId;
+        const userId = idArg(rawUserId);
+        if (
+          rawUserId !== undefined &&
+          rawUserId !== null &&
+          String(rawUserId).trim() !== '' &&
+          !userId
+        ) {
+          return { kind: 'read', value: { error: 'userId inválido' } };
+        }
+        const rawChannelId = args.channelId;
+        const requestedChannelId = idArg(rawChannelId);
+        if (
+          rawChannelId !== undefined &&
+          rawChannelId !== null &&
+          String(rawChannelId).trim() !== '' &&
+          !requestedChannelId
+        ) {
+          return { kind: 'read', value: { error: 'channelId inválido' } };
+        }
+        if (!event.channelId) {
+          return { kind: 'read', value: { error: 'canal no disponible' } };
+        }
+        const admin = Boolean(event.userId && isAdmin(settings.access, event.userId));
+        if (requestedChannelId && requestedChannelId !== event.channelId && !admin) {
+          return { kind: 'read', value: { error: 'solo un admin puede buscar en otro canal' } };
+        }
+        if (!event.guildId && requestedChannelId && requestedChannelId !== event.channelId) {
+          return { kind: 'read', value: { error: 'en MD solo se busca en este MD' } };
+        }
+        const channel = await this.resolveTextChannel(
+          requestedChannelId ?? event.channelId,
+          event,
+        );
+        if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
+        const channelGuildId = (channel as { guildId?: string }).guildId;
+        // Nunca se cruza a otro servidor, ni siquiera siendo admin.
+        if (event.guildId ? channelGuildId !== event.guildId : Boolean(channelGuildId)) {
+          return { kind: 'read', value: { error: 'canal no disponible' } };
+        }
+        const fromSelf =
+          args.fromSelf === undefined || args.fromSelf === null
+            ? undefined
+            : boolArg(args.fromSelf, false);
+        return searchHistory({
+          memory: this.deps.memory,
+          social: this.deps.social,
+          guildId: event.guildId,
+          channelId: channel.id,
+          requesterId: event.userId,
+          query: rawQuery,
+          ...(userId ? { userId } : {}),
+          ...(fromSelf === undefined ? {} : { fromSelf }),
+          days: Math.max(1, Math.min(90, Number(args.days) || 30)),
+          limit: Math.max(1, Math.min(15, Number(args.limit) || 8)),
+          ...(event.messageId ? { excludeMessageId: event.messageId } : {}),
+        });
+      }
+      case 'count_mentions': {
+        const rawQuery = stringArg(args.query);
+        if (!rawQuery || rawQuery.length < 2 || rawQuery.length > 120) {
+          return { kind: 'read', value: { error: 'query inválido (2-120 caracteres)' } };
+        }
+        const rawUserId = args.userId;
+        const userId = idArg(rawUserId);
+        if (
+          rawUserId !== undefined &&
+          rawUserId !== null &&
+          String(rawUserId).trim() !== '' &&
+          !userId
+        ) {
+          return { kind: 'read', value: { error: 'userId inválido' } };
+        }
+        const targetUserId = userId ?? event.userId;
+        if (!targetUserId) return { kind: 'read', value: { error: 'falta userId' } };
+        const channel = await this.resolveTextChannel(event.channelId, event);
+        if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
+        return countMentions({
+          memory: this.deps.memory,
+          social: this.deps.social,
+          guildId: event.guildId,
+          channelId: channel.id,
+          requesterId: event.userId,
+          userId: targetUserId,
+          query: rawQuery,
+          days: Math.max(1, Math.min(90, Number(args.days) || 7)),
+          ...(event.messageId ? { excludeMessageId: event.messageId } : {}),
+        });
+      }
+      case 'last_interaction': {
+        const rawUserId = args.userId;
+        const userId = idArg(rawUserId);
+        if (
+          rawUserId !== undefined &&
+          rawUserId !== null &&
+          String(rawUserId).trim() !== '' &&
+          !userId
+        ) {
+          return { kind: 'read', value: { error: 'userId inválido' } };
+        }
+        const targetUserId = userId ?? event.userId;
+        if (!targetUserId) return { kind: 'read', value: { error: 'falta userId' } };
+        const channel = await this.resolveTextChannel(event.channelId, event);
+        if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
+        return lastInteraction({
+          memory: this.deps.memory,
+          social: this.deps.social,
+          guildId: event.guildId,
+          channelId: channel.id,
+          requesterId: event.userId,
+          userId: targetUserId,
+          ...(event.messageId ? { excludeMessageId: event.messageId } : {}),
+        });
+      }
+      case 'my_recent_messages': {
+        const channel = await this.resolveTextChannel(event.channelId, event);
+        if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
+        return myRecentMessages({
+          memory: this.deps.memory,
+          social: this.deps.social,
+          guildId: event.guildId,
+          channelId: channel.id,
+          requesterId: event.userId,
+          limit: Math.max(1, Math.min(15, Number(args.limit) || 8)),
+          ...(event.messageId ? { excludeMessageId: event.messageId } : {}),
+        });
       }
       case 'read_channel': {
         if (!event.guildId) {

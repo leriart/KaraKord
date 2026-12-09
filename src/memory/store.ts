@@ -971,6 +971,72 @@ export class MemoryStore {
     }
   }
 
+  /**
+   * Busca mensajes por FTS dentro de un canal (o guild) con filtros de autor,
+   * rol, fecha mínima y exclusiones. Devuelve el total real de coincidencias
+   * además de la página pedida; lo usan las herramientas de historial del
+   * agente para no afirmar cosas que no están guardadas.
+   */
+  searchChannelMessages(options: {
+    query: string;
+    channelId?: string;
+    guildId?: string;
+    userId?: string;
+    role?: 'user' | 'assistant' | 'system';
+    since?: number;
+    excludeIds?: string[];
+    limit?: number;
+  }): { total: number; messages: MessageRecord[] } {
+    const term = toFtsQuery(options.query);
+    if (!term) return { total: 0, messages: [] };
+    const conditions = ['messages_fts MATCH ?'];
+    const params: unknown[] = [term];
+    if (options.channelId) {
+      conditions.push('m.channel_id = ?');
+      params.push(options.channelId);
+    } else if (options.guildId) {
+      conditions.push('m.guild_id = ?');
+      params.push(options.guildId);
+    }
+    if (options.userId) {
+      conditions.push('m.user_id = ?');
+      params.push(options.userId);
+    }
+    if (options.role) {
+      conditions.push('m.role = ?');
+      params.push(options.role);
+    }
+    if (typeof options.since === 'number' && Number.isFinite(options.since)) {
+      conditions.push('m.created_at >= ?');
+      params.push(options.since);
+    }
+    const excluded = (options.excludeIds ?? []).filter((id) => id.trim().length > 0);
+    if (excluded.length > 0) {
+      conditions.push(`m.id NOT IN (${excluded.map(() => '?').join(', ')})`);
+      params.push(...excluded);
+    }
+    const limit = Math.max(1, Math.min(100, options.limit ?? 8));
+    try {
+      const count = this.db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM messages_fts
+           JOIN messages m ON m.rowid = messages_fts.rowid
+           WHERE ${conditions.join(' AND ')}`,
+        )
+        .get(...params) as { count: number };
+      const rows = this.db
+        .prepare(
+          `SELECT m.* FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+           WHERE ${conditions.join(' AND ')}
+           ORDER BY bm25(messages_fts), m.created_at DESC LIMIT ?`,
+        )
+        .all(...params, limit) as MessageRow[];
+      return { total: count.count, messages: rows.map(mapMessage) };
+    } catch {
+      return { total: 0, messages: [] };
+    }
+  }
+
   recentBotMessages(channelId: string, limit = 5): string[] {
     const rows = this.db
       .prepare(

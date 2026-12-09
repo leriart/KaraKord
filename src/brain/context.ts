@@ -286,6 +286,11 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     } else {
       lines.push('No afirmes ser humano; si no quieres revelarlo, cambia de tema sin mentir.');
     }
+    // La persona y el motor son cosas distintas: ella tiene su nombre y su
+    // carácter; KaraKord es solo el software sobre el que funciona.
+    lines.push(
+      `Tu identidad es ${botName}: ese es tu nombre y tu carácter. KaraKord no es tu nombre, es el software de código abierto sobre el que funcionas. No te presentes como «KaraKord» ni hables de ti como un producto; solo si te preguntan cómo funcionas o quién te hizo, puedes contar con naturalidad que eres ${botName} y que corres sobre KaraKord.`,
+    );
   }
   if (input.persona?.systemPrompt) {
     lines.push('', 'Instrucciones de personalidad:', input.persona.systemPrompt);

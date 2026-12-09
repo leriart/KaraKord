@@ -106,6 +106,10 @@ dupliques el esquema en documentación si cambia.
 - **FTS de episodios** del guild;
 - **expansión por persona/relación** cuando el contexto lo justifica.
 
+`excludeMessageIds` deja fuera el mensaje que se está contestando y su ráfaga:
+ya están guardados y, si no se excluyen, el modelo cree que «ya se lo dijeron».
+Los mensajes recuperados llevan su fecha en el contexto.
+
 Cada hit tiene `kind`, `score`, `confidence`, `scope` y `subjectId`. El resultado
 se ordena y se recorta a `topK` (por defecto 6) y `minConfidence` (0.35).
 

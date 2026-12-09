@@ -117,6 +117,12 @@ Controlada por `humanity.life` (`enabled`, `routine`, `emotions`, `opinions`,
 - **Actividades** (`src/community/activities.ts`): juegos, retos y planes
   abiertos por servidor.
 
+- **Memoria propia** (`src/human/selfMemory.ts`): gustos, promesas, planes y
+  rasgos que el propio bot dijo, por ámbito (servidor o MD), para no
+  contradecirse. No guarda temas sensibles ni experiencias humanas físicas.
+- **Espejo de estilo** (`src/human/mirror.ts`): mide largo, emojis, minúsculas y
+  risa del canal y da una guía y un presupuesto de palabras para la respuesta.
+
 `src/index.ts` une todo en `lifeContext`, que el respondedor añade al prompt
 solo cuando la memoria personal está permitida.
 
