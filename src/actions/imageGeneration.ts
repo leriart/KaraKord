@@ -86,14 +86,14 @@ export class ImageGenerationService {
     }
     if (input.autonomous) {
       const today = this.dayKey();
-      const count = state.records.filter(
-        (record) =>
-          record.autonomous &&
-          record.guildId === input.guildId &&
-          this.dayKey(record.createdAt) === today,
-      ).length;
+      const scope = input.guildId ? `guild:${input.guildId}` : `dm:${input.channelId}`;
+      const count = state.records.filter((record) => {
+        if (!record.autonomous || this.dayKey(record.createdAt) !== today) return false;
+        const recordScope = record.guildId ? `guild:${record.guildId}` : `dm:${record.channelId}`;
+        return recordScope === scope;
+      }).length;
       if (count >= config.dailyLimit) {
-        throw new Error('ya hice mi dibujo propio de hoy');
+        throw new Error('ya hice mis dibujos propios de hoy en este espacio');
       }
     }
 

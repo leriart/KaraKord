@@ -173,7 +173,7 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_FALLBACK_MODELS: z.string().default('grok_imagine_image,flux2_pro'),
   KARAKORD_IMAGE_STYLE_REFERENCES: z.string().default(''),
   KARAKORD_IMAGE_OUTPUT_DIR: z.string().default('./data/generated'),
-  KARAKORD_IMAGE_DAILY_LIMIT: intFromEnv(1, 1),
+  KARAKORD_IMAGE_DAILY_LIMIT: intFromEnv(2, 1),
   KARAKORD_IMAGE_MAX_CORRECTIONS: intFromEnv(3, 0),
   KARAKORD_IMAGE_TIMEOUT_MS: intFromEnv(120_000, 10_000),
   KARAKORD_TTS_HTTP_URL: z.string().url().optional(),
