@@ -117,7 +117,7 @@ export class ImageGenerationService {
    * Lanza un dibujo en segundo plano y devuelve el trabajo al instante, para
    * que la conversación no se quede esperando varios minutos a la GPU.
    */
-  startJob(input: ImageGenerationRequest & { requestedBy?: string }): ImageJob {
+  startJob(input: ImageGenerationRequest & { requestedBy?: string; force?: boolean }): ImageJob {
     // Si la persona pide explícitamente otra versión, se permite el encargo.
     const wantsAnother = /\b(otra|otro|diferente|distinta|segunda|nueva version|variante|alternativa)\b/i.test(
       input.prompt,
@@ -128,11 +128,13 @@ export class ImageGenerationService {
     const recent = [...this.jobs.values()].filter(
       (item) => item.channelId === input.channelId && Date.now() - item.createdAt < DEDUPE_WINDOW_MS,
     );
-    const twin = wantsAnother
-      ? undefined
-      : recent.find(
-          (item) => promptSimilarity(normalizePrompt(item.prompt), candidate) >= 0.35,
-        );
+    // Una orden explícita del owner (comando advanced) nunca se deduplica.
+    const twin =
+      input.force || wantsAnother
+        ? undefined
+        : recent.find(
+            (item) => promptSimilarity(normalizePrompt(item.prompt), candidate) >= 0.35,
+          );
     if (twin) {
       this.deps.logger.info(
         { jobId: twin.id, status: twin.status },

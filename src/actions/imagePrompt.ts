@@ -96,12 +96,17 @@ export async function describeReferenceAppearance(input: {
   brain: Brain;
   logger: Logger;
   references: PromptReference[];
+  /** Si es true, no describe la ropa (para contenido sin ropa). */
+  omitClothing?: boolean;
 }): Promise<string | null> {
-  const { brain, logger, references } = input;
+  const { brain, logger, references, omitClothing } = input;
   if (references.length === 0) return null;
   try {
+    const instruccion = omitClothing
+      ? 'Describe la apariencia de este personaje SIN mencionar su ropa.'
+      : 'Describe la apariencia de este personaje.';
     const parts = [
-      { type: 'text' as const, text: 'Describe la apariencia de este personaje.' },
+      { type: 'text' as const, text: instruccion },
       ...references.slice(0, 4).map((reference) => ({
         type: 'image' as const,
         mimeType: reference.mime,
@@ -112,7 +117,7 @@ export async function describeReferenceAppearance(input: {
       sessionKey: 'karakord:image-appearance',
       messages: [
         { role: 'system', content: APPEARANCE_SYSTEM },
-        { role: 'user', content: 'Describe la apariencia del personaje.', parts },
+        { role: 'user', content: instruccion, parts },
       ],
       maxTokens: 1_500,
       temperature: 0.3,

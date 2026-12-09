@@ -306,6 +306,8 @@ export class AgentService implements AgentToolPort {
       ...(input.guildId ? { guildId: input.guildId } : {}),
       userId: input.userId,
       requestedBy: input.userId,
+      // Es una orden explícita: no debe confundirse con un duplicado.
+      force: true,
     });
   }
 

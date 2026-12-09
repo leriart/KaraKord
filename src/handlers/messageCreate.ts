@@ -474,9 +474,11 @@ export async function handleMessageCreate(
         brain: deps.brain,
         logger: deps.logger,
         references: imagenes,
+        omitClothing: avanzado.nsfw,
       });
     }
-    const partes = [apariencia, avanzado.prompt].filter((t): t is string => Boolean(t && t.trim()));
+    // El prompt del owner manda; la apariencia lo acompaña.
+    const partes = [avanzado.prompt, apariencia].filter((t): t is string => Boolean(t && t.trim()));
     // Con el flag nsfw hay que pedir el contenido de forma explícita: el
     // modificador solo no basta, el generador dibuja ropa por defecto.
     if (avanzado.nsfw) {
