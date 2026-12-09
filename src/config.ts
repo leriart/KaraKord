@@ -190,8 +190,10 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_FLUX2_MODEL: z.string().default('split_files/diffusion_models/flux-2-klein-base-4b.safetensors'),
   KARAKORD_IMAGE_LOCAL_FLUX2_TEXT_ENCODER: z.string().default('split_files/text_encoders/qwen_3_4b.safetensors'),
   KARAKORD_IMAGE_LOCAL_FLUX2_VAE: z.string().default('split_files/vae/flux2-vae.safetensors'),
-  KARAKORD_IMAGE_LOCAL_FLUX2_STEPS: intFromEnv(24, 4),
-  KARAKORD_IMAGE_LOCAL_FLUX2_CFG: z.coerce.number().min(1).max(10).default(4),
+  KARAKORD_IMAGE_LOCAL_FLUX2_STEPS: intFromEnv(26, 4),
+  KARAKORD_IMAGE_LOCAL_FLUX2_SAMPLER: z.string().default('euler'),
+  KARAKORD_IMAGE_LOCAL_FLUX2_SCHEDULER: z.string().default('beta'),
+  KARAKORD_IMAGE_LOCAL_FLUX2_CFG: z.coerce.number().min(1).max(10).default(4.5),
   KARAKORD_IMAGE_LOCAL_HIRES: boolFromEnv.default(true),
   KARAKORD_IMAGE_LOCAL_HIRES_SCALE: z.coerce.number().min(1).max(2).default(1.35),
   KARAKORD_IMAGE_LOCAL_HIRES_DENOISE: z.coerce.number().min(0.1).max(0.9).default(0.42),
@@ -200,7 +202,7 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_CHROMA_MODEL: z.string().default('split_files/diffusion_models/Chroma1-HD-fp8mixed.safetensors'),
   KARAKORD_IMAGE_SIGNATURE: z.string().default(''),
   KARAKORD_IMAGE_STYLE_PROMPT: z.string().default(
-    'ilustración digital original, trazo limpio y seguro, paleta intensa y cálida, detalle fino, alto contraste, composición clara, anatomía correcta',
+    'ilustración anime luminosa, paleta magenta y rosa intenso con morados profundos, alta saturación, luz cálida de tarde entrando por la ventana, tonos claros y piel iluminada, contraste medio, acabado limpio y brillante',
   ),
   KARAKORD_IMAGE_SIGNATURE_SIZE: intFromEnv(64, 12),
   KARAKORD_IMAGE_SIGNATURE_OPACITY: z.coerce.number().min(0.05).max(1).default(0.55),
@@ -367,6 +369,8 @@ export interface ImageConfig {
   readonly localFlux2TextEncoder: string;
   readonly localFlux2Vae: string;
   readonly localFlux2Steps: number;
+  readonly localFlux2Sampler: string;
+  readonly localFlux2Scheduler: string;
   readonly localFlux2Cfg: number;
   readonly localHires: boolean;
   readonly localHiresScale: number;
@@ -696,6 +700,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localFlux2TextEncoder: raw.KARAKORD_IMAGE_LOCAL_FLUX2_TEXT_ENCODER,
       localFlux2Vae: raw.KARAKORD_IMAGE_LOCAL_FLUX2_VAE,
       localFlux2Steps: raw.KARAKORD_IMAGE_LOCAL_FLUX2_STEPS,
+      localFlux2Sampler: raw.KARAKORD_IMAGE_LOCAL_FLUX2_SAMPLER,
+      localFlux2Scheduler: raw.KARAKORD_IMAGE_LOCAL_FLUX2_SCHEDULER,
       localFlux2Cfg: raw.KARAKORD_IMAGE_LOCAL_FLUX2_CFG,
       localHires: raw.KARAKORD_IMAGE_LOCAL_HIRES,
       localHiresScale: raw.KARAKORD_IMAGE_LOCAL_HIRES_SCALE,
