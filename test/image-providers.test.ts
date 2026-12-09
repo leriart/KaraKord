@@ -504,16 +504,16 @@ describe('proveedor con cabeceras dinámicas (GitHub Copilot)', () => {
         baseUrl: 'https://api.githubcopilot.com',
         apiKey: 'token-oauth-de-prueba',
         model: 'gpt-image-2.5-flare',
-        resolveHeaders: async () => ({
-          authorization: 'Bearer token-corto',
-          'editor-version': 'vscode/1.0',
+        resolveAuth: async () => ({
+          headers: { authorization: 'Bearer token-corto', 'editor-version': 'vscode/1.0' },
+          baseUrl: 'https://api.individual.githubcopilot.com',
         }),
       },
       { prompt: 'un círculo rojo', fetchImpl },
     );
 
     expect(result.mime).toBe('image/png');
-    expect(seen[0]?.url).toBe('https://api.githubcopilot.com/images/generations');
+    expect(seen[0]?.url).toBe('https://api.individual.githubcopilot.com/v1/images/generations');
     expect(seen[0]?.headers.authorization).toBe('Bearer token-corto');
     expect(seen[0]?.headers['editor-version']).toBe('vscode/1.0');
     expect(JSON.stringify(seen[0])).not.toContain('token-oauth-de-prueba');
@@ -563,5 +563,37 @@ describe('Abacus (RouteLLM)', () => {
       modalities: ['image'],
       image_config: { num_images: 1, rewrite_prompt: false },
     });
+  });
+});
+
+describe('GitHub Copilot: ruta de imágenes', () => {
+  it('cae a la ruta sin versión si /v1 responde 404', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      if (String(url).includes('/v1/')) return new Response('not found', { status: 404 });
+      return new Response(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    const result = await generateCloudImage(
+      {
+        providerId: 'copilot',
+        baseUrl: 'https://api.githubcopilot.com',
+        model: 'gpt-image-2.5-flare',
+        resolveAuth: async () => ({ headers: { authorization: 'Bearer t' } }),
+      },
+      { prompt: 'x', fetchImpl },
+    );
+    expect(result.mime).toBe('image/png');
+    expect(urls).toEqual([
+      'https://api.githubcopilot.com/v1/images/generations',
+      'https://api.githubcopilot.com/images/generations',
+    ]);
   });
 });

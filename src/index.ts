@@ -204,7 +204,9 @@ async function main(): Promise<void> {
         baseUrl: connections.providers[provider.id]?.baseUrl || provider.baseUrl,
         apiKey,
         model: role.model,
-        resolveHeaders: () => auth.headers(),
+        resolveAuth: () => auth.request(),
+        // Una imagen puede tardar varios minutos; `fetch` corta a los 5.
+        timeoutMs: 290_000,
       };
     }
     return {

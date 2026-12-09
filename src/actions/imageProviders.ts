@@ -24,10 +24,13 @@ export interface CloudImageTarget {
   apiKey?: string;
   model: string;
   /**
-   * Cabeceras de autenticación calculadas en cada petición. Sustituyen a la
-   * clave fija cuando el proveedor usa tokens de corta vida (GitHub Copilot).
+   * Autenticación calculada en cada petición: cabeceras y, si el proveedor lo
+   * indica, el host de la cuenta. Sustituye a la clave fija cuando se usan
+   * tokens de corta vida (GitHub Copilot).
    */
-  resolveHeaders?: () => Promise<Record<string, string>>;
+  resolveAuth?: () => Promise<{ headers: Record<string, string>; baseUrl?: string }>;
+  /** Tiempo máximo propio del proveedor; gana si es mayor que el de la petición. */
+  timeoutMs?: number;
 }
 
 export interface CloudImageRequest {
@@ -102,18 +105,37 @@ export async function generateCloudImage(
 ): Promise<CloudImageResult> {
   const style = imageApiStyleFor(target.providerId, target.model);
   const fetchImpl = request.fetchImpl ?? fetch;
-  const timeoutMs = clampTimeout(request.timeoutMs);
+  const timeoutMs = clampTimeout(
+    Math.max(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, target.timeoutMs ?? 0),
+  );
   const signal = combineSignals(request.signal, AbortSignal.timeout(timeoutMs));
 
   try {
-    const prepared = prepareRequest(style, target, request);
-    if (target.resolveHeaders) Object.assign(prepared.headers, await target.resolveHeaders());
-    const response = await fetchImpl(prepared.url, {
-      method: 'POST',
-      headers: prepared.headers,
-      body: JSON.stringify(prepared.body),
-      signal,
-    });
+    const auth = target.resolveAuth ? await target.resolveAuth() : undefined;
+    const effective = auth?.baseUrl ? { ...target, baseUrl: auth.baseUrl } : target;
+    const prepared = prepareRequest(style, effective, request);
+    if (auth) Object.assign(prepared.headers, auth.headers);
+    // Copilot sirve las imágenes bajo /v1; se prueba también la ruta sin
+    // versión por si la cuenta la expone así.
+    const urls =
+      target.providerId.trim().toLowerCase() === 'copilot' && style === 'openai-images'
+        ? [
+            endpointUrl(effective.baseUrl, 'v1/images/generations'),
+            endpointUrl(effective.baseUrl, 'images/generations'),
+          ]
+        : [prepared.url];
+    let response: Response | undefined;
+    for (const url of urls) {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: prepared.headers,
+        body: JSON.stringify(prepared.body),
+        signal,
+      });
+      if (response.status !== 404) break;
+      if (url !== urls[urls.length - 1]) void response.body?.cancel().catch(() => undefined);
+    }
+    if (!response) throw new ImageProviderError('sin respuesta del proveedor de imagen');
 
     if (!response.ok) {
       const detail = sanitize(await readErrorBody(response), target.apiKey);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { logger } from '../logger.js';
 import { KeyedQueue, Semaphore, retry, withTimeout } from '../util/async.js';
 import { extractToolCalls, serializeMessages } from './openclaw.js';
@@ -42,6 +43,22 @@ const TOKEN_REFRESH_MARGIN_MS = 2 * 60_000;
 interface CopilotToken {
   token: string;
   expiresAtMs: number;
+  /** Host de la API para esta cuenta (individual, business o enterprise). */
+  apiBase?: string;
+}
+
+/** Solo se acepta un host de Copilot por https; cualquier otra cosa se ignora. */
+function copilotApiBase(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== 'https:') return undefined;
+    if (host !== 'api.githubcopilot.com' && !host.endsWith('.githubcopilot.com')) return undefined;
+    return `https://${host}`;
+  } catch {
+    return undefined;
+  }
 }
 
 interface CopilotResponse {
@@ -260,11 +277,13 @@ async function exchangeCopilotToken(
       : typeof data.expires_at === 'string'
         ? Number(data.expires_at)
         : Number.NaN;
+  const apiBase = copilotApiBase(isRecord(data.endpoints) ? data.endpoints.api : undefined);
   return {
     token,
     expiresAtMs: Number.isFinite(rawExpires)
       ? rawExpires * 1_000
       : Date.now() + 25 * 60_000,
+    ...(apiBase ? { apiBase } : {}),
   };
 }
 
@@ -720,6 +739,19 @@ export class CopilotAuth {
     private readonly githubToken: string,
     private readonly options: CopilotNetOptions = {},
   ) {}
+
+  /** Cabeceras y host de la API de esta cuenta para una petición de imagen. */
+  async request(): Promise<{ headers: Record<string, string>; baseUrl: string }> {
+    const headers = await this.headers();
+    return {
+      headers: {
+        ...headers,
+        'openai-intent': 'conversation-agent',
+        'x-interaction-id': randomUUID(),
+      },
+      baseUrl: this.cached?.apiBase ?? COPILOT_API_BASE,
+    };
+  }
 
   async headers(): Promise<Record<string, string>> {
     if (!this.githubToken) throw new Error('Falta conectar GitHub Copilot');
