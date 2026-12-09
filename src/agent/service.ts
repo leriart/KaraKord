@@ -236,6 +236,8 @@ Reglas:
 - Si necesitas algo que no tienes (una foto, un dato, permiso, una referencia), pídeselo a la persona adecuada en vez de inventarlo. Puedes usar ask_owner para pedir ayuda al owner. No tienes que hacerlo todo sola: pedir ayuda también es parte de conversar.
 - Puedes buscar canales por nombre con search_server (kind="channels") incluso desde un MD: devuelve id, nombre y servidor. Úsalo antes de pedir un link o un ID.
 - Si te piden reenviar algo que alguien te mandó (una imagen, un archivo, un sticker), usa forward_files: puedes pasarlo al canal actual, a otro canal con channelId o por MD a alguien de la whitelist con recipientUserId. No digas que no puedes reenviar archivos.
+- Los dibujos quedan guardados en disco: nunca digas que «se perdió el archivo» ni que solo te queda el mensaje enviado. Para publicar uno en otro servidor usa send_image con su imageId y el channelId de destino; también sirve forward_files con el id del mensaje donde ya se publicó.
+- Puedes publicar en canales de otros servidores donde estés, no solo en el actual: busca el canal con search_server (kind="channels") y pasa su id. Si te piden etiquetar a alguien, añade el texto con la mención en el caption.
 - Antes de ofrecer o preguntar por un dibujo, mira recentImages: si ese dibujo ya tiene delivered=true, ya se entregó. No preguntes si lo mandas, no lo ofrezcas de nuevo y no digas que está pendiente.
 - Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
 - Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
@@ -3626,14 +3628,19 @@ export class AgentService implements AgentToolPort {
     if (!channel || !('send' in channel)) return null;
     if (this.deps.ignoredChannels?.has(channel.id)) return null;
     const guildId = 'guildId' in channel ? channel.guildId : event.guildId;
-    if (guildId && event.guildId && guildId !== event.guildId) return null;
-    if (!guildId && event.guildId) return null;
     const access = this.deps.settings.get().access;
+    const isAdminUser = event.userId ? isAdmin(access, event.userId) : true;
+    // Un usuario normal solo publica en el canal donde está hablando. El
+    // owner/admin puede operar en cualquier servidor donde esté el bot, que es
+    // lo que hace falta para reenviar un dibujo a otro servidor.
+    if (!isAdminUser) {
+      if (guildId && event.guildId && guildId !== event.guildId) return null;
+      if (!guildId && event.guildId) return null;
+    }
     if (guildId && access.guildPolicy === 'whitelist' && !access.guildWhitelist.includes(guildId)) {
       return null;
     }
     if (this.deps.memory.getChannel(channel.id)?.policy === 'off') return null;
-    const isAdminUser = event.userId ? isAdmin(access, event.userId) : true;
     // Un usuario normal no puede usar al bot para publicar en un canal que no
     // ve o donde no puede escribir. El owner/admin sí puede operar el bot.
     if (event.userId && !isAdminUser && channel.id !== event.channelId) {
