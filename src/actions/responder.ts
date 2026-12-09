@@ -158,6 +158,8 @@ export interface ResponseOptions {
   availableEmojis?: Array<{ id: string; name: string; mention: string }>;
   /** Texto ya fusionado de varios mensajes seguidos del mismo autor. */
   contentOverride?: string;
+  /** Ids de los mensajes fusionados en `contentOverride` (la ráfaga). */
+  mergedMessageIds?: readonly string[];
   /** Imagenes ya recolectadas del grupo de mensajes. */
   partsOverride?: ChatContentPart[];
   /** true si el autor volvio a escribir y conviene retractarse antes de enviar. */
@@ -296,6 +298,7 @@ export class ResponseService {
     const recall = personalMemoryAllowed
       ? await this.deps.memory.recall({
           query: content,
+          excludeMessageIds: [message.id, ...(options.mergedMessageIds ?? [])],
           semantic: settings.memory.semanticRecall,
           topK: settings.memory.recallTopK,
           minConfidence: settings.memory.minConfidence,
@@ -308,7 +311,10 @@ export class ResponseService {
 
     const history = this.deps.memory
       .recentMessages(channelId, settings.behavior.historyWindow + 1)
-      .filter((record) => record.id !== message.id)
+      .filter(
+        (record) =>
+          record.id !== message.id && !(options.mergedMessageIds ?? []).includes(record.id),
+      )
       .map((record) => {
         const clean = stripActionDirectives(record.content);
         return clean === record.content ? record : { ...record, content: clean };

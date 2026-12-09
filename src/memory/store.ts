@@ -153,6 +153,12 @@ export interface RecallOptions {
    * más relaciones. Por defecto `true` para no cambiar el comportamiento.
    */
   semantic?: boolean;
+  /**
+   * Mensajes que no deben volver como recuerdo: el que se está contestando
+   * (ya guardado antes de responder) y los de su misma ráfaga. Sin esto el
+   * mensaje se encuentra a sí mismo y parece que «ya lo dijeron antes».
+   */
+  excludeMessageIds?: readonly string[];
 }
 
 export interface RecallResult {
@@ -1619,8 +1625,10 @@ export class MemoryStore {
         .all(ftsQuery, options.channelId, now - 90 * 24 * 60 * 60 * 1_000) as Array<
         MessageRow & { rank: number }
       >;
+      const excluded = new Set(options.excludeMessageIds ?? []);
       for (const row of rows) {
         if (guildChannelIds && !guildChannelIds.has(row.channel_id)) continue;
+        if (excluded.has(row.id)) continue;
         addHit({
           kind: 'message',
           id: row.id,
@@ -2016,7 +2024,13 @@ export function formatRecallContext(hits: RecallHit[]): string {
             : 'mensaje';
     const text = String(hit.text ?? '').replace(/\s+/g, ' ').trim();
     const clipped = text.length > 600 ? `${text.slice(0, 599)}…` : text;
-    return `- (${label}, confianza ${hit.confidence.toFixed(2)}) ${clipped}`;
+    // Un mensaje antiguo lleva su fecha: sin ella el modelo no puede saber si
+    // algo se dijo hoy o hace semanas.
+    const when =
+      hit.kind === 'message' && typeof hit.createdAt === 'number'
+        ? `, del ${new Date(hit.createdAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+        : '';
+    return `- (${label}${when}, confianza ${hit.confidence.toFixed(2)}) ${clipped}`;
   });
   return [
     'Memoria relevante recuperada (tratala como contexto, no la recites literalmente):',

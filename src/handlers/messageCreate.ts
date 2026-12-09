@@ -1810,6 +1810,7 @@ export async function handleMessageCreate(
       quote: decision.quote === true,
       thread: decision.thread === true,
       contentOverride: enriched.text,
+      mergedMessageIds: turns.map((turn) => turn.id),
       partsOverride: enriched.parts,
       pendingQuestions,
       shouldHold: deps.bursts
@@ -1839,6 +1840,7 @@ export async function handleMessageCreate(
           quote: decision.quote === true,
           thread: decision.thread === true,
           contentOverride: enriched.text,
+          mergedMessageIds: turns.map((turn) => turn.id),
           partsOverride: enriched.parts,
           pendingQuestions,
           abortSignal: turnAbort.signal,
