@@ -51,6 +51,8 @@ export const runtimeSettingsSchema = z.object({
     historyWindow: z.number().int().min(0).max(100),
     moderationEnabled: z.boolean(),
     moderationDeleteSpam: z.boolean(),
+    /** Pausa global: el bot escucha y recuerda, pero no responde ni toma iniciativa. */
+    paused: z.boolean().default(false),
   }),
   memory: z.object({
     recallTopK: z.number().int().min(1).max(20),
@@ -290,6 +292,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
       historyWindow: config.karakord.historyWindow,
       moderationEnabled: config.moderation.enabled,
       moderationDeleteSpam: config.moderation.deleteSpam,
+      paused: false,
     },
     memory: {
       recallTopK: config.recallTopK,

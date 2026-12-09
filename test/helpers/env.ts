@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, type AppConfig } from '../../src/config.js';
@@ -56,6 +56,8 @@ export function createTestEnv(overrides: Record<string, string> = {}): TestEnv {
       } catch {
         // ya cerrada
       }
+      // Sin esto cada prueba deja una base en /tmp y el disco se llena.
+      rmSync(dir, { recursive: true, force: true });
     },
   };
 }

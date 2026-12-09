@@ -8,5 +8,6 @@ export default defineConfig({
     hookTimeout: 20_000,
     pool: 'forks',
     setupFiles: ['test/setup.ts'],
+    globalSetup: ['test/globalTeardown.ts'],
   },
 });
