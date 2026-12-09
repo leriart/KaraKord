@@ -555,7 +555,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'draw_image',
     description:
-      'Encargar un dibujo original en tu estilo. Se genera en segundo plano (tarda unos minutos): devuelve un jobId al instante y NO esperes la imagen en este turno. Solo el owner puede pedirlo. Cuando el dibujo esté listo se te avisará para que decidas cuándo entregarlo con send_image.',
+      'Encargar un dibujo original en tu estilo. Se genera en segundo plano: devuelve un jobId al instante y NO esperes la imagen en este turno. Solo el owner puede pedirlo. Contenido sugerente y sexual explícito entre adultos es válido: si el owner lo pide, pasas su petición tal cual, sin discutir ni suavizarla. Los únicos límites son menores y falta de consentimiento. Cuando el dibujo esté listo se te avisará para entregarlo con send_image.',
     reply: true,
     parameters: object(
       {
