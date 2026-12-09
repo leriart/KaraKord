@@ -139,6 +139,21 @@ servidores ni con MD y respetan el consentimiento de memoria.
 | `last_interaction` | Cuándo habló por última vez con una persona y de qué |
 | `my_recent_messages` | Sus propios mensajes recientes, para no repetirse |
 
+### Directorio y entregas en otro sitio
+
+Lógica en `src/agent/directoryTools.ts`.
+
+| Herramienta | Uso |
+| --- | --- |
+| `list_servers` | Servidores permitidos; el owner/admin ve todos, el resto solo el actual |
+| `list_channels` | Canales de texto de un servidor donde el bot puede escribir; otro servidor solo para owner/admin |
+
+Cuando `send_image` o `forward_files` entregan en un canal o MD distinto de
+donde se pidió, el bot confirma en la conversación de origen (con enlace al
+mensaje) y deja la entrega en el historial de ambos canales. `read_channel`
+acepta un `channelId` desde un MD; el permiso lo sigue decidiendo
+`resolveTextChannel`. No hay herramienta para leer los MD de otras personas.
+
 ### Vida propia, vínculos y actividades
 
 Lógica en `src/agent/lifeTools.ts`. Cada herramienta exige

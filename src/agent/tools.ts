@@ -658,6 +658,28 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'list_servers',
+    description:
+      'Ver los servidores permitidos donde estás. Úsalo cuando te pidan publicar o mirar algo en otro servidor (por ejemplo desde un MD) antes de decir que no puedes. El owner/admin ve todos; el resto solo el servidor actual.',
+    readOnly: true,
+    reply: true,
+    parameters: EMPTY,
+  },
+  {
+    name: 'list_channels',
+    description:
+      'Ver los canales de texto de un servidor donde puedes escribir, con su id. Úsalo para encontrar el canal exacto (por ejemplo «fan-arts») antes de enviar algo allí con send_image, send_message o forward_files.',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      {
+        guildId: string('Servidor; por defecto el actual. Desde un MD es obligatorio.'),
+        query: string('Parte del nombre del canal para filtrar.'),
+      },
+      [],
+    ),
+  },
+  {
     name: 'list_dm_contacts',
     description:
       'Ver las personas con permiso para recibir tus MDs, con nombre, ID y origen del permiso. Úsalo si te piden escribir a alguien autorizado y no sabes su ID.',

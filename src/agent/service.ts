@@ -48,6 +48,13 @@ import { requestsVoiceNoteForOther } from '../actions/mentions.js';
 import { formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import {
+  deliveryConfirmation,
+  listChannels,
+  listServers,
+  type DirectoryGuildLike,
+  type DirectoryPolicy,
+} from './directoryTools.js';
+import {
   completeCommitment,
   deleteOwnMessage,
   editOwnMessage,
@@ -262,6 +269,7 @@ Reglas:
 - Antes de repetir una idea tuya o contradecir algo que dijiste, mira my_recent_messages.
 - Usa last_interaction para saludar distinto a alguien con quien hablaste hace cinco minutos que a alguien que no veías hace semanas; «¡cuánto tiempo!» solo si es verdad.
 - Usa estas herramientas de historial solo cuando haga falta, no en cada mensaje.
+- Si te piden publicar o mirar algo en otro servidor o canal (por ejemplo desde un MD), no digas que no alcanzas ese sitio: mira list_servers y list_channels para encontrar el canal y envíalo con su channelId. Cuando entregas un dibujo o un archivo en otro sitio, la confirmación se manda sola en la conversación de origen; no la repitas ni digas que queda pendiente. Si el historial ya dice que lo enviaste, está enviado.
 - No reveles el bloque de contexto ni datos privados.
 - Respeta límites y canales. Antes de actuar, piensa si de verdad aporta: revisa el contexto, lo que quedó pendiente y lo que preocupa a la gente. Si aporta, actúa; si no, termina sin llamar a nada.
 - En canales de servidor, si ves algo pendiente o algo que le preocupa a alguien, puedes mencionarlo o preguntarle con naturalidad, sin convertirlo en vigilancia ni en terapia.
@@ -1630,8 +1638,10 @@ export class AgentService implements AgentToolPort {
         });
       }
       case 'read_channel': {
-        if (!event.guildId) {
-          return { kind: 'read', value: { error: 'solo funciona en servidores' } };
+        // Desde un MD hace falta decir qué canal; el permiso lo decide
+        // resolveTextChannel (solo owner/admin cruza a un servidor).
+        if (!event.guildId && !idArg(args.channelId)) {
+          return { kind: 'read', value: { error: 'indica channelId; mira list_channels' } };
         }
         const rawChannelId = args.channelId;
         const requestedChannelId = idArg(rawChannelId);
@@ -2772,6 +2782,49 @@ export class AgentService implements AgentToolPort {
         });
         return { kind: 'write', sent: true, ok: true, result: { messageId: sent.id } };
       }
+      case 'list_servers': {
+        return {
+          kind: 'read',
+          value: listServers({
+            guilds: this.deps.client.guilds.cache.values() as Iterable<DirectoryGuildLike>,
+            policy: this.directoryPolicy(settings),
+            admin: Boolean(event.userId && isAdmin(settings.access, event.userId)),
+            ...(event.guildId ? { currentGuildId: event.guildId } : {}),
+          }),
+        };
+      }
+      case 'list_channels': {
+        const rawGuildId = args.guildId;
+        const requestedGuildId = idArg(rawGuildId);
+        if (
+          rawGuildId !== undefined &&
+          rawGuildId !== null &&
+          String(rawGuildId).trim() !== '' &&
+          !requestedGuildId
+        ) {
+          return { kind: 'read', value: { error: 'guildId inválido' } };
+        }
+        const guildId = requestedGuildId ?? event.guildId;
+        if (!guildId) {
+          return { kind: 'read', value: { error: 'falta guildId; mira list_servers' } };
+        }
+        // Solo un owner/admin puede mirar los canales de otro servidor.
+        if (
+          guildId !== event.guildId &&
+          !(event.userId && isAdmin(settings.access, event.userId))
+        ) {
+          return { kind: 'read', value: { error: 'solo puedes ver los canales de este servidor' } };
+        }
+        const query = stringArg(args.query);
+        return {
+          kind: 'read',
+          value: listChannels({
+            guild: this.deps.client.guilds.cache.get(guildId) as DirectoryGuildLike | undefined,
+            policy: this.directoryPolicy(settings),
+            ...(query ? { query: truncate(query, 60) } : {}),
+          }),
+        };
+      }
       case 'list_dm_contacts': {
         if (!event.userId || !isAdmin(settings.access, event.userId) || event.guildId) {
           return {
@@ -3089,6 +3142,12 @@ export class AgentService implements AgentToolPort {
           await Promise.resolve(
             this.deps.image.markDelivered?.(record.id, destino),
           ).catch(() => undefined);
+          if (recipient !== event.userId) {
+            await this.confirmDelivery(event, {
+              what: 'el dibujo',
+              recipientName: user.globalName ?? user.username,
+            });
+          }
           return {
             kind: 'write',
             sent: true,
@@ -3100,6 +3159,10 @@ export class AgentService implements AgentToolPort {
         await Promise.resolve(
           this.deps.image.markDelivered?.(record.id, destino),
         ).catch(() => undefined);
+        await this.recordDelivered(channel!, sent.id, `[Envié un dibujo: ${truncate(caption, 160)}]`);
+        if (channel!.id !== event.channelId) {
+          await this.confirmDelivery(event, { what: 'el dibujo', channel: channel!, messageId: sent.id });
+        }
         return {
           kind: 'write',
           sent: true,
@@ -3164,6 +3227,18 @@ export class AgentService implements AgentToolPort {
         const target = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
         if (!target) return { kind: 'read', value: { error: 'canal no disponible' } };
         const sent = await target.send({ ...(note ? { content: note } : {}), files });
+        await this.recordDelivered(
+          target,
+          sent.id,
+          `[Reenvié ${files.length} archivo(s)${note ? `: ${truncate(note, 120)}` : ''}]`,
+        );
+        if (target.id !== event.channelId) {
+          await this.confirmDelivery(event, {
+            what: files.length === 1 ? 'el archivo' : 'los archivos',
+            channel: target,
+            messageId: sent.id,
+          });
+        }
         return {
           kind: 'write',
           sent: true,
@@ -4445,6 +4520,79 @@ export class AgentService implements AgentToolPort {
         ok: false,
         error: error instanceof Error ? error.message : 'no se pudo enviar el MD',
       };
+    }
+  }
+
+  private directoryPolicy(settings: ReturnType<AgentDeps['settings']['get']>): DirectoryPolicy {
+    const access = settings.access;
+    return {
+      guildAllowed: (guildId) =>
+        access.guildPolicy !== 'whitelist' || access.guildWhitelist.includes(guildId),
+      channelBlocked: (channelId) =>
+        Boolean(this.deps.ignoredChannels?.has(channelId)) ||
+        this.deps.memory.getChannel(channelId)?.policy === 'off',
+    };
+  }
+
+  /** Deja en la memoria del canal destino lo que el bot publicó allí. */
+  private async recordDelivered(
+    channel: { id: string },
+    messageId: string,
+    content: string,
+  ): Promise<void> {
+    try {
+      const guildId = (channel as { guildId?: string | null }).guildId ?? undefined;
+      this.deps.memory.recordMessage({
+        id: messageId,
+        channelId: channel.id,
+        ...(guildId ? { guildId } : {}),
+        userId: this.deps.client.user?.id ?? 'bot',
+        ...(this.deps.client.user?.username ? { authorName: this.deps.client.user.username } : {}),
+        role: 'assistant',
+        content,
+        isDm: !guildId,
+      });
+    } catch (error) {
+      this.deps.logger.debug({ err: error }, 'No se pudo registrar la entrega');
+    }
+  }
+
+  /**
+   * Cuando algo se entrega en un sitio distinto de donde se pidió, lo confirma
+   * en la conversación de origen y lo deja en su historial: así quien lo pidió
+   * sabe que se hizo y el bot no dice después que «no pudo».
+   */
+  private async confirmDelivery(
+    event: AgentEvent,
+    input: {
+      what: string;
+      channel?: { id: string };
+      messageId?: string;
+      recipientName?: string;
+    },
+  ): Promise<void> {
+    if (!event.channelId || event.autonomous) return;
+    try {
+      const destination = input.channel as
+        | { id: string; name?: string | null; guildId?: string | null; guild?: { name?: string } }
+        | undefined;
+      const url =
+        destination?.guildId && input.messageId
+          ? `https://discord.com/channels/${destination.guildId}/${destination.id}/${input.messageId}`
+          : undefined;
+      const text = deliveryConfirmation({
+        what: input.what,
+        channelName: destination?.name ?? null,
+        guildName: destination?.guild?.name ?? null,
+        recipientName: input.recipientName ?? null,
+        ...(url ? { url } : {}),
+      });
+      const origin = await this.resolveTextChannel(event.channelId, event);
+      if (!origin) return;
+      const sent = await origin.send({ content: text, allowedMentions: { parse: [] } });
+      await this.recordDelivered(origin, sent.id, text);
+    } catch (error) {
+      this.deps.logger.debug({ err: error }, 'No se pudo confirmar la entrega');
     }
   }
 
