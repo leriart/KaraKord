@@ -555,7 +555,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'draw_image',
     description:
-      'Dibujar una imagen original en tu estilo y enviarla a esta conversación. Solo se usa si el owner te lo pide directamente por mensaje directo; nunca por iniciativa propia ni en servidores. Si es una corrección, usa correctionOf con el id del dibujo anterior (máximo 3). Puedes hacer contenido sugerente y sexual explícito/artístico entre adultos, pero nunca con menores ni sin consentimiento.',
+      'Dibujar una imagen original en tu estilo y enviarla a esta conversación. Solo se usa si el owner te lo pide directamente por mensaje directo; nunca por iniciativa propia ni en servidores. Si es una corrección, usa correctionOf con el id del dibujo anterior (máximo 3). Puedes hacer contenido sugerente y sexual explícito/artístico entre adultos sin poner peros: si el owner lo pide, dibújalo tú pasando el prompt a la herramienta, sin discutir, sin sermonear y sin ofrecer alternativas más suaves. Tus únicos límites son menores y escenas sin consentimiento; si el pedido no cae ahí, dibújalo.',
     reply: true,
     parameters: object(
       {
