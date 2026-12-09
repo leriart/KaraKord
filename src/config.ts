@@ -179,7 +179,11 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_ENABLED: boolFromEnv.default(false),
   KARAKORD_IMAGE_LOCAL_URL: z.string().url().default('http://127.0.0.1:8188'),
   KARAKORD_IMAGE_LOCAL_MODEL: z.enum(['flux', 'sdxl']).default('flux'),
+  KARAKORD_IMAGE_LOCAL_CHROMA_MODEL: z.string().default('split_files/diffusion_models/Chroma1-HD-fp8mixed.safetensors'),
   KARAKORD_IMAGE_LOCAL_FLUX_MODEL: z.string().default('flux1-dev-fp8.safetensors'),
+  KARAKORD_IMAGE_LOCAL_STYLE_WEIGHT: z.coerce.number().min(0).max(2).default(0.85),
+  KARAKORD_IMAGE_LOCAL_STEPS: intFromEnv(28, 8),
+  KARAKORD_IMAGE_LOCAL_MAX_REFERENCES: intFromEnv(4, 1),
   KARAKORD_IMAGE_LOCAL_SDXL_MODEL: z.string().default('waiNSFWIllustrious_v14.safetensors'),
   KARAKORD_IMAGE_LOCAL_T5_MODEL: z.string().default('t5xxl_fp8_e4m3fn.safetensors'),
   KARAKORD_IMAGE_LOCAL_CLIP_MODEL: z.string().default('clip_l.safetensors'),
@@ -324,7 +328,11 @@ export interface ImageConfig {
   readonly localEnabled: boolean;
   readonly localUrl: string;
   readonly localModel: 'flux' | 'sdxl';
+  readonly localChromaModel: string;
   readonly localFluxModel: string;
+  readonly localStyleWeight: number;
+  readonly localSteps: number;
+  readonly localMaxReferences: number;
   readonly localSdxlModel: string;
   readonly localT5Model: string;
   readonly localClipModel: string;
@@ -624,7 +632,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localEnabled: raw.KARAKORD_IMAGE_LOCAL_ENABLED,
       localUrl: raw.KARAKORD_IMAGE_LOCAL_URL,
       localModel: raw.KARAKORD_IMAGE_LOCAL_MODEL,
+      localChromaModel: raw.KARAKORD_IMAGE_LOCAL_CHROMA_MODEL,
       localFluxModel: raw.KARAKORD_IMAGE_LOCAL_FLUX_MODEL,
+      localStyleWeight: raw.KARAKORD_IMAGE_LOCAL_STYLE_WEIGHT,
+      localSteps: raw.KARAKORD_IMAGE_LOCAL_STEPS,
+      localMaxReferences: raw.KARAKORD_IMAGE_LOCAL_MAX_REFERENCES,
       localSdxlModel: raw.KARAKORD_IMAGE_LOCAL_SDXL_MODEL,
       localT5Model: raw.KARAKORD_IMAGE_LOCAL_T5_MODEL,
       localClipModel: raw.KARAKORD_IMAGE_LOCAL_CLIP_MODEL,

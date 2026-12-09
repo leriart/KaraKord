@@ -1,6 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import type { Logger } from '../logger.js';
 import type { ImageConfig } from '../config.js';
 
@@ -15,9 +12,20 @@ interface ComfyWorkflowNode {
   inputs: Record<string, unknown>;
 }
 
+/** Imagen de referencia ya codificada como base64 (para subir a ComfyUI). */
+export interface LocalReference {
+  mime: string;
+  base64: string;
+}
+
 /**
- * Cliente mínimo de ComfyUI. Encola un workflow Flux o SDXL en el servidor
- * local (127.0.0.1 por defecto), espera a que termine y devuelve el PNG.
+ * Cliente mínimo de ComfyUI. Encola un workflow en el servidor local
+ * (127.0.0.1 por defecto), espera a que termine y devuelve el PNG.
+ *
+ * Motor principal: Chroma1-HD, un derivado de Flux con mucha mejor anatomía
+ * (manos y pies) que SDXL. El estilo se transfiere con IPAdapter, que
+ * condiciona la generación con las imágenes de referencia reales en lugar
+ * de solo describirlas en el texto.
  *
  * No ejecuta código del servidor: solo habla HTTP con la API pública de
  * ComfyUI (/prompt, /history, /view). El servidor debe escuchar solo en
@@ -34,43 +42,132 @@ export class ComfyUiClient {
   }
 
   /**
-   * Genera una imagen con el backend local. `mode` decide el workflow:
-   * `flux` usa el modelo de difusión fp8; `sdxl` usa el checkpoint de
-   * ilustración. Si el modo pedido falla, se intenta el otro.
+   * Genera una imagen. `references` son las imágenes de estilo que el bot
+   * debe imitar; se envían por IPAdapter. Si no hay referencias, genera
+   * igual con el estilo configurado en el prompt.
    */
-  async generate(prompt: string): Promise<LocalImageResult> {
+  async generate(prompt: string, references: LocalReference[] = []): Promise<LocalImageResult> {
     const config = this.getConfig();
     if (!config.localEnabled) throw new Error('generación local desactivada');
-    const modes: Array<'flux' | 'sdxl'> = [];
-    const preferred = config.localModel === 'sdxl' ? 'sdxl' : 'flux';
-    modes.push(preferred);
-    modes.push(preferred === 'flux' ? 'sdxl' : 'flux');
-    let lastError: unknown;
-    for (const mode of modes) {
+    const base = config.localUrl.replace(/\/+$/, '');
+
+    // Las referencias se suben una vez y se reutilizan en el workflow.
+    const uploaded: string[] = [];
+    for (const reference of references.slice(0, config.localMaxReferences)) {
       try {
-        return await this.runOnce(config, prompt, mode);
+        uploaded.push(await this.uploadImage(base, reference));
       } catch (error) {
-        lastError = error;
-        this.deps.logger.warn({ err: error, mode }, 'Generación local falló; se prueba el otro modelo');
+        this.deps.logger.warn({ err: error }, 'No se pudo subir una referencia de estilo');
       }
     }
-    throw lastError instanceof Error ? lastError : new Error('no se pudo generar en local');
+    if (references.length > 0 && uploaded.length === 0) {
+      this.deps.logger.warn('Ninguna referencia de estilo se pudo usar; se genera sin ellas');
+    }
+
+    const workflow = this.chromaWorkflow(prompt, config, uploaded);
+    return this.runWorkflow(base, config, workflow);
   }
 
-  private async runOnce(
-    config: ImageConfig,
+  /** Workflow Chroma + IPAdapter sobre las referencias de estilo. */
+  private chromaWorkflow(
     prompt: string,
-    mode: 'flux' | 'sdxl',
+    config: ImageConfig,
+    referenceImages: string[],
+  ): Record<string, ComfyWorkflowNode> {
+    const negative =
+      'baja calidad, borroso, deformado, manos malas, dedos de mas, dedos de menos, pies malos, ' +
+      'texto, marca de agua, firma, anatomia incorrecta, artefactos';
+    const nodes: Record<string, ComfyWorkflowNode> = {
+      '1': {
+        class_type: 'UNETLoader',
+        inputs: { unet_name: config.localChromaModel, weight_dtype: 'default' },
+      },
+      '2': {
+        class_type: 'DualCLIPLoader',
+        inputs: { clip_name1: config.localT5Model, clip_name2: config.localClipModel, type: 'flux' },
+      },
+      '3': { class_type: 'VAELoader', inputs: { vae_name: config.localVaeModel } },
+      '4': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['2', 0] } },
+      '5': { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: ['2', 0] } },
+      '6': { class_type: 'EmptySD3LatentImage', inputs: { width: 896, height: 1152, batch_size: 1 } },
+    };
+
+    // La cadena de IPAdapter alimenta al sampler con el modelo condicionado.
+    let modelRef: [string, number] = ['1', 0];
+    if (referenceImages.length > 0) {
+      nodes['10'] = {
+        class_type: 'IPAdapterUnifiedLoader',
+        inputs: { model: modelRef, preset: 'PLUS (high strength)' },
+      };
+      modelRef = ['10', 0];
+      let last = '10';
+      referenceImages.forEach((image, index) => {
+        const id = `2${index}`;
+        nodes[id] = {
+          class_type: 'IPAdapter',
+          inputs: {
+            model: [last, 0],
+            ipadapter: ['10', 1],
+            image,
+            weight: config.localStyleWeight,
+            start_at: 0,
+            end_at: 1,
+            weight_type: 'linear',
+          },
+        };
+        last = id;
+      });
+      modelRef = [last, 0];
+    }
+
+    nodes['30'] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed: randomSeed(),
+        steps: config.localSteps,
+        cfg: 1,
+        sampler_name: 'euler',
+        scheduler: 'simple',
+        denoise: 1,
+        model: modelRef,
+        positive: ['4', 0],
+        negative: ['5', 0],
+        latent_image: ['6', 0],
+      },
+    };
+    nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['3', 0] } };
+    nodes['32'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'karakord', images: ['31', 0] } };
+    return nodes;
+  }
+
+  /** Sube una imagen a la carpeta input de ComfyUI y devuelve su nombre. */
+  private async uploadImage(base: string, reference: LocalReference): Promise<string> {
+    const ext = reference.mime.includes('png') ? 'png' : reference.mime.includes('webp') ? 'webp' : 'jpg';
+    const name = `karakord-ref-${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+    const form = new FormData();
+    form.append('image', new Blob([Buffer.from(reference.base64, 'base64')], { type: reference.mime }), name);
+    form.append('overwrite', 'true');
+    const response = await this.fetchImpl(`${base}/upload/image`, { method: 'POST', body: form });
+    if (!response.ok) throw new Error(`subida a ComfyUI HTTP ${response.status}`);
+    const payload = (await response.json()) as { name?: string; subfolder?: string };
+    if (!payload.name) throw new Error('ComfyUI no devolvió nombre de imagen');
+    return payload.subfolder ? `${payload.subfolder}/${payload.name}` : payload.name;
+  }
+
+  private async runWorkflow(
+    base: string,
+    config: ImageConfig,
+    workflow: Record<string, ComfyWorkflowNode>,
   ): Promise<LocalImageResult> {
-    const workflow = mode === 'flux' ? this.fluxWorkflow(prompt, config) : this.sdxlWorkflow(prompt, config);
-    const base = config.localUrl.replace(/\/+$/, '');
     const clientId = `karakord-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const queued = await this.postJson<{ prompt_id?: string; error?: unknown }>(`${base}/prompt`, {
       prompt: workflow,
       client_id: clientId,
     });
     const promptId = queued.prompt_id;
-    if (!promptId) throw new Error(`ComfyUI rechazó el workflow: ${JSON.stringify(queued.error ?? queued).slice(0, 300)}`);
+    if (!promptId) {
+      throw new Error(`ComfyUI rechazó el workflow: ${JSON.stringify(queued.error ?? queued).slice(0, 300)}`);
+    }
 
     const deadline = Date.now() + config.localTimeoutMs;
     let filename: string | undefined;
@@ -78,8 +175,15 @@ export class ComfyUiClient {
     while (Date.now() < deadline) {
       const history = await this.getJson<Record<string, unknown>>(`${base}/history/${promptId}`);
       const entry = history[promptId] as
-        | { outputs?: Record<string, { images?: Array<{ filename?: string; subfolder?: string }> }> }
+        | {
+            status?: { status_str?: string; messages?: Array<[string, { exception_message?: string }]> };
+            outputs?: Record<string, { images?: Array<{ filename?: string; subfolder?: string }> }>;
+          }
         | undefined;
+      if (entry?.status?.status_str === 'error') {
+        const detail = entry.status.messages?.find(([kind]) => kind === 'execution_error')?.[1];
+        throw new Error(`ComfyUI error: ${detail?.exception_message ?? 'desconocido'}`);
+      }
       if (entry?.outputs) {
         for (const output of Object.values(entry.outputs)) {
           const image = output.images?.[0];
@@ -99,83 +203,11 @@ export class ComfyUiClient {
     view.searchParams.set('filename', filename);
     if (subfolder) view.searchParams.set('subfolder', subfolder);
     view.searchParams.set('type', 'output');
-    const response = await this.fetchImpl(view, {
-      signal: AbortSignal.timeout(config.localTimeoutMs),
-    });
+    const response = await this.fetchImpl(view, { signal: AbortSignal.timeout(config.localTimeoutMs) });
     if (!response.ok) throw new Error(`descarga de ComfyUI HTTP ${response.status}`);
     return {
       bytes: Buffer.from(await response.arrayBuffer()),
       contentType: response.headers.get('content-type') ?? 'image/png',
-    };
-  }
-
-  /** Workflow Flux: UNet fp8 + CLIP doble + VAE aparte. */
-  private fluxWorkflow(prompt: string, config: ImageConfig): Record<string, ComfyWorkflowNode> {
-    return {
-      '1': { class_type: 'UNETLoader', inputs: { unet_name: config.localFluxModel, weight_dtype: 'default' } },
-      '2': {
-        class_type: 'DualCLIPLoader',
-        inputs: { clip_name1: config.localT5Model, clip_name2: config.localClipModel, type: 'flux' },
-      },
-      '3': { class_type: 'VAELoader', inputs: { vae_name: config.localVaeModel } },
-      '4': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['2', 0] } },
-      '5': { class_type: 'EmptySD3LatentImage', inputs: { width: 832, height: 1216, batch_size: 1 } },
-      '6': {
-        class_type: 'KSampler',
-        inputs: {
-          seed: randomSeed(),
-          steps: 20,
-          cfg: 1,
-          sampler_name: 'euler',
-          scheduler: 'simple',
-          denoise: 1,
-          model: ['1', 0],
-          positive: ['4', 0],
-          negative: ['4', 0],
-          latent_image: ['5', 0],
-        },
-      },
-      '7': { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['3', 0] } },
-      '8': { class_type: 'SaveImage', inputs: { filename_prefix: 'karakord', images: ['7', 0] } },
-    };
-  }
-
-  /** Workflow SDXL: checkpoint único, CLIP integrado. */
-  private sdxlWorkflow(prompt: string, config: ImageConfig): Record<string, ComfyWorkflowNode> {
-    return {
-      '1': {
-        class_type: 'CheckpointLoaderSimple',
-        inputs: { ckpt_name: config.localSdxlModel },
-      },
-      '2': {
-        class_type: 'CLIPTextEncode',
-        inputs: { text: prompt, clip: ['1', 1] },
-      },
-      '3': {
-        class_type: 'CLIPTextEncode',
-        inputs: {
-          text: 'baja calidad, borroso, deformado, texto, marca de agua, mala anatomia',
-          clip: ['1', 1],
-        },
-      },
-      '4': { class_type: 'EmptyLatentImage', inputs: { width: 832, height: 1216, batch_size: 1 } },
-      '5': {
-        class_type: 'KSampler',
-        inputs: {
-          seed: randomSeed(),
-          steps: 28,
-          cfg: 6,
-          sampler_name: 'dpmpp_2m',
-          scheduler: 'karras',
-          denoise: 1,
-          model: ['1', 0],
-          positive: ['2', 0],
-          negative: ['3', 0],
-          latent_image: ['4', 0],
-        },
-      },
-      '6': { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } },
-      '7': { class_type: 'SaveImage', inputs: { filename_prefix: 'karakord', images: ['6', 0] } },
     };
   }
 
@@ -205,10 +237,4 @@ function sleep(ms: number): Promise<void> {
 
 function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 31);
-}
-
-/** Reexportado para el worker que corre fuera del bot. */
-export async function readImageFile(path: string): Promise<LocalImageResult> {
-  const bytes = await readFile(path === '' ? join(tmpdir(), 'missing') : path);
-  return { bytes, contentType: 'image/png' };
 }

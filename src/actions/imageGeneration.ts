@@ -172,15 +172,17 @@ export class ImageGenerationService {
     references: Array<{ mime: string; base64: string }>,
   ): Promise<{ data: { bytes: Buffer; contentType: string; url?: string }; model: string }> {
     const client = new ComfyUiClient(() => config, { logger: this.deps.logger, fetchImpl: this.fetchImpl });
-    // El backend local no acepta condicionamiento por imagen en este pipeline;
-    // las referencias se describen en el prompt para no perder el estilo.
-    const styled =
-      references.length > 0
-        ? `${prompt}. Mantén el estilo de las referencias: misma técnica, línea, paleta y proporciones.`
-        : prompt;
-    const result = await client.generate(styled);
-    this.deps.logger.info({ model: config.localModel }, 'Dibujo generado en local');
-    return { data: result, model: `local:${config.localModel}` };
+    // Las referencias se mandan de verdad a ComfyUI (IPAdapter), no solo
+    // descritas en el prompt: así se replica la técnica y la paleta reales.
+    const result = await client.generate(
+      prompt,
+      references.map((reference) => ({ mime: reference.mime, base64: reference.base64 })),
+    );
+    this.deps.logger.info(
+      { model: config.localChromaModel, references: references.length },
+      'Dibujo generado en local',
+    );
+    return { data: result, model: `local:chroma` };
   }
 
   private async fetchImage(
