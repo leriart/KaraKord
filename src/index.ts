@@ -17,6 +17,7 @@ import { GifService } from './actions/gifs.js';
 import { MemeService } from './actions/memes.js';
 import { WebSearchService } from './actions/webSearch.js';
 import { ImageGenerationService, type ImageJob } from './actions/imageGeneration.js';
+import { composeImagePrompt } from './actions/imagePrompt.js';
 import { AgentService } from './agent/service.js';
 import { handleMessageCreate, type HandlerDeps } from './handlers/messageCreate.js';
 import { handleDmApprovalButton } from './handlers/dmApproval.js';
@@ -81,6 +82,10 @@ async function main(): Promise<void> {
   const imageHooks: {
     onBusyChange?: (busy: boolean, label?: string) => void;
     onJobSettled?: (job: ImageJob) => void;
+    composePrompt?: (
+      request: string,
+      references: Array<{ mime: string; base64: string }>,
+    ) => Promise<string | null>;
   } = {};
   const imageGeneration = config.image.enabled || config.image.localEnabled
     ? new ImageGenerationService({
@@ -88,6 +93,10 @@ async function main(): Promise<void> {
         logger,
         onBusyChange: (busy, label) => imageHooks.onBusyChange?.(busy, label),
         onJobSettled: (job) => imageHooks.onJobSettled?.(job),
+        composePrompt: (request, references) =>
+          imageHooks.composePrompt
+            ? imageHooks.composePrompt(request, references)
+            : Promise.resolve(null),
       })
     : undefined;
   const cost = new CostService(memory, settings, metrics);
@@ -530,6 +539,17 @@ async function main(): Promise<void> {
   if (dashboard) {
     await dashboard.start();
   }
+
+  // El prompt del dibujo lo escribe el modelo con visión, mirando las
+  // referencias reales del estilo.
+  imageHooks.composePrompt = (request, references) =>
+    composeImagePrompt({
+      brain,
+      logger,
+      request,
+      references,
+      styleHint: config.image.stylePrompt,
+    });
 
   const presence = new PresenceService(client, settings, logger, metrics);
 

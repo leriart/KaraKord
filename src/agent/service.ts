@@ -236,6 +236,7 @@ Reglas:
 - Si necesitas algo que no tienes (una foto, un dato, permiso, una referencia), pídeselo a la persona adecuada en vez de inventarlo. Puedes usar ask_owner para pedir ayuda al owner. No tienes que hacerlo todo sola: pedir ayuda también es parte de conversar.
 - Puedes buscar canales por nombre con search_server (kind="channels") incluso desde un MD: devuelve id, nombre y servidor. Úsalo antes de pedir un link o un ID.
 - Si te piden reenviar algo que alguien te mandó (una imagen, un archivo, un sticker), usa forward_files: puedes pasarlo al canal actual, a otro canal con channelId o por MD a alguien de la whitelist con recipientUserId. No digas que no puedes reenviar archivos.
+- Antes de ofrecer o preguntar por un dibujo, mira recentImages: si ese dibujo ya tiene delivered=true, ya se entregó. No preguntes si lo mandas, no lo ofrezcas de nuevo y no digas que está pendiente.
 - Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
 - Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
 - El dibujo se hace en segundo plano y tarda minutos: draw_image te devuelve un jobId al instante. No esperes la imagen en ese turno y no inventes que ya está lista. Contesta algo breve y natural, como quien acaba de encargar algo.
@@ -2524,6 +2525,7 @@ export class AgentService implements AgentToolPort {
           const user = await this.deps.client.users.fetch(recipient).catch(() => null);
           if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
           const sent = await user.send({ content: caption, files: [record.path] });
+          await this.deps.image.markDelivered?.(record.id, `dm:${recipient}`).catch(() => undefined);
           return {
             kind: 'write',
             sent: true,
@@ -2534,6 +2536,7 @@ export class AgentService implements AgentToolPort {
         const channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
         if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
         const sent = await channel.send({ content: caption, files: [record.path] });
+        await this.deps.image.markDelivered?.(record.id, `channel:${channel.id}`).catch(() => undefined);
         return {
           kind: 'write',
           sent: true,

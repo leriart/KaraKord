@@ -201,6 +201,7 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_KONTEXT_MODEL: z.string().default('split_files/diffusion_models/flux1-dev-kontext_fp8_scaled.safetensors'),
   KARAKORD_IMAGE_LOCAL_CHROMA_MODEL: z.string().default('split_files/diffusion_models/Chroma1-HD-fp8mixed.safetensors'),
   KARAKORD_IMAGE_SIGNATURE: z.string().default(''),
+  KARAKORD_IMAGE_VISION_PROMPTS: boolFromEnv.default(true),
   KARAKORD_IMAGE_STYLE_PROMPT: z.string().default(
     'ilustración anime luminosa, paleta magenta y rosa intenso con morados profundos, alta saturación, luz cálida de tarde entrando por la ventana, tonos claros y piel iluminada, contraste medio, acabado limpio y brillante',
   ),
@@ -380,6 +381,7 @@ export interface ImageConfig {
   readonly localChromaModel: string;
   readonly signature: string;
   readonly stylePrompt: string;
+  readonly visionPrompts: boolean;
   readonly signatureSize: number;
   readonly signatureOpacity: number;
   readonly signatureMargin: number;
@@ -711,6 +713,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localChromaModel: raw.KARAKORD_IMAGE_LOCAL_CHROMA_MODEL,
       signature: raw.KARAKORD_IMAGE_SIGNATURE,
       stylePrompt: raw.KARAKORD_IMAGE_STYLE_PROMPT,
+      visionPrompts: raw.KARAKORD_IMAGE_VISION_PROMPTS,
       signatureSize: raw.KARAKORD_IMAGE_SIGNATURE_SIZE,
       signatureOpacity: raw.KARAKORD_IMAGE_SIGNATURE_OPACITY,
       signatureMargin: raw.KARAKORD_IMAGE_SIGNATURE_MARGIN,

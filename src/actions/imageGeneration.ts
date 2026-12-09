@@ -16,6 +16,9 @@ interface ImageRecord {
   parentId?: string;
   corrections: number;
   createdAt: number;
+  /** Cuándo se entregó y a dónde, para no volver a ofrecerlo. */
+  deliveredAt?: number;
+  deliveredTo?: string;
 }
 
 interface ImageState {
@@ -67,6 +70,8 @@ export interface ImageGenerationDeps {
   onBusyChange?: (busy: boolean, label?: string) => void;
   /** Se llama cuando un trabajo termina, con éxito o no. */
   onJobSettled?: (job: ImageJob) => void;
+  /** Compone el prompt final mirando las referencias (modelo con visión). */
+  composePrompt?: (request: string, references: Array<{ mime: string; base64: string }>) => Promise<string | null>;
 }
 
 /**
@@ -206,6 +211,17 @@ export class ImageGenerationService {
     return [...state.records].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
   }
 
+  /** Marca un dibujo como entregado: ya no se vuelve a ofrecer. */
+  async markDelivered(id: string, target: string): Promise<void> {
+    const config = this.deps.getConfig();
+    const state = await this.readState(config.outputDir);
+    const record = state.records.find((item) => item.id === id);
+    if (!record) return;
+    record.deliveredAt = Date.now();
+    record.deliveredTo = target;
+    await this.writeState(config.outputDir, state);
+  }
+
   async findImage(id: string): Promise<ImageRecord | undefined> {
     const config = this.deps.getConfig();
     const state = await this.readState(config.outputDir);
@@ -235,9 +251,16 @@ export class ImageGenerationService {
       throw new Error(`máximo ${config.maxCorrections} correcciones por imagen`);
     }
     const references = await this.loadReferences(config, parent?.path, input.referenceUrls);
-    const fullPrompt = this.buildPrompt(prompt, Boolean(parent), references.length);
+    // El prompt final lo escribe un modelo que ve las referencias; si falla,
+    // se usa tal cual lo pidió la persona.
+    let finalPrompt = prompt;
+    if (config.visionPrompts && this.deps.composePrompt && references.length > 0) {
+      const composed = await this.deps.composePrompt(prompt, references);
+      if (composed) finalPrompt = composed;
+    }
+    const fullPrompt = this.buildPrompt(finalPrompt, Boolean(parent), references.length);
     const { data, model } = config.localEnabled
-      ? await this.requestLocal(config, prompt, references)
+      ? await this.requestLocal(config, fullPrompt, references)
       : await this.requestImage(config, fullPrompt, references);
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);
