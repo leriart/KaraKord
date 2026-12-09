@@ -2482,11 +2482,22 @@ export class AgentService implements AgentToolPort {
         if (stringArg(args.caption)) {
           this.pendingCaptions.set(job.id, truncate(stringArg(args.caption) ?? '', 400));
         }
+        if (job.status === 'done' && job.result) {
+          return {
+            kind: 'read',
+            value: {
+              jobId: job.id,
+              status: 'done',
+              imageId: job.result.id,
+              note: 'Ese dibujo ya estaba hecho: no encargues otro. Entrégalo con send_image usando imageId.',
+            },
+          };
+        }
         return {
           kind: 'read',
           value: {
             jobId: job.id,
-            status: 'queued',
+            status: job.status,
             note: 'El dibujo se está haciendo en segundo plano. No esperes la imagen aquí: avisa que ya lo estás haciendo y entrégalo con send_image cuando esté listo y el momento sea bueno.',
           },
         };

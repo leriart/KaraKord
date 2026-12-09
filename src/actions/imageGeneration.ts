@@ -73,6 +73,29 @@ export interface ImageGenerationDeps {
  * Generación de dibujos con Abacus. Mantiene un estado pequeño en disco para
  * el límite diario y las correcciones; no guarda prompts de terceros en logs.
  */
+/** Ventana en la que dos encargos parecidos se consideran el mismo. */
+const DEDUPE_WINDOW_MS = 20 * 60_000;
+
+function normalizePrompt(text: string): Set<string> {
+  const stop = new Set([
+    'de', 'la', 'el', 'los', 'las', 'una', 'uno', 'un', 'y', 'con', 'en', 'del',
+    'al', 'por', 'para', 'que', 'su', 'sus', 'muy', 'más', 'mas', 'como',
+  ]);
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^a-z0-9áéíóúñü]+/i)
+      .filter((word) => word.length >= 3 && !stop.has(word)),
+  );
+}
+
+function promptSimilarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let shared = 0;
+  for (const word of a) if (b.has(word)) shared += 1;
+  return shared / Math.min(a.size, b.size);
+}
+
 export class ImageGenerationService {
   private readonly fetchImpl: typeof fetch;
   private readonly jobs = new Map<string, ImageJob>();
@@ -88,6 +111,20 @@ export class ImageGenerationService {
    * que la conversación no se quede esperando varios minutos a la GPU.
    */
   startJob(input: ImageGenerationRequest & { requestedBy?: string }): ImageJob {
+    // Candado contra encargos duplicados: si en el mismo canal ya hay un
+    // dibujo parecido reciente, se devuelve ese en vez de generar otro.
+    const candidate = normalizePrompt(input.prompt);
+    const recent = [...this.jobs.values()].filter(
+      (item) => item.channelId === input.channelId && Date.now() - item.createdAt < DEDUPE_WINDOW_MS,
+    );
+    const twin = recent.find((item) => promptSimilarity(normalizePrompt(item.prompt), candidate) >= 0.6);
+    if (twin) {
+      this.deps.logger.info(
+        { jobId: twin.id, status: twin.status },
+        'Encargo de dibujo duplicado: se reutiliza el existente',
+      );
+      return { ...twin };
+    }
     const job: ImageJob = {
       id: newId('job'),
       status: 'queued',
