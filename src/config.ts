@@ -181,6 +181,10 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_MODEL: z.enum(['flux', 'sdxl']).default('flux'),
   KARAKORD_IMAGE_LOCAL_KONTEXT_MODEL: z.string().default('split_files/diffusion_models/flux1-dev-kontext_fp8_scaled.safetensors'),
   KARAKORD_IMAGE_LOCAL_CHROMA_MODEL: z.string().default('split_files/diffusion_models/Chroma1-HD-fp8mixed.safetensors'),
+  KARAKORD_IMAGE_SIGNATURE: z.string().default(''),
+  KARAKORD_IMAGE_SIGNATURE_SIZE: intFromEnv(64, 12),
+  KARAKORD_IMAGE_SIGNATURE_OPACITY: z.coerce.number().min(0.05).max(1).default(0.55),
+  KARAKORD_IMAGE_SIGNATURE_MARGIN: intFromEnv(28, 0),
   KARAKORD_IMAGE_LOCAL_WIDTH: intFromEnv(896, 256),
   KARAKORD_IMAGE_LOCAL_HEIGHT: intFromEnv(1152, 256),
   KARAKORD_IMAGE_LOCAL_FLUX_MODEL: z.string().default('flux1-dev-fp8.safetensors'),
@@ -333,6 +337,10 @@ export interface ImageConfig {
   readonly localModel: 'flux' | 'sdxl';
   readonly localKontextModel: string;
   readonly localChromaModel: string;
+  readonly signature: string;
+  readonly signatureSize: number;
+  readonly signatureOpacity: number;
+  readonly signatureMargin: number;
   readonly localWidth: number;
   readonly localHeight: number;
   readonly localFluxModel: string;
@@ -640,6 +648,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localModel: raw.KARAKORD_IMAGE_LOCAL_MODEL,
       localKontextModel: raw.KARAKORD_IMAGE_LOCAL_KONTEXT_MODEL,
       localChromaModel: raw.KARAKORD_IMAGE_LOCAL_CHROMA_MODEL,
+      signature: raw.KARAKORD_IMAGE_SIGNATURE,
+      signatureSize: raw.KARAKORD_IMAGE_SIGNATURE_SIZE,
+      signatureOpacity: raw.KARAKORD_IMAGE_SIGNATURE_OPACITY,
+      signatureMargin: raw.KARAKORD_IMAGE_SIGNATURE_MARGIN,
       localWidth: raw.KARAKORD_IMAGE_LOCAL_WIDTH,
       localHeight: raw.KARAKORD_IMAGE_LOCAL_HEIGHT,
       localFluxModel: raw.KARAKORD_IMAGE_LOCAL_FLUX_MODEL,

@@ -150,7 +150,24 @@ export class ComfyUiClient {
       },
     };
     nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['3', 0] } };
-    nodes['32'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'karakord', images: ['31', 0] } };
+    // Firma en cursiva en la esquina. El texto llega por configuración, nunca
+    // está escrito en el código.
+    if (config.signature && config.signature.trim()) {
+      nodes['33'] = {
+        class_type: 'KarakordSignature',
+        inputs: {
+          images: ['31', 0],
+          text: config.signature.trim(),
+          size: config.signatureSize,
+          opacity: config.signatureOpacity,
+          margin: config.signatureMargin,
+        },
+      };
+    }
+    nodes['32'] = {
+      class_type: 'SaveImage',
+      inputs: { filename_prefix: 'karakord', images: [config.signature ? '33' : '31', 0] },
+    };
     return nodes;
   }
 
