@@ -54,7 +54,7 @@ export class ComfyUiClient {
     // Se decide el motor antes de subir nada: si el motor elegido no usa
     // referencias, subirlas sería tiempo perdido.
     const engine = references.length > 0 ? config.localEngineWithRefs : config.localEngine;
-    const usesReferences = engine !== 'flux2';
+    const usesReferences = true;
     const uploaded: string[] = [];
     for (const reference of usesReferences ? references.slice(0, config.localMaxReferences) : []) {
       try {
@@ -73,7 +73,7 @@ export class ComfyUiClient {
         : engine === 'sdxl'
           ? this.sdxlWorkflow(prompt, config, uploaded)
           : engine === 'flux2'
-            ? this.flux2Workflow(prompt, config)
+            ? this.flux2Workflow(prompt, config, uploaded)
             : this.kontextWorkflow(prompt, config, uploaded);
     return this.runWorkflow(base, config, workflow);
   }
@@ -202,7 +202,15 @@ export class ComfyUiClient {
    * Workflow FLUX.2 (Klein). Generación nueva, con mejor anatomía y
    * coherencia que FLUX.1. Usa su propio latente y planificador.
    */
-  private flux2Workflow(prompt: string, config: ImageConfig): Record<string, ComfyWorkflowNode> {
+  /**
+   * Workflow FLUX.2 (Klein). Generación nueva, con mejor anatomía y
+   * coherencia que FLUX.1. Acepta referencias con ReferenceLatent.
+   */
+  private flux2Workflow(
+    prompt: string,
+    config: ImageConfig,
+    referenceImages: string[] = [],
+  ): Record<string, ComfyWorkflowNode> {
     const negative =
       'manos deformes, dedos de más, dedos de menos, dedos fusionados, pies deformes, ' +
       'anatomía incorrecta, texto, marca de agua, firma, baja calidad, borroso';
@@ -226,23 +234,39 @@ export class ComfyUiClient {
         class_type: 'EmptyFlux2LatentImage',
         inputs: { width: config.localWidth, height: config.localHeight, batch_size: 1 },
       },
-      '30': {
-        class_type: 'KSampler',
-        inputs: {
-          seed: randomSeed(),
-          steps: config.localFlux2Steps,
-          cfg: config.localFlux2Cfg,
-          sampler_name: 'euler',
-          scheduler: 'simple',
-          denoise: 1,
-          model: ['1', 0],
-          positive: ['4', 0],
-          negative: ['5', 0],
-          latent_image: ['6', 0],
-        },
-      },
-      '31': { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['3', 0] } },
     };
+
+    // Referencias por ReferenceLatent: verificado que FLUX.2 las aplica.
+    let positiveRef: [string, number] = ['4', 0];
+    referenceImages.forEach((image, index) => {
+      const loadId = `4${index}`;
+      const encId = `5${index}`;
+      const refId = `6${index}`;
+      nodes[loadId] = { class_type: 'LoadImage', inputs: { image } };
+      nodes[encId] = { class_type: 'VAEEncode', inputs: { pixels: [loadId, 0], vae: ['3', 0] } };
+      nodes[refId] = {
+        class_type: 'ReferenceLatent',
+        inputs: { conditioning: positiveRef, latent: [encId, 0] },
+      };
+      positiveRef = [refId, 0];
+    });
+
+    nodes['30'] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed: randomSeed(),
+        steps: config.localFlux2Steps,
+        cfg: config.localFlux2Cfg,
+        sampler_name: 'euler',
+        scheduler: 'simple',
+        denoise: 1,
+        model: ['1', 0],
+        positive: positiveRef,
+        negative: ['5', 0],
+        latent_image: ['6', 0],
+      },
+    };
+    nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['3', 0] } };
     if (config.signature && config.signature.trim()) {
       nodes['33'] = {
         class_type: 'KarakordSignature',
