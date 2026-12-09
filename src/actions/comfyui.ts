@@ -51,21 +51,21 @@ export class ComfyUiClient {
     if (!config.localEnabled) throw new Error('generación local desactivada');
     const base = config.localUrl.replace(/\/+$/, '');
 
+    // Se decide el motor antes de subir nada: si el motor elegido no usa
+    // referencias, subirlas sería tiempo perdido.
+    const engine = references.length > 0 ? config.localEngineWithRefs : config.localEngine;
+    const usesReferences = engine !== 'flux2';
     const uploaded: string[] = [];
-    for (const reference of references.slice(0, config.localMaxReferences)) {
+    for (const reference of usesReferences ? references.slice(0, config.localMaxReferences) : []) {
       try {
         uploaded.push(await this.uploadImage(base, reference));
       } catch (error) {
         this.deps.logger.warn({ err: error }, 'No se pudo subir una referencia de estilo');
       }
     }
-    if (references.length > 0 && uploaded.length === 0) {
+    if (usesReferences && references.length > 0 && uploaded.length === 0) {
       this.deps.logger.warn('Ninguna referencia de estilo se pudo usar; se genera sin ellas');
     }
-
-    // Con referencias, Kontext: es el unico motor que las aplica de verdad
-    // (verificado: Qwen las ignora por completo). Sin referencias, Qwen.
-    const engine = uploaded.length > 0 ? config.localEngineWithRefs : config.localEngine;
     this.deps.logger.info({ engine, references: uploaded.length }, 'Motor de dibujo');
     const workflow =
       engine === 'qwen'
@@ -217,7 +217,10 @@ export class ComfyUiClient {
         inputs: { clip_name: config.localFlux2TextEncoder, type: 'flux2' },
       },
       '3': { class_type: 'VAELoader', inputs: { vae_name: config.localFlux2Vae } },
-      '4': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['2', 0] } },
+      '4': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: [prompt, config.stylePrompt].filter(Boolean).join('. '), clip: ['2', 0] },
+      },
       '5': { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: ['2', 0] } },
       '6': {
         class_type: 'EmptyFlux2LatentImage',
