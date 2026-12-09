@@ -639,6 +639,92 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 16,
+    name: 'vida_humana',
+    up: (db) => {
+      db.exec(`
+        ALTER TABLE user_profiles ADD COLUMN preferred_channel_id TEXT;
+
+        -- Vínculos: bromas internas, apodos, momentos compartidos y rituales.
+        CREATE TABLE IF NOT EXISTS bond_memories (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL DEFAULT '',
+          user_id TEXT,
+          kind TEXT NOT NULL,
+          title TEXT NOT NULL,
+          detail TEXT,
+          participants TEXT NOT NULL DEFAULT '[]',
+          channel_id TEXT,
+          source_message_id TEXT,
+          strength REAL NOT NULL DEFAULT 0.5,
+          uses INTEGER NOT NULL DEFAULT 0,
+          last_used_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bond_memories_scope
+          ON bond_memories(guild_id, kind, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_bond_memories_user
+          ON bond_memories(user_id);
+
+        -- Opiniones estables del bot; una por tema y ámbito.
+        CREATE TABLE IF NOT EXISTS opinions (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL DEFAULT '',
+          topic TEXT NOT NULL,
+          topic_key TEXT NOT NULL,
+          stance TEXT NOT NULL,
+          reason TEXT,
+          confidence REAL NOT NULL DEFAULT 0.6,
+          previous_stance TEXT,
+          changed_count INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(guild_id, topic_key)
+        );
+
+        -- Diario propio: lo que el bot hizo de verdad cada día.
+        CREATE TABLE IF NOT EXISTS life_events (
+          id TEXT PRIMARY KEY,
+          day TEXT NOT NULL,
+          guild_id TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          detail TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_life_events_day ON life_events(day, created_at);
+
+        -- Estado emocional por ámbito ('' = global).
+        CREATE TABLE IF NOT EXISTS emotion_state (
+          scope TEXT PRIMARY KEY,
+          valence REAL NOT NULL DEFAULT 0,
+          arousal REAL NOT NULL DEFAULT 0.5,
+          label TEXT NOT NULL DEFAULT 'tranquila',
+          cause TEXT,
+          updated_at INTEGER NOT NULL
+        );
+
+        -- Actividades de comunidad: juegos, retos y planes en curso.
+        CREATE TABLE IF NOT EXISTS community_activities (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL,
+          channel_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          title TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL DEFAULT 'open',
+          started_by TEXT,
+          closes_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_community_activities_open
+          ON community_activities(guild_id, status, updated_at);
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {

@@ -23,6 +23,35 @@ export const aiConnectionSettingsSchema = z.object({
   streaming: z.boolean(),
 });
 
+/**
+ * Tareas a las que se puede asignar un modelo propio. `provider` vacío
+ * significa «heredar»: se usa la conexión principal (`connections.ai`, o
+ * `judgeAi` para el juez si `useSeparateJudge` está activo).
+ */
+export const MODEL_ROLES = [
+  'reply',
+  'judge',
+  'agent',
+  'vision',
+  'voice',
+  'summary',
+  'extraction',
+  'image',
+] as const;
+export type ModelRole = (typeof MODEL_ROLES)[number];
+
+export const roleModelSchema = z.object({
+  /** Id de proveedor del catálogo (`src/brain/catalog.ts`); '' = heredar. */
+  provider: z.string().max(40).regex(/^[a-z0-9-]*$/),
+  model: z.string().max(200),
+});
+export type RoleModel = z.infer<typeof roleModelSchema>;
+
+export const providerConnectionSchema = z.object({
+  /** Vacío = URL por defecto del catálogo. */
+  baseUrl: z.string().max(500),
+});
+
 export const runtimeSettingsSchema = z.object({
   settingsVersion: z.number().int().min(1).max(1_000).default(2),
   participation: z.object({
@@ -162,6 +191,14 @@ export const runtimeSettingsSchema = z.object({
       soundboard: z.boolean(),
       prosody: z.boolean(),
     }),
+    life: z.object({
+      enabled: z.boolean(),
+      routine: z.boolean(),
+      emotions: z.boolean(),
+      opinions: z.boolean(),
+      bonds: z.boolean(),
+      activities: z.boolean(),
+    }),
     disclosure: z.object({
       honestWhenAsked: z.boolean(),
       discloseProactively: z.boolean(),
@@ -218,6 +255,18 @@ export const runtimeSettingsSchema = z.object({
     ai: aiConnectionSettingsSchema,
     useSeparateJudge: z.boolean(),
     judgeAi: aiConnectionSettingsSchema,
+    /** Proveedores conectados por id de catálogo. Las claves van en `SecretStore`. */
+    providers: z.record(z.string().regex(/^[a-z0-9-]{1,40}$/), providerConnectionSchema),
+    roles: z.object({
+      reply: roleModelSchema,
+      judge: roleModelSchema,
+      agent: roleModelSchema,
+      vision: roleModelSchema,
+      voice: roleModelSchema,
+      summary: roleModelSchema,
+      extraction: roleModelSchema,
+      image: roleModelSchema,
+    }),
     discord: z.object({
       clientId: z.string().max(32),
       guildId: z.string().max(32),
@@ -401,6 +450,14 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
         soundboard: false,
         prosody: true,
       },
+      life: {
+        enabled: !testing,
+        routine: true,
+        emotions: true,
+        opinions: true,
+        bonds: true,
+        activities: true,
+      },
       disclosure: {
         honestWhenAsked: true,
         discloseProactively: false,
@@ -444,6 +501,17 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
       ai,
       useSeparateJudge: false,
       judgeAi: { ...ai, stop: [...ai.stop] },
+      providers: {},
+      roles: {
+        reply: { provider: '', model: '' },
+        judge: { provider: '', model: '' },
+        agent: { provider: '', model: '' },
+        vision: { provider: '', model: '' },
+        voice: { provider: '', model: '' },
+        summary: { provider: '', model: '' },
+        extraction: { provider: '', model: '' },
+        image: { provider: '', model: '' },
+      },
       discord: {
         clientId: config.discord.clientId ?? '',
         guildId: config.discord.guildId ?? '',
