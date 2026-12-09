@@ -11,6 +11,13 @@ const state = {
   guildId: '',
   guilds: [],
   guildsLoaded: false,
+  paused: false,
+  insightsDays: 7,
+  jobsStatus: '',
+  privacyUserId: '',
+  privacyQuery: '',
+  auditFilter: {},
+  auditRows: [],
 };
 let guildsLoading = null;
 let flashTimer = null;
@@ -20,13 +27,16 @@ let chromeBound = false;
 
 const TABS = [
   ['overview', 'Resumen'],
+  ['insights', 'Actividad'],
   ['servers', 'Servidores'],
+  ['jobs', 'Tareas'],
   ['connections', 'Conexiones'],
   ['models', 'Modelos'],
   ['settings', 'Identidad'],
   ['humanity', 'Humanidad'],
   ['gallery', 'Galería'],
   ['access', 'Acceso'],
+  ['privacy', 'Privacidad'],
   ['dms', 'MDs'],
   ['channels', 'Canales'],
   ['memory', 'Memoria'],
@@ -41,23 +51,26 @@ const TABS = [
 ];
 
 const TAB_GROUPS = [
-  ['Operación', ['overview', 'servers', 'channels', 'dms']],
+  ['Operación', ['overview', 'insights', 'servers', 'jobs', 'channels', 'dms']],
   ['Contenido', ['gallery']],
-  ['Comportamiento', ['settings', 'humanity', 'voice', 'access']],
+  ['Comportamiento', ['settings', 'humanity', 'voice', 'access', 'privacy']],
   ['Sistema', ['connections', 'models', 'capabilities', 'memory', 'security', 'system']],
   ['Avanzado', ['logs', 'playground', 'audit', 'users']],
 ];
 
-const SCOPED_TABS = new Set(['overview', 'servers', 'channels', 'memory', 'voice', 'access']);
+const SCOPED_TABS = new Set(['overview', 'insights', 'servers', 'channels', 'memory', 'voice', 'access']);
 
 const TAB_ICONS = {
-  overview: 'overview', servers: 'servers', connections: 'connections', models: 'models', settings: 'settings', humanity: 'humanity', gallery: 'gallery',
+  overview: 'overview', insights: 'insights', jobs: 'jobs', privacy: 'privacy', servers: 'servers', connections: 'connections', models: 'models', settings: 'settings', humanity: 'humanity', gallery: 'gallery',
   access: 'access', dms: 'dms', channels: 'channels', memory: 'memory', capabilities: 'capabilities', voice: 'voice', security: 'security', system: 'system',
   logs: 'logs', playground: 'playground', audit: 'audit', users: 'users',
 };
 
 const TAB_META = {
   overview: ['Resumen', 'Estado del bot, salud, coste y actividad reciente.'],
+  insights: ['Actividad', 'Mensajes, respuestas y coste por día, con los canales más activos.'],
+  jobs: ['Tareas', 'Trabajos programados y en curso: estado, intentos y última incidencia.'],
+  privacy: ['Privacidad', 'Consentimiento, contadores y exportación de datos por persona.'],
   servers: ['Servidores', 'Todos los servidores donde está el bot, con actividad y accesos.'],
   connections: ['Conexiones', 'Discord, proveedor de IA, modelos y parámetros de generación.'],
   models: ['Modelos', 'Catálogo de modelos compatibles; elige uno y aplícalo al bot.'],
@@ -236,6 +249,13 @@ const ICON_PATHS = {
   download: '<path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
+  pause: '<rect x="7" y="5" width="3.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="3.5" height="14" rx="1.2"/>',
+  play: '<path d="M8 5.2v13.6L19 12 8 5.2Z"/>',
+  insights: '<path d="M4 20V4M4 20h16"/><path d="M7.5 16.5v-4M11.5 16.5V9M15.5 16.5v-6M19.5 16.5V7"/>',
+  jobs: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5M8 17h3"/>',
+  privacy: '<path d="M12 3 5 6v5c0 4.6 3 8.3 7 10 4-1.7 7-5.4 7-10V6l-7-3Z"/><circle cx="12" cy="10.4" r="2.4"/><path d="M8.2 16.4a4 4 0 0 1 7.6 0"/>',
+  filter: '<path d="M4 5h16l-6.2 7.4V20l-3.6-2v-5.6L4 5Z"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5M4 5v4h4M4 13a8 8 0 0 0 14.3 4.3L20 15.5M20 19v-4h-4"/>',
 };
 
 function icon(name, extraClass = '') {
@@ -243,15 +263,64 @@ function icon(name, extraClass = '') {
   return `<svg class="icon${extraClass ? ` ${extraClass}` : ''}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 }
 
+function canManage() {
+  return state.user?.role === 'admin' || state.user?.role === 'owner';
+}
+
 function visibleTabs() {
+  const admin = canManage();
   return TABS
-    .filter(([id]) => id !== 'users' || state.user?.role === 'owner')
+    .filter(([id]) => {
+      if (id === 'users') return state.user?.role === 'owner';
+      if (id === 'jobs' || id === 'privacy') return admin;
+      return true;
+    })
     .map(([id, label]) => ({
       id,
       label,
       icon: TAB_ICONS[id] ?? 'spark',
       group: TAB_GROUPS.find(([, ids]) => ids.includes(id))?.[0] ?? 'Panel',
     }));
+}
+
+function pauseButtonMarkup() {
+  const label = state.paused ? 'Reanudar bot' : 'Pausar bot';
+  return `<button class="icon-btn pause-toggle" type="button" data-action="toggle-pause" aria-pressed="${state.paused}" aria-label="${label}" title="${label}">${icon(state.paused ? 'play' : 'pause')}</button>`;
+}
+
+function pauseBannerMarkup() {
+  if (!state.paused) return '';
+  return `<div class="pause-banner" role="status">
+      <div class="pause-banner-text">${icon('pause')}<span>KaraKord está en pausa: escucha y recuerda, pero no responde ni toma la iniciativa.</span></div>
+      ${canManage() ? `<button class="btn small primary" type="button" data-action="toggle-pause">${icon('play')} Reanudar</button>` : ''}
+    </div>`;
+}
+
+function syncPauseControls() {
+  const slot = document.getElementById('pause-slot');
+  if (slot) slot.innerHTML = pauseBannerMarkup();
+  document.querySelectorAll('.pause-toggle').forEach((button) => {
+    const label = state.paused ? 'Reanudar bot' : 'Pausar bot';
+    button.setAttribute('aria-pressed', String(state.paused));
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', label);
+    button.innerHTML = icon(state.paused ? 'play' : 'pause');
+  });
+  const pill = document.querySelector('.session-pill');
+  if (pill) {
+    pill.classList.toggle('paused', state.paused);
+    pill.innerHTML = `<span class="dot ${state.paused ? 'warn' : 'good'}"></span><span>${state.paused ? 'En pausa' : 'Sesión activa'}</span>`;
+  }
+}
+
+async function loadPauseState() {
+  try {
+    const data = await api('/api/control');
+    state.paused = data?.paused === true;
+  } catch {
+    /* El control global puede no estar disponible para viewers o backends antiguos. */
+  }
+  return state.paused;
 }
 
 function esc(value) {
@@ -538,7 +607,8 @@ function renderShell() {
               ${SCOPED_TABS.has(state.tab) ? `<label class="server-filter"><span>Servidor</span><select id="server-filter" data-server-filter aria-label="Filtrar por servidor">${serverOptions()}</select></label>` : ''}
             </div>
             <div class="top-actions">
-              <span class="status-pill session-pill" role="status"><span class="dot good"></span><span>Sesión activa</span></span>
+              <span class="status-pill session-pill ${state.paused ? 'paused' : ''}" role="status"><span class="dot ${state.paused ? 'warn' : 'good'}"></span><span>${state.paused ? 'En pausa' : 'Sesión activa'}</span></span>
+              ${canManage() ? pauseButtonMarkup() : ''}
               <button class="icon-btn theme-cycle" type="button" data-theme-toggle aria-label="Cambiar tema (${esc(themeModeLabel(mode))})" title="Tema: ${esc(themeModeLabel(mode))}">${icon(themeModeIcon(mode))}</button>
               <div class="menu-anchor">
                 <button class="icon-btn appearance-button" type="button" data-action="appearance-menu" data-appearance-button aria-haspopup="dialog" aria-expanded="false" aria-controls="appearance-menu" aria-label="Apariencia: ${esc(themeModeLabel(mode))}, acento ${esc(accentLabel(accent))}" title="Apariencia">
@@ -553,6 +623,7 @@ function renderShell() {
             </div>
           </div>
         </header>
+        <div id="pause-slot" class="pause-slot">${pauseBannerMarkup()}</div>
         <div id="flash" class="snackbar-host" aria-live="polite" aria-atomic="true"></div>
         <main id="main" tabindex="-1">
           <div class="panel">
@@ -570,6 +641,7 @@ function renderShell() {
   wireShellMenu();
   wireShellChrome();
   syncAppearanceControls();
+  syncPauseControls();
   requestAnimationFrame(() => {
     const activeTab = document.querySelector('.tabs [aria-current="page"]');
     activeTab?.scrollIntoView({ block: 'nearest' });
@@ -973,7 +1045,10 @@ async function loadTab() {
   try {
     switch (state.tab) {
       case 'overview': await renderOverview(main); break;
+      case 'insights': await renderInsights(main); break;
       case 'servers': await renderServers(main); break;
+      case 'jobs': await renderJobs(main); break;
+      case 'privacy': await renderPrivacy(main); break;
       case 'settings': await renderSettings(main); break;
       case 'humanity': await renderHumanity(main); break;
       case 'gallery': await renderGallery(main); break;
@@ -1092,6 +1167,10 @@ async function renderOverview(main) {
   await ensureServerList();
   const data = await api('/api/overview' + serverQuery());
   state.lastOverview = data;
+  if (typeof data.paused === 'boolean' && data.paused !== state.paused) {
+    state.paused = data.paused;
+    syncPauseControls();
+  }
   state.identityName = data.identity?.name ?? state.identityName;
   const latency = data.latency;
   const decisions = data.decisions ?? [];
@@ -1230,6 +1309,296 @@ async function renderOverview(main) {
   state.timer = setInterval(() => {
     if (state.tab === 'overview') void renderOverview(main).catch(() => undefined);
   }, 15000);
+}
+
+// --------------------------------------------------------------- insights
+
+const INSIGHTS_RANGES = [7, 14, 30, 90];
+
+function rangeLabel(days) {
+  return `${days} día${days === 1 ? '' : 's'}`;
+}
+
+function axisDayLabel(day) {
+  const value = String(day ?? '');
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return match ? `${match[3]}/${match[2]}` : value;
+}
+
+function chartLegend(specs) {
+  return `<div class="chart-legend">${specs.map((spec) => `<span class="chart-legend-item"><span class="legend-swatch ${spec.className}" aria-hidden="true"></span>${esc(spec.label)}</span>`).join('')}</div>`;
+}
+
+function chartBars(series, specs) {
+  const width = 640;
+  const height = 180;
+  const top = 12;
+  const baseline = 158;
+  const usable = baseline - top;
+  const groups = Math.max(series.length, 1);
+  const groupWidth = width / groups;
+  const specCount = Math.max(specs.length, 1);
+  const barWidth = Math.max(2, (groupWidth * 0.72) / specCount);
+  const max = Math.max(1, ...series.flatMap((row) => specs.map((spec) => Number(row[spec.key] ?? 0))));
+  const bars = series.map((row, index) => {
+    const groupLeft = index * groupWidth + (groupWidth - barWidth * specCount) / 2;
+    return specs.map((spec, specIndex) => {
+      const value = Math.max(0, Number(row[spec.key] ?? 0));
+      const barHeight = value > 0 ? Math.max(1, (value / max) * usable) : 0;
+      const x = groupLeft + specIndex * barWidth;
+      const y = baseline - barHeight;
+      const title = `${axisDayLabel(row.day)} · ${spec.label}: ${value.toLocaleString()}`;
+      return `<rect class="chart-bar ${spec.className}" x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${Math.max(1, barWidth - 1.5).toFixed(2)}" height="${barHeight.toFixed(2)}" rx="1.6"><title>${esc(title)}</title></rect>`;
+    }).join('');
+  }).join('');
+  const label = specs.map((spec) => spec.label).join(' y ');
+  return `<svg class="chart-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${esc(label + ' por día')}">
+      <title>${esc(label + ' por día')}</title>
+      <line class="chart-axis" x1="0" y1="${baseline}" x2="${width}" y2="${baseline}" vector-effect="non-scaling-stroke" />
+      ${bars}
+    </svg>`;
+}
+
+async function renderInsights(main) {
+  await ensureServerList();
+  const days = INSIGHTS_RANGES.includes(Number(state.insightsDays)) ? Number(state.insightsDays) : 7;
+  state.insightsDays = days;
+  const data = await api('/api/insights' + serverQuery({ days }));
+  const series = Array.isArray(data.series) ? data.series : [];
+  const totals = data.totals ?? {};
+  const topChannels = Array.isArray(data.topChannels) ? data.topChannels : [];
+  const hasData = series.length > 0;
+  const maxChannel = Math.max(1, ...topChannels.map((row) => Number(row.messages ?? 0)));
+  const rangeButtons = INSIGHTS_RANGES.map((value) => `<button type="button" class="${value === days ? 'active' : ''}" data-action="insights-range" data-days="${value}" aria-pressed="${value === days}">${rangeLabel(value)}</button>`).join('');
+  const messagesSpecs = [
+    { key: 'messages', label: 'Mensajes', className: 'chart-primary' },
+    { key: 'replies', label: 'Respuestas', className: 'chart-tertiary' },
+  ];
+  const costSpecs = [{ key: 'costCents', label: 'Coste (¢)', className: 'chart-primary' }];
+  main.innerHTML = `
+    <div class="panel">
+      <div class="system-head">
+        <div class="system-head-text">
+          <h2>Actividad</h2>
+          <p class="hint">Serie diaria de mensajes, respuestas y coste${state.guildId ? ` en <b>${esc(serverLabel(state.guildId))}</b>` : ' en todos los servidores'}. Los gráficos son SVG generados en el navegador.</p>
+        </div>
+        <div class="segmented insights-range" role="group" aria-label="Rango de días">${rangeButtons}</div>
+      </div>
+      <div class="grid cards">
+        <div class="card"><div class="label">Mensajes</div><div class="value">${Number(totals.messages ?? 0).toLocaleString()}</div><div class="sub">en los últimos ${days} días</div></div>
+        <div class="card"><div class="label">Respuestas</div><div class="value">${Number(totals.replies ?? 0).toLocaleString()}</div><div class="sub">intervenciones del bot</div></div>
+        <div class="card"><div class="label">Coste</div><div class="value">${fmtCents(totals.costCents)}</div><div class="sub">consumido en el rango</div></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Mensajes y respuestas</h2>
+      ${hasData ? `${chartLegend(messagesSpecs)}${chartBars(series, messagesSpecs)}
+        <div class="chart-axis-labels"><span>${esc(axisDayLabel(series[0]?.day))}</span><span>${esc(axisDayLabel(series[series.length - 1]?.day))}</span></div>
+        <details class="chart-details"><summary>Ver datos en tabla</summary>
+          <div class="table-scroll"><table>
+            <thead><tr><th>Día</th><th>Mensajes</th><th>Respuestas</th></tr></thead>
+            <tbody>${series.map((row) => `<tr><td>${esc(row.day ?? '—')}</td><td>${Number(row.messages ?? 0).toLocaleString()}</td><td>${Number(row.replies ?? 0).toLocaleString()}</td></tr>`).join('')}</tbody>
+          </table></div>
+        </details>` : '<div class="empty">Sin serie diaria en este rango.</div>'}
+    </div>
+    <div class="panel">
+      <h2>Coste por día</h2>
+      ${hasData ? `${chartLegend(costSpecs)}${chartBars(series, costSpecs)}
+        <div class="chart-axis-labels"><span>${esc(axisDayLabel(series[0]?.day))}</span><span>${esc(axisDayLabel(series[series.length - 1]?.day))}</span></div>
+        <details class="chart-details"><summary>Ver datos en tabla</summary>
+          <div class="table-scroll"><table>
+            <thead><tr><th>Día</th><th>Coste</th></tr></thead>
+            <tbody>${series.map((row) => `<tr><td>${esc(row.day ?? '—')}</td><td>${fmtCents(row.costCents)}</td></tr>`).join('')}</tbody>
+          </table></div>
+        </details>` : '<div class="empty">Sin datos de coste en este rango.</div>'}
+    </div>
+    <div class="panel">
+      <h2>Canales más activos</h2>
+      <p class="hint">Ordenados por mensajes observados en el rango seleccionado.</p>
+      ${topChannels.length ? `<div class="channel-bars">${topChannels.map((row) => {
+        const messages = Number(row.messages ?? 0);
+        const name = row.name ?? row.channelId ?? 'Canal';
+        return `<div class="channel-row">
+          <div class="channel-row-head"><span class="channel-name">${esc(name)}</span><span class="channel-count">${messages.toLocaleString()}</span></div>
+          <progress class="channel-bar" max="${maxChannel}" value="${messages}" aria-label="${esc(`${name}: ${messages} mensajes`)}"></progress>
+        </div>`;
+      }).join('')}</div>` : '<div class="empty">Todavía no hay canales con actividad.</div>'}
+    </div>`;
+}
+
+// ------------------------------------------------------------------- jobs
+
+const JOB_STATUSES = [
+  ['', 'Todas'],
+  ['pending', 'Pendientes'],
+  ['running', 'En curso'],
+  ['done', 'Completadas'],
+  ['failed', 'Fallidas'],
+  ['cancelled', 'Canceladas'],
+];
+
+const JOB_STATUS_LABEL = {
+  pending: 'pendiente',
+  running: 'en curso',
+  done: 'completada',
+  failed: 'fallida',
+  cancelled: 'cancelada',
+};
+
+function jobStatusTone(status) {
+  if (status === 'done') return 'good';
+  if (status === 'failed') return 'bad';
+  if (status === 'pending' || status === 'running') return 'warn';
+  return '';
+}
+
+async function renderJobs(main) {
+  if (!canManage()) {
+    main.innerHTML = '<div class="panel"><div class="notice error">Solo admin y owner pueden ver las tareas programadas.</div></div>';
+    return;
+  }
+  const status = JOB_STATUSES.some(([id]) => id === state.jobsStatus) ? state.jobsStatus : '';
+  state.jobsStatus = status;
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  params.set('limit', '200');
+  const data = await api('/api/jobs?' + params.toString());
+  const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+  const counts = data.counts ?? {};
+  const total = JOB_STATUSES.filter(([id]) => id).reduce((acc, [id]) => acc + Number(counts[id] ?? 0), 0);
+  const chips = JOB_STATUSES.map(([id, label]) => {
+    const count = id ? Number(counts[id] ?? 0) : total;
+    return `<button type="button" class="chip jobs-chip ${id === status ? 'active' : ''}" data-action="jobs-filter" data-status="${id}" aria-pressed="${id === status}">${esc(label)} <b>${count}</b></button>`;
+  }).join('');
+  const rows = jobs.map((job) => {
+    const error = job.lastError ? String(job.lastError) : '';
+    const shortError = error.length > 120 ? error.slice(0, 120) + '…' : error;
+    const actions = [];
+    if (job.status === 'pending') actions.push(`<button class="btn small danger" type="button" data-action="job-cancel" data-id="${esc(job.id)}">Cancelar</button>`);
+    if (job.status === 'failed' || job.status === 'cancelled') actions.push(`<button class="btn small" type="button" data-action="job-retry" data-id="${esc(job.id)}">Reintentar</button>`);
+    return `<tr>
+      <td class="mono">${esc(job.type ?? '—')}</td>
+      <td>${esc(job.summary ?? '—')}</td>
+      <td>${job.runAt ? fmtTime(job.runAt) : '—'}</td>
+      <td><span class="badge ${jobStatusTone(job.status)}">${esc(JOB_STATUS_LABEL[job.status] ?? job.status ?? '—')}</span></td>
+      <td>${Number(job.attempts ?? 0)}</td>
+      <td>${error ? `<span class="job-error" title="${esc(error)}">${esc(shortError)}</span>` : '<span class="muted">—</span>'}</td>
+      <td><div class="actions">${actions.join('') || '<span class="muted">—</span>'}</div></td>
+    </tr>`;
+  }).join('');
+  main.innerHTML = `
+    <div class="panel">
+      <div class="system-head">
+        <div class="system-head-text">
+          <h2>Tareas programadas</h2>
+          <p class="hint">Trabajos internos (recordatorios, iniciativas, mantenimiento). Cancela los pendientes o reintenta los que fallaron. Las acciones quedan auditadas.</p>
+        </div>
+        <div class="system-actions">
+          <button class="btn small" type="button" data-action="jobs-refresh">${icon('refresh')} Actualizar</button>
+        </div>
+      </div>
+      <div class="jobs-chips" role="group" aria-label="Filtrar tareas por estado">${chips}</div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Tipo</th><th>Resumen</th><th>Cuándo</th><th>Estado</th><th>Intentos</th><th>Último error</th><th>Acciones</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="7" class="empty">No hay tareas con este filtro.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------- privacy
+
+const CONSENT_KINDS = [
+  ['memory', 'Memoria', 'Guardar hechos, resúmenes y relaciones sobre esta persona.'],
+  ['dm', 'Mensajes directos', 'Permitir conversaciones privadas si además está en la whitelist de DM.'],
+  ['proactive', 'Iniciativa', 'Permitir que el bot escriba o proponga temas sin que le hablen primero.'],
+];
+
+function consentSwitch(kind, label, enabled, userId) {
+  return `<button class="switch" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${esc(label)}" data-action="consent-toggle" data-kind="${kind}" data-id="${esc(userId)}"></button>`;
+}
+
+function consentRow(kind, label, help, enabled, userId) {
+  return `<div class="switch-row">
+      <div class="switch-text"><strong>${esc(label)}</strong><span>${esc(help)}</span></div>
+      ${consentSwitch(kind, label, enabled, userId)}
+    </div>`;
+}
+
+async function renderPrivacy(main) {
+  if (!canManage()) {
+    main.innerHTML = '<div class="panel"><div class="notice error">Solo admin y owner pueden gestionar la privacidad de las personas.</div></div>';
+    return;
+  }
+  await ensureServerList();
+  const usersData = await api('/api/memory/users' + serverQuery());
+  const users = Array.isArray(usersData.users) ? usersData.users : [];
+  const selected = users.find((user) => user.id === state.privacyUserId) ?? users[0] ?? null;
+  state.privacyUserId = selected?.id ?? '';
+  let detail = null;
+  if (selected) {
+    detail = await api('/api/privacy/users/' + encodeURIComponent(selected.id) + serverQuery()).catch(() => null);
+  }
+  const isOwner = state.user?.role === 'owner';
+  const query = state.privacyQuery.trim().toLowerCase();
+  const list = users.map((user) => {
+    const name = user.displayName || user.username || user.id;
+    const text = `${name} ${user.username ?? ''} ${user.id}`.toLowerCase();
+    const active = user.id === selected?.id;
+    return `<button type="button" class="privacy-item ${active ? 'active' : ''}" data-action="privacy-select" data-id="${esc(user.id)}" data-text="${esc(text)}" ${query && !text.includes(query) ? 'hidden' : ''}>
+      <span class="privacy-item-name">${esc(name)}</span>
+      <span class="privacy-item-id mono">${esc(user.id)}</span>
+    </button>`;
+  }).join('');
+  const consent = detail?.consent ?? {};
+  const counts = detail?.counts ?? {};
+  const displayName = detail?.displayName || selected?.displayName || detail?.username || selected?.username || selected?.id || 'Persona';
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Privacidad por persona</h2>
+      <p class="hint">Consulta y ajusta el consentimiento de memoria, mensajes directos e iniciativa. Cada cambio queda auditado. Mostrando ${state.guildId ? `<b>${esc(serverLabel(state.guildId))}</b>` : 'todos los servidores'}. ${isOwner ? 'Como owner también puedes exportar o borrar todos sus datos.' : 'Solo el owner puede exportar o borrar datos personales.'}</p>
+      <div class="privacy-layout">
+        <div class="privacy-list-col">
+          <label class="field"><span>Buscar persona</span><input id="privacy-search" type="search" placeholder="Nombre o ID…" value="${esc(state.privacyQuery)}" autocomplete="off" /></label>
+          <div class="privacy-list" id="privacy-list">${list || `<div class="empty">Sin personas registradas${state.guildId ? ' en este servidor' : ''}.</div>`}</div>
+        </div>
+        <div class="privacy-detail">
+          ${selected ? `
+            <div class="privacy-detail-head">
+              <div>
+                <h3>${esc(displayName)}</h3>
+                <div class="privacy-meta"><span class="chip mono">${esc(selected.id)}</span><span class="chip">${esc(detail?.username ?? selected.username ?? '—')}</span></div>
+              </div>
+            </div>
+            ${detail ? '' : '<div class="notice error">No se pudo cargar el detalle de esta persona.</div>'}
+            <div class="grid cards privacy-cards">
+              <div class="card"><div class="label">Mensajes</div><div class="value">${Number(counts.messages ?? 0).toLocaleString()}</div><div class="sub">guardados</div></div>
+              <div class="card"><div class="label">Hechos</div><div class="value">${Number(counts.facts ?? 0).toLocaleString()}</div><div class="sub">en memoria</div></div>
+              <div class="card"><div class="label">Compromisos</div><div class="value">${Number(counts.commitments ?? 0).toLocaleString()}</div><div class="sub">pendientes o cumplidos</div></div>
+            </div>
+            <p class="hint privacy-lastseen">Última actividad: ${detail?.lastSeen ? fmtTime(detail.lastSeen) : '—'}</p>
+            <div class="consent-switches">
+              ${CONSENT_KINDS.map(([kind, label, help]) => consentRow(kind, label, help, Boolean(consent?.[kind]), selected.id)).join('')}
+            </div>
+            ${isOwner ? `<div class="actions privacy-actions">
+              <a class="btn small" href="/api/privacy/users/${encodeURIComponent(selected.id)}/export" download>${icon('download')} Exportar datos</a>
+              <button class="btn small danger" type="button" data-action="user-memory-delete" data-id="${esc(selected.id)}">${icon('trash')} Borrar todos sus datos</button>
+            </div>` : '<p class="hint">La exportación y el borrado total están reservados al owner.</p>'}
+          ` : '<div class="empty">Elige una persona para ver su consentimiento y sus datos.</div>'}
+        </div>
+      </div>
+    </div>`;
+  const search = document.getElementById('privacy-search');
+  if (search) {
+    search.addEventListener('input', () => {
+      state.privacyQuery = search.value;
+      const term = search.value.trim().toLowerCase();
+      document.querySelectorAll('#privacy-list .privacy-item').forEach((node) => {
+        node.hidden = Boolean(term) && !(node.dataset.text ?? '').includes(term);
+      });
+    });
+  }
 }
 
 // ---------------------------------------------------------------- servers
@@ -2389,18 +2758,68 @@ function renderPlayground(main) {
 
 // ------------------------------------------------------------------- audit
 
+function csvCell(value) {
+  let text = String(value ?? '');
+  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  if (/[",\n\r;]/.test(text)) text = `"${text.replaceAll('"', '""')}"`;
+  return text;
+}
+
+function auditCsv(rows) {
+  const header = ['Cuándo', 'Actor', 'Acción', 'Objetivo', 'Detalle', 'IP'];
+  const lines = [header, ...rows.map((entry) => [
+    entry.createdAt ? fmtTime(entry.createdAt) : '',
+    entry.actor ?? '',
+    entry.action ?? '',
+    entry.target ?? '',
+    entry.detail ? JSON.stringify(entry.detail) : '',
+    entry.ip ?? '',
+  ])];
+  return '\ufeff' + lines.map((line) => line.map(csvCell).join(',')).join('\r\n');
+}
+
 async function renderAudit(main) {
-  const data = await api('/api/audit?limit=200');
+  const filter = state.auditFilter ?? {};
+  const params = new URLSearchParams();
+  params.set('limit', '200');
+  if (filter.q) params.set('q', filter.q);
+  if (filter.actor) params.set('actor', filter.actor);
+  if (filter.action) params.set('action', filter.action);
+  if (filter.since) params.set('since', String(new Date(`${filter.since}T00:00:00`).getTime()));
+  if (filter.until) params.set('until', String(new Date(`${filter.until}T23:59:59.999`).getTime()));
+  const data = await api('/api/audit?' + params.toString());
+  const rows = Array.isArray(data.audit) ? data.audit : [];
+  state.auditRows = rows;
   main.innerHTML = `
     <div class="panel">
-      <h2>Auditoría</h2>
-      <p class="hint">Cada mutación del dashboard y cada aprobación de capacidad queda registrada.</p>
-      <table>
-        <thead><tr><th>Cuándo</th><th>Actor</th><th>Acción</th><th>Objetivo</th><th>Detalle</th><th>IP</th></tr></thead>
-        <tbody>
-          ${(data.audit ?? []).map((entry) => `<tr><td>${fmtTime(entry.createdAt)}</td><td>${esc(entry.actor ?? '—')}</td><td class="mono">${esc(entry.action)}</td><td class="mono">${esc(entry.target ?? '—')}</td><td class="mono">${esc(entry.detail ? JSON.stringify(entry.detail) : '')}</td><td class="mono">${esc(entry.ip ?? '')}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Sin eventos</td></tr>'}
-        </tbody>
-      </table>
+      <div class="system-head">
+        <div class="system-head-text">
+          <h2>Auditoría</h2>
+          <p class="hint">Cada mutación del dashboard y cada aprobación de capacidad queda registrada. Filtra por texto, actor, acción o rango de fechas.</p>
+        </div>
+        <div class="system-actions">
+          <button class="btn small" type="button" data-action="audit-export">${icon('download')} Exportar CSV</button>
+        </div>
+      </div>
+      <form class="audit-filters" data-form="audit-filter">
+        <label class="field"><span>Buscar</span><input name="q" type="search" placeholder="Texto libre" value="${esc(filter.q ?? '')}" /></label>
+        <label class="field"><span>Actor</span><input name="actor" type="search" placeholder="usuario" value="${esc(filter.actor ?? '')}" /></label>
+        <label class="field"><span>Acción</span><input name="action" type="search" placeholder="settings.update…" value="${esc(filter.action ?? '')}" /></label>
+        <label class="field"><span>Desde</span><input name="since" type="date" value="${esc(filter.since ?? '')}" /></label>
+        <label class="field"><span>Hasta</span><input name="until" type="date" value="${esc(filter.until ?? '')}" /></label>
+        <div class="audit-filter-actions">
+          <button class="btn small primary" type="submit">${icon('filter')} Filtrar</button>
+          <button class="btn small ghost" type="button" data-action="audit-clear">Limpiar</button>
+        </div>
+      </form>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Cuándo</th><th>Actor</th><th>Acción</th><th>Objetivo</th><th>Detalle</th><th>IP</th></tr></thead>
+          <tbody>
+            ${rows.map((entry) => `<tr><td>${fmtTime(entry.createdAt)}</td><td>${esc(entry.actor ?? '—')}</td><td class="mono">${esc(entry.action)}</td><td class="mono">${esc(entry.target ?? '—')}</td><td class="mono">${esc(entry.detail ? JSON.stringify(entry.detail) : '')}</td><td class="mono">${esc(entry.ip ?? '')}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Sin eventos con estos filtros</td></tr>'}
+          </tbody>
+        </table>
+      </div>
     </div>`;
 }
 
@@ -2451,6 +2870,86 @@ app.addEventListener('click', async (event) => {
   const action = button.dataset.action;
   const id = button.dataset.id;
   try {
+    if (action === 'toggle-pause') {
+      const next = !state.paused;
+      if (next && !confirm('¿Pausar el bot? Escuchará y recordará, pero no responderá ni tomará la iniciativa.')) return;
+      const data = await api('/api/control/pause', { method: 'POST', body: { paused: next } });
+      state.paused = data?.paused === true;
+      syncPauseControls();
+      flash(state.paused ? 'KaraKord en pausa.' : 'KaraKord reanudado.');
+      return;
+    }
+    if (action === 'insights-range') {
+      const days = Number(button.dataset.days);
+      if (INSIGHTS_RANGES.includes(days)) {
+        state.insightsDays = days;
+        await loadTab();
+      }
+      return;
+    }
+    if (action === 'jobs-filter') {
+      state.jobsStatus = button.dataset.status ?? '';
+      await loadTab();
+      return;
+    }
+    if (action === 'jobs-refresh') {
+      await loadTab();
+      return;
+    }
+    if (action === 'job-cancel') {
+      if (!confirm('¿Cancelar esta tarea? No se ejecutará.')) return;
+      await api(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} });
+      flash('Tarea cancelada.');
+      await loadTab();
+      return;
+    }
+    if (action === 'job-retry') {
+      await api(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: {} });
+      flash('Tarea reencolada.');
+      await loadTab();
+      return;
+    }
+    if (action === 'privacy-select') {
+      state.privacyUserId = id ?? '';
+      await loadTab();
+      return;
+    }
+    if (action === 'consent-toggle') {
+      const previous = button.getAttribute('aria-checked') === 'true';
+      const next = !previous;
+      const kind = button.dataset.kind;
+      button.setAttribute('aria-checked', String(next));
+      try {
+        await api(`/api/privacy/users/${encodeURIComponent(id)}/consent`, {
+          method: 'PUT',
+          body: { ...(state.guildId ? { guildId: state.guildId } : {}), [kind]: next },
+        });
+        flash('Consentimiento actualizado.');
+      } catch (error) {
+        button.setAttribute('aria-checked', String(previous));
+        throw error;
+      }
+      return;
+    }
+    if (action === 'audit-clear') {
+      state.auditFilter = {};
+      await loadTab();
+      return;
+    }
+    if (action === 'audit-export') {
+      const csv = auditCsv(state.auditRows ?? []);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `karakord-auditoria-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      flash('CSV exportado.');
+      return;
+    }
     if (action === 'server-view') {
       state.guildId = id;
       setTab(button.dataset.target || 'overview');
@@ -2531,8 +3030,10 @@ app.addEventListener('click', async (event) => {
     if (action === 'user-memory-delete') {
       if (!confirm('Esto borra mensajes, hechos y relaciones de ese usuario. ¿Continuar?')) return;
       await api(`/api/memory/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (state.privacyUserId === id) state.privacyUserId = '';
       flash('Datos del usuario borrados.');
-      (await importFresh('memory'));
+      if (state.tab === 'privacy' || state.tab === 'memory') await loadTab();
+      else (await importFresh('memory'));
       return;
     }
     if (action === 'cap-toggle') {
@@ -2743,12 +3244,25 @@ app.addEventListener('submit', async (event) => {
       state.guildId = '';
       state.guilds = [];
       state.guildsLoaded = false;
+      await loadPauseState();
       renderShell();
       await loadTab();
       return;
     }
     if (kind === 'settings') {
       await saveSettings(form);
+      return;
+    }
+    if (kind === 'audit-filter') {
+      const values = new FormData(form);
+      state.auditFilter = {
+        q: String(values.get('q') ?? '').trim(),
+        actor: String(values.get('actor') ?? '').trim(),
+        action: String(values.get('action') ?? '').trim(),
+        since: String(values.get('since') ?? ''),
+        until: String(values.get('until') ?? ''),
+      };
+      await loadTab();
       return;
     }
     if (kind === 'access') {
@@ -2943,6 +3457,7 @@ async function boot() {
     state.csrf = data.csrf;
     const hash = location.hash.slice(1);
     if (TAB_META[hash]) state.tab = hash;
+    await loadPauseState();
     renderShell();
     await loadTab();
   } catch {

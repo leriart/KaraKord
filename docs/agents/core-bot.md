@@ -67,6 +67,13 @@ resto se queda en silencio.
    el mismo `message.id`.
 4. **Señales y memoria temprana.** Se extraen hechos, consentimiento, perfil y
    compromisos. La memoria solo se escribe si el perfil lo permite.
+   Aquí también se atiende el **autoservicio de privacidad**
+   (`src/handlers/selfService.ts`): dirigiéndose al bot, una persona puede
+   pedir «¿qué sabes de mí?», «exporta mis datos», «olvídame» o cambiar si se
+   le puede escribir por privado. El detalle y el archivo solo salen por MD.
+   Con **pausa global** (`behavior.paused`) el flujo termina tras este paso:
+   escucha y recuerda, pero no responde, reacciona ni lanza el agente; solo el
+   owner por MD recibe respuesta.
 5. **Moderación y enriquecimiento.** Moderación opcional, visión de adjuntos,
    stickers, emojis, GIFs y lectura segura de enlaces.
 6. **Ráfaga.** `BurstCoordinator.join()` espera silencio (`quietMs=1200 ms` si

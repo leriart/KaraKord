@@ -148,6 +148,11 @@ export interface RecallOptions {
   guildId?: string;
   userId?: string;
   now?: number;
+  /**
+   * Si es `false`, se omite la búsqueda por embeddings y solo se usa texto/FTS
+   * más relaciones. Por defecto `true` para no cambiar el comportamiento.
+   */
+  semantic?: boolean;
 }
 
 export interface RecallResult {
@@ -1527,9 +1532,11 @@ export class MemoryStore {
     const topK = options.topK ?? 6;
     const minConfidence = options.minConfidence ?? 0.35;
     const now = options.now ?? Date.now();
-    const queryVector = options.query.trim()
-      ? (await this.embeddings.embed(options.query)).vector
-      : null;
+    const wantsSemantic = options.semantic !== false;
+    const queryVector =
+      wantsSemantic && options.query.trim()
+        ? (await this.embeddings.embed(options.query)).vector
+        : null;
     const ftsQuery = toFtsQuery(options.query);
     const hits = new Map<string, RecallHit>();
     const guildChannelIds = options.guildId

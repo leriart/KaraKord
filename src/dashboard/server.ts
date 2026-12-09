@@ -32,7 +32,19 @@ import { collectPresence } from '../actions/presence.js';
 import type { VoiceManager } from '../voice/manager.js';
 import type { TtsService } from '../voice/tts.js';
 import type { SummaryService } from '../memory/summaries.js';
+import { JobsRepo } from '../scheduler/jobs.js';
 import { DashboardAuth, type DashboardSession } from './auth.js';
+import {
+  buildInsights,
+  cancelJob,
+  exportPrivacyUser,
+  getPrivacyUser,
+  jobCounts,
+  listAuditFiltered,
+  retryJob,
+  toJobView,
+  updateConsent,
+} from './operations.js';
 
 export const SESSION_COOKIE = 'karakord_session';
 const MAX_BODY = 1_000_000;
@@ -271,6 +283,7 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
           : null,
       },
       access: summarizeAccess(deps.settings.get()),
+      paused: deps.settings.get().behavior.paused,
       ai: {
         provider: deps.settings.get().connections.ai.provider,
         baseUrl: deps.settings.get().connections.ai.baseUrl,
@@ -295,6 +308,200 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
       },
       user: session.user,
     };
+  });
+
+  // --------------------------------------------------------------- control
+  app.get('/api/control', async (request, reply) => {
+    const session = requireAuth(request, reply, auth);
+    if (!session) return;
+    return { paused: deps.settings.get().behavior.paused };
+  });
+
+  app.post('/api/control/pause', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'admin');
+    if (!session) return;
+    const body = z.object({ paused: z.boolean() }).safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Estado de pausa invalido' });
+    const settings = deps.settings.update(
+      { behavior: { paused: body.data.paused } },
+      session.user.username,
+      clientIp(request),
+    );
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'control.pause',
+      target: 'runtime',
+      detail: { paused: settings.behavior.paused },
+      ip: clientIp(request),
+    });
+    return { paused: settings.behavior.paused };
+  });
+
+  // ------------------------------------------------------------ tareas (jobs)
+  app.get('/api/jobs', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const query = z
+      .object({
+        status: z.preprocess(
+          (value) => (value === '' ? undefined : value),
+          z.enum(['pending', 'running', 'done', 'failed', 'cancelled']).optional(),
+        ),
+        limit: z.preprocess(
+          (value) => (value === '' ? undefined : value),
+          z.coerce.number().int().min(1).max(200).default(100),
+        ),
+      })
+      .safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
+    const repo = new JobsRepo(deps.db);
+    const jobs = repo.list({ status: query.data.status, limit: query.data.limit });
+    return { jobs: jobs.map(toJobView), counts: jobCounts(deps.db) };
+  });
+
+  app.post('/api/jobs/:id/cancel', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = z.object({ id: z.string().min(1).max(100) }).safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Tarea no encontrada' });
+    const repo = new JobsRepo(deps.db);
+    if (!cancelJob(repo, params.data.id)) {
+      return reply.code(404).send({ error: 'Tarea no encontrada' });
+    }
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'jobs.cancel',
+      target: params.data.id,
+      ip: clientIp(request),
+    });
+    return { ok: true };
+  });
+
+  app.post('/api/jobs/:id/retry', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = z.object({ id: z.string().min(1).max(100) }).safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Tarea no encontrada' });
+    if (!retryJob(deps.db, params.data.id)) {
+      return reply.code(404).send({ error: 'Tarea no encontrada' });
+    }
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'jobs.retry',
+      target: params.data.id,
+      ip: clientIp(request),
+    });
+    return { ok: true };
+  });
+
+  // -------------------------------------------------------------- histórico
+  app.get('/api/insights', async (request, reply) => {
+    const session = requireAuth(request, reply, auth);
+    if (!session) return;
+    const query = z
+      .object({
+        days: z.preprocess(
+          (value) => (value === '' ? undefined : value),
+          z.coerce.number().int().min(1).max(90).default(14),
+        ),
+        guildId: z.preprocess(
+          (value) => (value === '' ? undefined : value),
+          z.string().min(1).max(32).optional(),
+        ),
+      })
+      .safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
+    return buildInsights(deps.db, {
+      days: query.data.days,
+      guildId: query.data.guildId,
+    });
+  });
+
+  // -------------------------------------------------- privacidad/consentimiento
+  const privacyParams = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) });
+
+  app.get('/api/privacy/users/:id', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = privacyParams.safeParse(request.params);
+    const query = z
+      .object({
+        guildId: z.preprocess(
+          (value) => (value === '' ? undefined : value),
+          z.string().min(1).max(32).optional(),
+        ),
+      })
+      .safeParse(request.query);
+    if (!params.success || !query.success) {
+      return reply.code(400).send({ error: 'Parametros invalidos' });
+    }
+    const user = getPrivacyUser(deps.db, params.data.id, query.data.guildId);
+    if (!user) return reply.code(404).send({ error: 'Usuario no encontrado' });
+    return user;
+  });
+
+  app.put('/api/privacy/users/:id/consent', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = privacyParams.safeParse(request.params);
+    const body = z
+      .object({
+        guildId: z.string().min(1).max(32).optional(),
+        memory: z.boolean().optional(),
+        dm: z.boolean().optional(),
+        proactive: z.boolean().optional(),
+      })
+      .safeParse(request.body);
+    if (!params.success || !body.success) {
+      return reply.code(400).send({ error: 'Parametros invalidos' });
+    }
+    if (!deps.memory.getUser(params.data.id)) {
+      return reply.code(404).send({ error: 'Usuario no encontrado' });
+    }
+    const consent = updateConsent(deps.db, {
+      userId: params.data.id,
+      guildId: body.data.guildId,
+      memory: body.data.memory,
+      dm: body.data.dm,
+      proactive: body.data.proactive,
+    });
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'privacy.consent.update',
+      target: params.data.id,
+      detail: { guildId: body.data.guildId ?? '', ...consent },
+      ip: clientIp(request),
+    });
+    return { consent };
+  });
+
+  app.get('/api/privacy/users/:id/export', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'owner');
+    if (!session) return;
+    const params = privacyParams.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Usuario no encontrado' });
+    const data = exportPrivacyUser(deps.db, params.data.id);
+    if (!data) return reply.code(404).send({ error: 'Usuario no encontrado' });
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'privacy.export',
+      target: params.data.id,
+      detail: {
+        profiles: data.profiles.length,
+        facts: data.facts.length,
+        commitments: data.commitments.length,
+        relationships: data.relationships.length,
+      },
+      ip: clientIp(request),
+    });
+    return reply
+      .type('application/json; charset=utf-8')
+      .header(
+        'content-disposition',
+        `attachment; filename="karakord-user-${params.data.id}.json"`,
+      )
+      .header('cache-control', 'no-store')
+      .send(data);
   });
 
   app.get('/api/presence', async (request, reply) => {
@@ -1204,10 +1411,26 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     const session = requireRole(request, reply, auth, 'admin');
     if (!session) return;
     const query = z
-      .object({ limit: z.coerce.number().int().min(1).max(500).default(100) })
+      .object({
+        limit: z.preprocess(
+          (value) => (value === '' ? undefined : value),
+          z.coerce.number().int().min(1).max(500).default(100),
+        ),
+        actor: z.preprocess((value) => (value === '' ? undefined : value), z.string().max(120).optional()),
+        action: z.preprocess((value) => (value === '' ? undefined : value), z.string().max(120).optional()),
+        q: z.preprocess((value) => (value === '' ? undefined : value), z.string().max(300).optional()),
+        since: z.preprocess(
+          (value) => (value === '' ? undefined : value),
+          z.coerce.number().int().min(0).optional(),
+        ),
+        until: z.preprocess(
+          (value) => (value === '' ? undefined : value),
+          z.coerce.number().int().min(0).optional(),
+        ),
+      })
       .safeParse(request.query);
     if (!query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
-    return { audit: deps.memory.listAudit(query.data.limit) };
+    return { audit: listAuditFiltered(deps.db, query.data) };
   });
 
   app.get('/api/metrics', async (request, reply) => {
@@ -1326,6 +1549,7 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     try {
       const recall = await deps.memory.recall({
         query: body.data.message,
+        semantic: settings.memory.semanticRecall,
         topK: settings.memory.recallTopK,
         minConfidence: settings.memory.minConfidence,
         scope: 'all',

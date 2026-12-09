@@ -99,7 +99,9 @@ dupliques el esquema en documentación si cambia.
 `MemoryStore.recall()` combina:
 
 - **FTS de hechos** con `bm25`, filtrando por confianza y caducidad;
-- **similitud coseno** de embeddings de hechos (si hay vector de consulta);
+- **similitud coseno** de embeddings de hechos (si hay vector de consulta; se
+  omite con `semantic: false`, que los llamadores toman de
+  `memory.semanticRecall`);
 - **FTS de mensajes del canal actual** (últimos 90 días);
 - **FTS de episodios** del guild;
 - **expansión por persona/relación** cuando el contexto lo justifica.

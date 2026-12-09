@@ -1,5 +1,5 @@
 import type { Db } from './db.js';
-import { newId } from '../util/ids.js';
+import { dayKey, newId } from '../util/ids.js';
 
 /**
  * Memoria social sobre las tablas de la migración v7.
@@ -28,6 +28,8 @@ export interface UserProfile {
   boundaries?: string;
   communicationStyle?: string;
   notes?: string;
+  /** Canal preferido para mensajes públicos, si el esquema lo expone. */
+  preferredChannelId?: string;
   dmConsent: boolean;
   proactiveConsent: boolean;
   memoryConsent: boolean;
@@ -267,6 +269,7 @@ interface ProfileRow {
   boundaries: string | null;
   communication_style: string | null;
   notes: string | null;
+  preferred_channel_id?: string | null;
   dm_consent: number;
   proactive_consent: number;
   memory_consent: number;
@@ -770,10 +773,14 @@ export class SocialMemory {
    * Decaimiento suave hacia la línea base. `days` es el tiempo transcurrido:
    * se usa una exponencial de constante 45 días, de modo que una relación muy
    * cálida sigue siéndolo tras unas semanas, pero se enfría si no hay trato.
+   *
+   * Solo baja valores por encima de la línea base y nunca sube los que ya
+   * están por debajo ("no subir por error"). Quien interactuó hoy no se toca.
    */
   decayRelationships(days: number, now = Date.now()): number {
     if (!Number.isFinite(days) || days <= 0) return 0;
     const factor = Math.exp(-days / 45);
+    const today = dayKey(new Date(now), this.timezone);
     const rows = this.stmt(
       `SELECT user_id, guild_id, warmth, familiarity, trust, energy, interactions,
               last_interaction_at, mood
@@ -795,8 +802,9 @@ export class SocialMemory {
 
     if (rows.length === 0) return 0;
 
+    // Mantiene el valor en su lado de la línea base y nunca lo cruza.
     const towards = (value: number, baseline: number): number =>
-      clampUnit(baseline + (value - baseline) * factor, baseline);
+      value <= baseline ? value : Math.max(baseline, baseline + (value - baseline) * factor);
 
     return this.db.transaction(() => {
       const update = this.stmt(
@@ -804,7 +812,14 @@ export class SocialMemory {
          SET warmth = ?, familiarity = ?, trust = ?, energy = ?, updated_at = ?
          WHERE user_id = ? AND guild_id = ?`,
       );
+      let affected = 0;
       for (const row of rows) {
+        if (
+          row.last_interaction_at &&
+          dayKey(new Date(row.last_interaction_at), this.timezone) === today
+        ) {
+          continue;
+        }
         update.run(
           towards(row.warmth, RELATIONSHIP_BASELINE.warmth),
           towards(row.familiarity, RELATIONSHIP_BASELINE.familiarity),
@@ -814,8 +829,9 @@ export class SocialMemory {
           row.user_id,
           row.guild_id,
         );
+        affected += 1;
       }
-      return rows.length;
+      return affected;
     });
   }
 
@@ -912,6 +928,15 @@ export class SocialMemory {
     return (
       this.stmt(
         "UPDATE commitments SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'open'",
+      ).run(now, requiredId(id, 'id')).changes > 0
+    );
+  }
+
+  /** Descarta un compromiso para que deje de aparecer como pendiente. */
+  dismissCommitment(id: string, now = Date.now()): boolean {
+    return (
+      this.stmt(
+        "UPDATE commitments SET status = 'dismissed', updated_at = ? WHERE id = ? AND status = 'open'",
       ).run(now, requiredId(id, 'id')).changes > 0
     );
   }
@@ -1345,6 +1370,7 @@ function mapProfile(row: ProfileRow): UserProfile {
     boundaries: row.boundaries ?? undefined,
     communicationStyle: row.communication_style ?? undefined,
     notes: row.notes ?? undefined,
+    preferredChannelId: row.preferred_channel_id ?? undefined,
     dmConsent: row.dm_consent === 1,
     proactiveConsent: row.proactive_consent === 1,
     memoryConsent: row.memory_consent === 1,

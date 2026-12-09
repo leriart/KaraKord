@@ -384,6 +384,17 @@ describe('planificación del turno', () => {
     expect(cold.selfCorrect).toBe(true);
   });
 
+  it('respeta doubleTextChance en cero al planificar el turno', () => {
+    const plan = planResponseTurn({
+      text: 'Hola, me alegra leerte.',
+      config: timing({ burstChance: 0, lateReplyChance: 0, doubleTextChance: 0 }),
+      rng: fixed(0),
+      warmth: 1,
+    });
+    expect(plan.doubleText).toBeUndefined();
+    expect(plan.reason).not.toContain('doble mensaje');
+  });
+
   it('puede cancelar las decisiones desde el llamador', () => {
     const config = timing({
       burstChance: 0,

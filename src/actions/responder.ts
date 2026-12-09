@@ -288,6 +288,7 @@ export class ResponseService {
     const recall = personalMemoryAllowed
       ? await this.deps.memory.recall({
           query: content,
+          semantic: settings.memory.semanticRecall,
           topK: settings.memory.recallTopK,
           minConfidence: settings.memory.minConfidence,
           scope: isDM ? 'dm' : 'guild',

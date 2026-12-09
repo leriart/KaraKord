@@ -30,7 +30,12 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
 
 | Ruta | Contenido |
 | --- | --- |
-| `GET /api/overview?guildId=` | salud, stats, coste, latencia, identidad, acceso, IA, voz; filtrable por servidor |
+| `GET /api/overview?guildId=` | salud, stats, coste, latencia, identidad, acceso, IA, voz y `paused`; filtrable por servidor |
+| `GET /api/control` | estado de la pausa global (`{ paused }`) |
+| `GET /api/jobs?status=&limit=` | tareas programadas y contadores (admin); `status` ∈ pending/running/done/failed/cancelled, `limit` 1-200 |
+| `GET /api/insights?days=&guildId=` | serie diaria UTC de mensajes, respuestas y coste, totales y canales con más actividad; `days` 1-90 |
+| `GET /api/privacy/users/:id?guildId=` | perfil, consentimiento y contadores de una persona (admin) |
+| `GET /api/privacy/users/:id/export` | export JSON de los datos de una persona (owner) |
 | `GET /api/servers` | lista de guilds con estado, actividad, stats y acceso |
 | `GET /api/settings` | settings efectivos (identidad, participación, acceso, conexiones, búsqueda web) |
 | `GET /api/connections` | conexión IA/Discord sin secretos + estado de seguridad |
@@ -44,7 +49,7 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
 | `GET /api/memory/users?guildId=` | personas (admin), filtrable por servidor |
 | `GET /api/memory/episodes?guildId=` | resúmenes (admin), filtrable por servidor |
 | `GET /api/logs?limit=&level=` | logs (admin) |
-| `GET /api/audit?limit=` | auditoría (admin) |
+| `GET /api/audit?limit=&actor=&action=&q=&since=&until=` | auditoría (admin); `q` busca en acción/actor/target, `since`/`until` en ms |
 | `GET /api/security/sessions` | sesiones propias + allowlist/trust proxy |
 | `GET /api/metrics` | snapshot JSON (admin) |
 | `GET /api/system` | versión, uptime, Node, stats de DB y backups (sin rutas absolutas) |
@@ -57,6 +62,10 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
 | --- | --- | --- |
 | PUT | `/api/settings` | admin (owners/admins solo owner) |
 | POST | `/api/settings/reset` | owner |
+| POST | `/api/control/pause` `{paused}` | admin |
+| POST | `/api/jobs/:id/cancel` | admin |
+| POST | `/api/jobs/:id/retry` | admin |
+| PUT | `/api/privacy/users/:id/consent` `{guildId?,memory?,dm?,proactive?}` | admin |
 | PUT | `/api/connections` | admin |
 | POST | `/api/connections/test/ai` | admin |
 | POST | `/api/connections/test/discord` | admin |
@@ -119,6 +128,35 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
   `apiKeyConfigured` / `tokenConfigured`.
 - Cambiar el token de Discord devuelve `restartRequired: true`; reinicia el
   proceso.
+
+## Operación, privacidad y auditoría
+
+Formas de respuesta de las rutas nuevas (todas las mutaciones exigen
+`x-csrf-token` y quedan en `audit_log`):
+
+- `GET /api/control` → `{ "paused": false }`.
+- `GET /api/jobs?status=&limit=` → `{ jobs: [{ id, type, runAt, status, attempts,
+  lastError, createdAt, updatedAt, summary }], counts: { pending, running, done,
+  failed, cancelled } }`. `summary` deriva de `text`, `goal` o `channelId` del
+  payload (máx. 140 caracteres); el payload completo nunca se devuelve.
+- `POST /api/jobs/:id/cancel` y `POST /api/jobs/:id/retry` → `{ "ok": true }`;
+  `404` si la tarea no existe o no está en un estado aplicable (`cancel` solo
+  para `pending`; `retry` solo para `failed`/`cancelled`, que vuelve a
+  `pending` con `runAt = ahora`, `attempts = 0` y `lastError = null`).
+- `GET /api/insights?days=&guildId=` → `{ days, series: [{ day: "YYYY-MM-DD",
+  messages, replies, costCents }], totals: { messages, replies, costCents },
+  topChannels: [{ channelId, name, messages }] }`. Serie en UTC, una fila por día
+  (incluidos ceros), de más antiguo a más reciente.
+- `GET /api/privacy/users/:id?guildId=` → `{ userId, username, displayName,
+  consent: { memory, dm, proactive }, counts: { messages, facts, commitments },
+  lastSeen }`. `displayName` puede ser `null`.
+- `PUT /api/privacy/users/:id/consent` → `{ consent: { memory, dm, proactive } }`.
+  Sin `guildId` se actualiza el perfil que resuelve la lectura (global o el más
+  reciente); con `guildId` se crea/actualiza el perfil de ese servidor.
+- `GET /api/privacy/users/:id/export` (owner) → descarga JSON con `{ user,
+  profiles, facts, commitments, relationships, exportedAt }`, `content-type:
+  application/json`, `content-disposition: attachment; filename="karakord-user-<id>.json"`
+  y `cache-control: no-store`. No incluye mensajes ni secretos.
 
 ## Errores
 

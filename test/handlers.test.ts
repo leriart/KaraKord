@@ -1021,4 +1021,46 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(fake.forwarded).toHaveLength(0);
     expect(fake.sent).toHaveLength(0);
   });
+
+  it('en pausa global registra el mensaje pero no responde ni llama al juez', async () => {
+    const { deps, gateway } = await buildDeps(['No debería responder.']);
+    env.settings.update({ behavior: { paused: true } });
+    const fake = createFakeMessage({
+      id: 'm-paused-mention',
+      content: 'hola KaraKord',
+      mentioned: true,
+    });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(0);
+    expect(fake.reactions).toHaveLength(0);
+    expect(gateway.calls).toHaveLength(0);
+    expect(env.memory.recentMessages('channel-1').some((entry) => entry.id === 'm-paused-mention')).toBe(
+      true,
+    );
+  });
+
+  it('en pausa global el owner sí recibe respuesta por MD', async () => {
+    const { deps, gateway } = await buildDeps(['Aquí estoy.']);
+    env.settings.update({
+      access: { ownerUsers: ['user-1'] },
+      behavior: { paused: true },
+    });
+    const fake = createFakeMessage({ id: 'm-paused-owner-dm', content: 'hola', isDM: true });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]?.content).toBe('Aquí estoy.');
+    expect(replyCalls(gateway)).toHaveLength(1);
+  });
+
+  it('sin pausa sigue respondiendo a una mención como siempre', async () => {
+    const { deps, gateway } = await buildDeps(['Hola.']);
+    const fake = createFakeMessage({
+      id: 'm-no-pause-mention',
+      content: 'hola KaraKord',
+      mentioned: true,
+    });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(1);
+    expect(replyCalls(gateway)).toHaveLength(1);
+  });
 });

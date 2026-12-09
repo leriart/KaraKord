@@ -59,6 +59,11 @@ import type { SettingsService } from '../settings/service.js';
 import type { Logger } from '../logger.js';
 import type { ResponseOptions, ResponseService } from '../actions/responder.js';
 import { handleDmApprovalReply } from './dmApproval.js';
+import {
+  detectSelfServiceRequest,
+  handleSelfService,
+  purgeUserMemory,
+} from './selfService.js';
 import type { AgentService } from '../agent/service.js';
 import type { ReminderService } from '../scheduler/reminders.js';
 import { inspectMessage } from '../actions/moderation.js';
@@ -209,37 +214,6 @@ function memoryRevocationRequested(text: string): boolean {
   return /\b(?:olvid[aá](?:te|lo|la|los|las|me)?|olvída(?:te|lo|la|los|las|me)?|forget)\b|\bborra(?:r)?\s+(?:mis|tus|los|las|eso|esto|lo)\b/iu.test(
     text,
   );
-}
-
-/**
- * Borra lo que ya estaba guardado de la persona en el ámbito actual usando
- * solo APIs existentes. Después deja el consentimiento explícito en `false`,
- * porque `deleteProfile` elimina el perfil y el valor por defecto volvería a
- * permitir memoria.
- */
-function purgeUserMemory(
-  deps: HandlerDeps,
-  options: { userId: string; guildId?: string; isDM: boolean; channelId: string },
-): void {
-  const guildKey = options.isDM ? '' : (options.guildId ?? '');
-  if (deps.social) {
-    if (options.isDM) deps.social.deleteProfile(options.userId);
-    else deps.social.deleteProfile(options.userId, guildKey);
-    deps.social.upsertProfile({
-      userId: options.userId,
-      guildId: guildKey,
-      memoryConsent: false,
-    });
-  }
-  deps.memory.setUserNotes(options.userId, '');
-  for (const fact of deps.memory.listFacts({ userId: options.userId, limit: 1_000 })) {
-    deps.memory.deleteFact(fact.id, options.userId);
-  }
-  for (const entry of deps.memory.recentMessages(options.channelId, 200)) {
-    if (entry.userId === options.userId && entry.role === 'user') {
-      deps.memory.deleteMessage(entry.id);
-    }
-  }
 }
 
 function sanitizeHistoryEntries<T extends { content: string }>(entries: T[]): T[] {
@@ -826,6 +800,24 @@ export async function handleMessageCreate(
     }
   }
 
+  // Autoservicio de privacidad: la persona puede consultar, exportar, olvidar
+  // o cambiar sus consentimientos hablando con el bot. Solo cuenta si va
+  // dirigido al bot (MD, mención o su nombre).
+  const selfService = detectSelfServiceRequest(message.content);
+  if (selfService) {
+    const selfServicePersona = guildId
+      ? deps.memory.getGuildPersona(guildId)?.name ?? settings.identity.name
+      : settings.identity.name;
+    if (isDM || isMentioned(message, deps.client, selfServicePersona)) {
+      await handleSelfService(message, deps, settings, selfService);
+      return;
+    }
+  }
+
+  // Pausa global: escucha y recuerda, pero no responde, no reacciona ni lanza
+  // el agente. El owner por MD es la excepción para poder reactivar el bot.
+  const pausedHere = settings.behavior.paused && !(esOwner && isDM);
+
   // Aprobación de MD: el owner responde "sí"/"no" a una solicitud del bot.
   // Se procesa antes que la conversación normal para no mezclarlo con el chat.
   if (isDM && settings.access.ownerUsers.includes(message.author.id)) {
@@ -896,8 +888,10 @@ export async function handleMessageCreate(
     // Un canal desactivado no debe ejecutar comandos ni publicar respuestas.
     return;
   }
-  if (await handleReminderRequest(message, deps, settings)) return;
-  if (await handleVoiceCommand(message, deps)) return;
+  if (!pausedHere) {
+    if (await handleReminderRequest(message, deps, settings)) return;
+    if (await handleVoiceCommand(message, deps)) return;
+  }
 
   // Memoria barata de todos los mensajes: hechos explícitos y texto indexado.
   if (canRememberEarly) {
@@ -950,6 +944,14 @@ export async function handleMessageCreate(
         (error: unknown) => deps.logger.debug({ err: error }, 'No se pudo extraer memoria con IA'),
       );
     }
+  }
+
+  if (pausedHere) {
+    deps.logger.debug(
+      { channelId: message.channelId, guildId, userId: message.author.id, reason: 'pausa global' },
+      'Pausa global activa: mensaje registrado sin respuesta',
+    );
+    return;
   }
 
   const channelState = deps.memory.ensureChannel(message.channelId, guildId, channelName);

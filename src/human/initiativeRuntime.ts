@@ -60,6 +60,8 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
     const settings = deps.settings.get();
     const guild = deps.client.guilds.cache.get(guildId);
     const defaultChannelId = findDefaultChannel(guild);
+    const respectQuiet =
+      settings.humanity.attention.quietRespect && settings.participation.quietHours.enabled;
     const config: Partial<InitiativeConfig> = {
       enabled: settings.humanity.initiative.enabled,
       dmEnabled: settings.humanity.initiative.dmEnabled,
@@ -76,7 +78,7 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
       maxPerChannelPerDay: 3,
       minWarmth: 0.55,
       timezone: settings.participation.quietHours.timezone,
-      quietHours: settings.participation.quietHours.enabled
+      quietHours: respectQuiet
         ? {
             enabled: true,
             start: settings.participation.quietHours.start,
@@ -139,6 +141,7 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
       }
       if (!isGuildAllowed(settings.access, event.guildId)) return false;
       if (
+        settings.humanity.attention.quietRespect &&
         settings.participation.quietHours.enabled &&
         isQuietNow(
           `${settings.participation.quietHours.start}-${settings.participation.quietHours.end}`,
@@ -231,6 +234,7 @@ function createDataPort(deps: InitiativeRuntimeDeps): InitiativeDataPort {
     displayName: memory.getUser(profile.userId)?.displayName,
     timezone: profile.timezone,
     birthday: profile.birthday,
+    preferredChannelId: profile.preferredChannelId,
     dmConsent: profile.dmConsent,
     proactiveConsent: profile.proactiveConsent,
   });

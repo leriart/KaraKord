@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
 import { FakeBrain } from './helpers/fakeBrain.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
@@ -8,7 +8,10 @@ import { logger } from '../src/logger.js';
 import { createInitiativeRuntime } from '../src/human/initiativeRuntime.js';
 
 let env: TestEnv;
-afterEach(() => env?.cleanup());
+afterEach(() => {
+  vi.useRealTimers();
+  env?.cleanup();
+});
 
 function buildClient(sent: Array<Record<string, unknown>>) {
   const channel = {
@@ -379,6 +382,68 @@ describe('runtime de iniciativa', () => {
     env.settings.update({
       humanity: { initiative: { enabled: true, followUps: true, maxPerDay: 2, cooldownMs: 0 } },
       access: { guildPolicy: 'whitelist', guildWhitelist: ['otro-guild'] },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    await buildRuntime(env, sent).runGuild('guild-1');
+
+    expect(sent).toHaveLength(0);
+  });
+
+  it('quietRespect apagado permite iniciativa dentro de horas silenciosas', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    env = createTestEnv();
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      memoryConsent: true,
+    });
+    env.social.addCommitment({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      description: 'algo pendiente',
+      followUpAt: Date.now() - 60_000,
+    });
+    env.settings.update({
+      participation: {
+        quietHours: { enabled: true, start: '00:00', end: '23:59', timezone: 'UTC' },
+      },
+      humanity: {
+        attention: { quietRespect: false },
+        initiative: { enabled: true, followUps: true, maxPerDay: 2, cooldownMs: 0 },
+      },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    await buildRuntime(env, sent).runGuild('guild-1');
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it('quietRespect encendido bloquea la iniciativa en horas silenciosas', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    env = createTestEnv();
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      memoryConsent: true,
+    });
+    env.social.addCommitment({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      description: 'algo pendiente',
+      followUpAt: Date.now() - 60_000,
+    });
+    env.settings.update({
+      participation: {
+        quietHours: { enabled: true, start: '00:00', end: '23:59', timezone: 'UTC' },
+      },
+      humanity: {
+        attention: { quietRespect: true },
+        initiative: { enabled: true, followUps: true, maxPerDay: 2, cooldownMs: 0 },
+      },
     });
     const sent: Array<Record<string, unknown>> = [];
     await buildRuntime(env, sent).runGuild('guild-1');

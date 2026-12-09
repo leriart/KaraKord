@@ -123,6 +123,11 @@ permite auditar todo el frontend.
 | `GET /api/system` | Versión, stats y backups (sin rutas absolutas) |
 | `GET /api/system/backups/:name` | Descarga de backup (owner) |
 | `GET /api/users` | Usuarios dashboard (owner) |
+| `GET /api/control` | Estado de la pausa global |
+| `GET /api/jobs?status=&limit=` | Tareas programadas y conteos (admin) |
+| `GET /api/insights?days=&guildId=` | Serie diaria de mensajes, respuestas y coste |
+| `GET /api/privacy/users/:id` | Consentimientos y contadores de una persona (admin) |
+| `GET /api/privacy/users/:id/export` | Descarga de sus datos (owner) |
 
 ### Mutaciones principales
 
@@ -143,6 +148,12 @@ permite auditar todo el frontend.
 | `POST /api/playground` | admin |
 | `POST /api/users`, `PATCH /api/users/:id` | owner |
 | `POST/DELETE /api/dms/allow` | admin/owner |
+| `POST /api/control/pause` | admin |
+| `POST /api/jobs/:id/cancel`, `/retry` | admin |
+| `PUT /api/privacy/users/:id/consent` | admin |
+
+`GET /api/audit` acepta filtros `actor`, `action`, `q`, `since` y `until`. Las
+consultas de estas rutas viven en `src/dashboard/operations.ts`.
 
 La lista exacta, payloads y códigos de error están en [`../API.md`](../API.md).
 Si agregas una ruta, actualiza ese documento y las pruebas de dashboard.

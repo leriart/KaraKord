@@ -2355,6 +2355,7 @@ export class VoiceManager {
         this.deps.social?.getRelationshipForContext(userId, session.guildId) ?? null;
       const recall = await this.deps.memory.recall({
         query,
+        semantic: this.deps.settings.get().memory.semanticRecall,
         topK: Math.min(3, this.deps.settings.get().memory.recallTopK),
         minConfidence: this.deps.settings.get().memory.minConfidence,
         scope: 'guild',

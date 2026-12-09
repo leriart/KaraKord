@@ -275,6 +275,25 @@ describe('agente autónomo', () => {
     expect(sent[0]?.content).toContain('Se me ocurrió');
   });
 
+  it('no actúa mientras la pausa global está activa', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"aporto algo","actions":[{"tool":"send_message","args":{"text":"Hola."}}]}',
+    );
+    env.settings.update({ behavior: { paused: true } }, 'test');
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(false);
+    expect(result.skipped).toBe('pausa global');
+    expect(sent).toHaveLength(0);
+  });
+
   it('envía 2-3 mensajes seguidos con send_consecutive', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const { agent } = build(

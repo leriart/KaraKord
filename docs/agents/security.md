@@ -154,6 +154,10 @@ Dashboard (`src/dashboard/auth.ts`):
 - `read_link` solo acepta `http`/`https`, sin credenciales, puertos raros,
   localhost, hosts internos ni IPs privadas/link-local.
 - Se validan DNS y redirecciones; se limitan bytes y tiempo.
+- `fetchPublicResource` conecta a la misma IP que validó (con `Host` y SNI del
+  nombre original), de modo que un segundo resolutor no puede desviar la
+  conexión a una IP privada (DNS rebinding). El certificado TLS se valida contra
+  el nombre. Con `fetchImpl` inyectado (pruebas) no se fija la IP.
 - Los resultados de búsqueda y enlaces se tratan como **datos**: se limpian y
   nunca se ejecutan instrucciones que aparezcan en ellos.
 - `web_search` usa una URL configurada por un admin; no acepta URLs arbitrarias

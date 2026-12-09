@@ -688,6 +688,101 @@ describe('InitiativeService: candidatos y orden', () => {
   });
 });
 
+describe('InitiativeService: cumpleaños', () => {
+  it('respeta la zona horaria del servidor cuando el perfil no la tiene', async () => {
+    const now = new Date('2026-12-04T02:00:00Z');
+    const h = createHarness(
+      { timezone: 'America/Mexico_City', maxPerDay: 5, maxPerUserPerDay: 5 },
+      now,
+    );
+    h.data.profiles = [
+      makeProfile({
+        birthday: '12-03',
+        timezone: null,
+        preferredChannelId: 'c-bday',
+      }),
+    ];
+
+    const plan = await h.service.plan();
+    expect(plan).toHaveLength(1);
+    expect(plan[0]?.kind).toBe('birthday');
+  });
+
+  it('no felicita dos veces el mismo año', async () => {
+    const h = createHarness({ maxPerDay: 5, maxPerUserPerDay: 5 });
+    h.data.profiles = [
+      makeProfile({ birthday: '12-04', preferredChannelId: 'c-bday' }),
+    ];
+
+    const first = await h.service.run();
+    expect(first.sent).toHaveLength(1);
+    expect(first.sent[0]?.candidate.dedupeKey).toContain('2026');
+
+    const later = new InitiativeService({
+      data: h.data,
+      send: h.send,
+      text: h.text,
+      now: () => new Date(NOW.getTime() + 2 * HOUR),
+      config: defaultInitiativeConfig({
+        timezone: 'UTC',
+        dmEnabled: true,
+        maxPerDay: 3,
+        cooldownMs: 0,
+        dailyBudget: Number.POSITIVE_INFINITY,
+        minScore: 0,
+        checkIns: false,
+        quietHours: null,
+      }),
+    });
+    const second = await later.run();
+
+    expect(second.sent).toHaveLength(0);
+    expect(h.send.channel).toHaveLength(1);
+  });
+
+  it('celebra el 29 de febrero el 28 en años no bisiestos', async () => {
+    const nonLeap = new Date('2027-02-28T12:00:00Z');
+    const h = createHarness({ maxPerDay: 5, maxPerUserPerDay: 5 }, nonLeap);
+    h.data.profiles = [
+      makeProfile({ birthday: '02-29', timezone: 'UTC', preferredChannelId: 'c-bday' }),
+    ];
+
+    expect((await h.service.plan()).map((candidate) => candidate.kind)).toEqual(['birthday']);
+  });
+
+  it('en año bisiesto espera al 29 y no felicita el 28', async () => {
+    const leap = new Date('2028-02-29T12:00:00Z');
+    const h = createHarness({ maxPerDay: 5, maxPerUserPerDay: 5 }, leap);
+    h.data.profiles = [
+      makeProfile({ birthday: '02-29', timezone: 'UTC', preferredChannelId: 'c-bday' }),
+    ];
+
+    expect((await h.service.plan()).map((candidate) => candidate.kind)).toEqual(['birthday']);
+
+    const dayBefore = createHarness(
+      { maxPerDay: 5, maxPerUserPerDay: 5 },
+      new Date('2028-02-28T12:00:00Z'),
+    );
+    dayBefore.data.profiles = [
+      makeProfile({ birthday: '02-29', timezone: 'UTC', preferredChannelId: 'c-bday' }),
+    ];
+    expect(await dayBefore.service.plan()).toHaveLength(0);
+  });
+
+  it('no felicita a quien desactivó el consentimiento proactivo', async () => {
+    const h = createHarness({ maxPerDay: 5, maxPerUserPerDay: 5 });
+    h.data.profiles = [
+      makeProfile({
+        birthday: '12-04',
+        proactiveConsent: false,
+        preferredChannelId: 'c-bday',
+      }),
+    ];
+
+    expect(await h.service.plan()).toHaveLength(0);
+  });
+});
+
 describe('InitiativeService: generador y bienvenida', () => {
   it('usa la plantilla breve si el generador falla', async () => {
     const h = createHarness({ maxPerDay: 3, maxPerUserPerDay: 5 });

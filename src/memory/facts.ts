@@ -38,7 +38,7 @@ const RULES: Rule[] = [
     patterns: [
       /^\s*me llamo\s+(.{2,60})$/i,
       /^\s*mi nombre es\s+(.{2,60})$/i,
-      /\b(?:puedes|puede|van a)?\s*llamarme\s+(.{2,40})$/i,
+      /^\s*(?:puedes|puede|van a)?\s*llamarme\s+(.{2,40})$/i,
       /^\s*my name is\s+(.{2,60})$/i,
       /^\s*i'?m\s+([A-Z][\w-]{1,30})\s*$/,
     ],
@@ -142,6 +142,21 @@ const TEMPORARY_MARKERS: Array<{ pattern: RegExp; ms: number }> = [
   { pattern: /\beste fin de semana|this weekend\b/i, ms: 4 * 24 * 60 * 60 * 1_000 },
 ];
 
+/** Hipótesis, deseos y condicionales: no son afirmaciones sobre la persona. */
+const NON_ASSERTIVE_CLAUSE =
+  /^(?:si\b|ojal[aá]\b|quiz[aá]s?\b|tal\s+vez\b|me\s+gustar[ií]a\b|quisiera\b|so[nñ][eé]\s+que\b|imagin(?:o|emos)\s+que\b|supongamos\s+que\b)/i;
+
+/** Cita o habla de otra persona: no se guarda como hecho del autor. */
+const REPORTED_SPEECH =
+  /\b(?:dijo|dice|dicen|cont[oó]|cuenta|cuentan|escribi[oó]|coment[oó])\s+que\b/i;
+
+/** Risas o emojis que delatan una broma evidente. */
+const JOKE_MARKER = /\b(?:jaja+|jeje+|lol|lmao|xd)\b|[😂🤣😅]/i;
+
+function isNonAssertive(clause: string): boolean {
+  return NON_ASSERTIVE_CLAUSE.test(clause) || REPORTED_SPEECH.test(clause);
+}
+
 export function extractFacts(text: string, now = Date.now()): ExtractedFact[] {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (clean.length === 0 || clean.length > 1_000) return [];
@@ -152,9 +167,12 @@ export function extractFacts(text: string, now = Date.now()): ExtractedFact[] {
   if (explicit) facts.push(explicit);
 
   // Una pregunta no afirma un hecho sobre el autor.
-  const isQuestion = /\?\s*$/.test(clean) || /^(qui[eé]n|qu[eé]|c[oó]mo|cu[aá]ndo|d[oó]nde|por qu[eé])\b/i.test(clean);
+  const isQuestion = /^[¿\s]*(qui[eé]n|qu[eé]|c[oó]mo|cu[aá]ndo|d[oó]nde|por qu[eé])\b/i.test(clean);
   if (!isQuestion) {
     for (const clause of splitClauses(clean)) {
+      // Preguntas y bromas se descartan por cláusula: «me llamo Alex, ¿y tú?»
+      // sigue guardando el nombre.
+      if (/[?¿]/.test(clause) || JOKE_MARKER.test(clause) || isNonAssertive(clause)) continue;
       for (const rule of RULES) {
         for (const pattern of rule.patterns) {
           const match = pattern.exec(clause);

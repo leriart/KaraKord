@@ -112,6 +112,120 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'read_channel',
+    description:
+      'Leer los últimos mensajes de un canal de texto del servidor actual, con autor, texto corto, id y fecha. Úsalo antes de opinar de algo que pasó o para retomar el hilo sin inventar.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      channelId: string('Canal a leer; por defecto el actual.'),
+      limit: integer('Cuántos mensajes leer.', 1, 30),
+    }),
+  },
+  {
+    name: 'get_message',
+    description:
+      'Abrir un mensaje concreto por su id: autor, texto, adjuntos y a qué mensaje responde. Sirve para entender una cita o un archivo sin suponer.',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      {
+        messageId: string('ID del mensaje.'),
+        channelId: string('Canal donde está; por defecto el actual.'),
+      },
+      ['messageId'],
+    ),
+  },
+  {
+    name: 'who_is',
+    description:
+      'Ver datos públicos de alguien del servidor actual: nombre visible, apodo, roles, cuándo entró, cuándo creó la cuenta, si es bot y si está en voz. Úsalo para saber quién es sin interrogarlo.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      userId: string('ID de Discord de la persona.'),
+      query: string('Nombre o apodo si no sabes el ID.'),
+    }),
+  },
+  {
+    name: 'server_info',
+    description:
+      'Ver el resumen del servidor actual: nombre, descripción, miembros, canales de texto y voz, roles principales y próximos eventos.',
+    readOnly: true,
+    reply: true,
+    parameters: EMPTY,
+  },
+  {
+    name: 'list_events',
+    description:
+      'Ver los eventos programados del servidor: nombre, descripción, inicio, fin, canal o lugar e interesados.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      limit: integer('Máximo de eventos.', 1, 20),
+    }),
+  },
+  {
+    name: 'edit_own_message',
+    description:
+      'Editar un mensaje tuyo anterior en vez de mandar otro corrigiendo. Solo funciona con mensajes que envió el bot.',
+    parameters: object(
+      {
+        messageId: string('ID del mensaje propio.'),
+        text: string('Texto nuevo.'),
+        channelId: string('Canal del mensaje; por defecto el actual.'),
+      },
+      ['messageId', 'text'],
+    ),
+  },
+  {
+    name: 'delete_own_message',
+    description:
+      'Borrar un mensaje tuyo anterior. Solo funciona con mensajes que envió el bot.',
+    parameters: object(
+      {
+        messageId: string('ID del mensaje propio.'),
+        channelId: string('Canal del mensaje; por defecto el actual.'),
+      },
+      ['messageId'],
+    ),
+  },
+  {
+    name: 'list_commitments',
+    description:
+      'Ver los compromisos o pendientes abiertos de una persona (por defecto el autor). Respeta el consentimiento de memoria.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      userId: string('ID de la persona; por defecto el autor actual.'),
+      limit: integer('Máximo de compromisos.', 1, 20),
+    }),
+  },
+  {
+    name: 'complete_commitment',
+    description:
+      'Marcar un compromiso o pendiente como cumplido por su id. Úsalo cuando la promesa ya se resolvió.',
+    parameters: object(
+      {
+        commitmentId: string('ID del compromiso.'),
+      },
+      ['commitmentId'],
+    ),
+  },
+  {
+    name: 'set_reminder',
+    description:
+      'Crear un recordatorio para la persona que lo pide en el canal actual. Indica qué recordar y cuándo (por ejemplo «en 2 horas» o «mañana a las 9»).',
+    reply: true,
+    parameters: object(
+      {
+        text: string('Qué debe recordarse.'),
+        when: string('Cuándo avisar, en lenguaje natural.'),
+      },
+      ['text', 'when'],
+    ),
+  },
+  {
     name: 'web_search',
     description:
       'Buscar en internet. Devuelve títulos, URLs y extractos. Úsalo para noticias, precios, versiones, eventos o cualquier dato que cambie con el tiempo.',

@@ -17,6 +17,11 @@ interface TenorResponse {
 /**
  * Busca un GIF seguro en Tenor. Sin API key o ante cualquier fallo devuelve
  * null y la respuesta continúa solo con texto.
+ *
+ * Nota de seguridad: el host de Tenor esta hardcodeado (endpoint del
+ * operador), asi que la busqueda no acepta URLs del usuario. La URL del
+ * resultado es contenido de terceros y solo se devuelve si pasa
+ * `isSafeMediaUrl`; aqui no se descarga.
  */
 export async function searchTenorGif(
   query: string,

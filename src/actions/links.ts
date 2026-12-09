@@ -1,5 +1,8 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
+import { Readable } from 'node:stream';
 
 /**
  * Lectura segura de enlaces y base de las descargas remotas del bot.
@@ -9,11 +12,12 @@ import { isIP } from 'node:net';
  *   (80/443; otros solo si la configuracion los declara).
  * - Se bloquean localhost, nombres internos y direcciones IP privadas,
  *   loopback, link-local, metadata de nube, multicast y rangos reservados.
- * - El DNS se resuelve antes del fetch y se valida cada direccion. Esto reduce
- *   el SSRF clasico, pero no elimina por completo el DNS rebinding: entre
- *   nuestra resolucion y la que hace fetch podria cambiar el registro. Para una
- *   defensa completa haria falta fijar el socket/`lookup` del cliente HTTP.
- * - Las redirecciones se siguen a mano y cada `Location` se valida de nuevo.
+ * - El DNS se resuelve y se valida una sola vez por salto. En uso real la
+ *   conexion TCP/TLS se hace contra esa misma IP validada (con `servername` y
+ *   `host` del nombre original), asi que un segundo resolutor del sistema no
+ *   puede devolver una IP privada: se cierra la ventana de DNS rebinding.
+ * - Las redirecciones se siguen a mano y cada `Location` se valida y se fija
+ *   de nuevo a su propia IP.
  * - Limite de bytes y tiempo, tipos de contenido permitidos y sin ejecutar JS.
  *
  * `fetchPublicResource` es la primitiva compartida por enlaces, imagenes,
@@ -74,11 +78,30 @@ export interface UrlValidation {
 
 export interface SafeFetchOptions extends UrlPolicy {
   fetchImpl?: typeof fetch;
+  /**
+   * Conector inyectable solo para pruebas. Recibe la IP ya validada y debe
+   * abrir la conexion contra ella. En produccion se omite y se usa el
+   * conector nativo `http`/`https`, que fija la IP y valida el certificado
+   * contra el hostname original.
+   */
+  connect?: SafeConnect;
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
   headers?: Record<string, string>;
 }
+
+/** Destino ya validado que recibe el conector. */
+export interface SafeConnectTarget {
+  url: URL;
+  /** IP publica validada por `validatePublicUrl`. */
+  address: string;
+  family: 4 | 6;
+  headers: Readonly<Record<string, string>>;
+  signal: AbortSignal;
+}
+
+export type SafeConnect = (target: SafeConnectTarget) => Promise<Response>;
 
 export interface SafeFetchResult {
   ok: boolean;
@@ -253,7 +276,10 @@ export async function fetchPublicResource(
   input: string | URL,
   options: SafeFetchOptions = {},
 ): Promise<SafeFetchResult> {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl;
+  // Con `fetchImpl` se conserva el comportamiento historico (tests y llamadas
+  // existentes). Sin el, se usa el conector nativo que fija la IP validada.
+  const connect = options.connect ?? defaultConnect;
   const lookup = options.lookup ?? defaultLookup;
   const timeoutMs = clampInteger(options.timeoutMs, 1, 120_000, DEFAULT_TIMEOUT_MS);
   const maxBytes = clampInteger(options.maxBytes, 1, 64 * 1024 * 1024, DEFAULT_MAX_BYTES);
@@ -305,13 +331,39 @@ export async function fetchPublicResource(
         };
       }
 
+      // Se elige una IP ya validada y se conecta exactamente a ella; el conector
+      // no vuelve a resolver el nombre (evita DNS rebinding / TOCTOU).
+      const address = validation.addresses[0];
+
       let response: Response;
       try {
-        response = await fetchImpl(target, {
-          redirect: 'manual',
-          signal: controller.signal,
-          headers,
-        });
+        if (fetchImpl) {
+          // Con fetch inyectado (tests y llamadas existentes) se conserva el
+          // comportamiento historico, incluido el fallback de hosts .test sin
+          // direccion resuelta.
+          response = await fetchImpl(target, {
+            redirect: 'manual',
+            signal: controller.signal,
+            headers,
+          });
+        } else {
+          if (!address) {
+            return {
+              ok: false,
+              status: 0,
+              url: target.toString(),
+              redirected,
+              error: 'no se pudo resolver el dominio',
+            };
+          }
+          response = await connect({
+            url: target,
+            address,
+            family: isIP(address) === 6 ? 6 : 4,
+            headers,
+            signal: controller.signal,
+          });
+        }
       } catch (error) {
         return {
           ok: false,
@@ -434,6 +486,78 @@ export async function fetchPublicResource(
   }
 }
 
+/**
+ * Conector nativo: abre la peticion contra `address` (ya validada) pero envia
+ * `Host` y `servername` con el hostname original, de modo que el certificado
+ * TLS se valida contra el nombre y nunca contra la IP. No se toca
+ * `rejectUnauthorized`: queda en su valor por defecto (true).
+ */
+function defaultConnect(target: SafeConnectTarget): Promise<Response> {
+  const { url, address, family, headers, signal } = target;
+  const secure = url.protocol === 'https:';
+  const hostname = normalizeHostname(url.hostname);
+  const port = url.port ? Number(url.port) : secure ? 443 : 80;
+  const path = `${url.pathname}${url.search}`;
+  // El conector nativo no descomprime: se pide siempre el cuerpo sin comprimir.
+  const requestHeaders: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== 'accept-encoding' && name.toLowerCase() !== 'host') {
+      requestHeaders[name] = value;
+    }
+  }
+  requestHeaders['accept-encoding'] = 'identity';
+  requestHeaders.host = url.host;
+
+  return new Promise<Response>((resolve, reject) => {
+    const onResponse = (response: IncomingMessage): void => {
+      try {
+        resolve(toWebResponse(response));
+      } catch (error) {
+        response.destroy();
+        reject(error);
+      }
+    };
+    const options = {
+      protocol: url.protocol,
+      host: address,
+      port,
+      path,
+      method: 'GET',
+      headers: requestHeaders,
+      family,
+      signal,
+    };
+    // Solo los hosts con nombre llevan SNI/servername; una IP literal se
+    // valida como IP, igual que haria un cliente normal.
+    const request = secure
+      ? httpsRequest({ ...options, servername: isIP(hostname) === 0 ? hostname : undefined }, onResponse)
+      : httpRequest(options, onResponse);
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+/** Adapta `IncomingMessage` al contrato `Response` que usa el resto del modulo. */
+function toWebResponse(response: IncomingMessage): Response {
+  const status = response.statusCode ?? 0;
+  if (!status) throw new Error('respuesta sin estado HTTP');
+
+  const headers = new Headers();
+  for (let index = 0; index < response.rawHeaders.length; index += 2) {
+    const name = response.rawHeaders[index];
+    const value = response.rawHeaders[index + 1];
+    if (name && value !== undefined) headers.append(name, value);
+  }
+
+  // La spec de `Response` no admite cuerpo en estos estados.
+  if (status === 204 || status === 205 || status === 304) {
+    response.resume();
+    return new Response(null, { status, headers });
+  }
+  const body = Readable.toWeb(response) as unknown as ReadableStream<Uint8Array>;
+  return new Response(body, { status, headers });
+}
+
 async function cancelBody(response: Response): Promise<void> {
   try {
     await response.body?.cancel();
@@ -451,7 +575,11 @@ function isTimeoutError(error: unknown): boolean {
 
 async function readBodyWithLimit(response: Response, maxBytes: number): Promise<Uint8Array> {
   const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) throw new BodyTooLargeFailure();
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    // Libera el stream/socket antes de rechazar por tamano declarado.
+    await response.body?.cancel().catch(() => undefined);
+    throw new BodyTooLargeFailure();
+  }
 
   if (!response.body) {
     const buffer = new Uint8Array(await response.arrayBuffer());

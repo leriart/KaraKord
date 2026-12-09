@@ -880,7 +880,7 @@ export class InitiativeService {
 
       const timeZone = resolveTimeZone(profile.timezone, context.defaultTimeZone);
       const parts = zonedParts(context.now, timeZone);
-      if (parts.month !== birthday.month || parts.day !== birthday.day) continue;
+      if (!birthdayMatchesYear(parts, birthday)) continue;
 
       const guildId = profile.guildId ?? context.guildId;
       const preferredChannel = profile.preferredChannelId?.trim() || context.config.defaultChannelId?.trim();
@@ -905,7 +905,8 @@ export class InitiativeService {
 
       drafts.push({
         kind: 'birthday',
-        dedupeKey: `birthday:${guildId ?? ''}:${profile.userId}:${clock.day}`,
+        // La clave incluye el año local: nunca se felicita dos veces el mismo año.
+        dedupeKey: `birthday:${guildId ?? ''}:${profile.userId}:${parts.year}`,
         delivery,
         guildId,
         channelId: delivery === 'channel' ? preferredChannel : undefined,
@@ -1419,6 +1420,25 @@ function parseBirthday(value: string | null | undefined): { month: number; day: 
   const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   if (!Number.isInteger(day) || day < 1 || day > maxDay) return null;
   return { month, day };
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+/** ¿La fecha local corresponde al cumpleaños? El 29/02 cae el 28 en años no bisiestos. */
+function birthdayMatchesYear(
+  parts: { year: number; month: number; day: number },
+  birthday: { month: number; day: number },
+): boolean {
+  if (parts.month === birthday.month && parts.day === birthday.day) return true;
+  return (
+    birthday.month === 2 &&
+    birthday.day === 29 &&
+    parts.month === 2 &&
+    parts.day === 28 &&
+    !isLeapYear(parts.year)
+  );
 }
 
 const validTimeZones = new Map<string, boolean>();

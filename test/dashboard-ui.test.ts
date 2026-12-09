@@ -40,6 +40,38 @@ describe('dashboard UI', () => {
     expect(css).toContain('.system-');
   });
 
+  it('incluye las pestañas Actividad, Tareas y Privacidad con sus renders', () => {
+    const app = read('dashboard/app.js');
+    for (const id of ['insights', 'jobs', 'privacy']) {
+      expect(app).toContain(`['${id}',`);
+    }
+    expect(app).toContain('renderInsights');
+    expect(app).toContain('renderJobs');
+    expect(app).toContain('renderPrivacy');
+    expect(app).toContain('TAB_GROUPS');
+  });
+
+  it('usa las rutas de control, actividad, tareas y privacidad', () => {
+    const app = read('dashboard/app.js');
+    for (const route of ['/api/control/pause', '/api/insights', '/api/jobs', '/api/privacy/users']) {
+      expect(app).toContain(route);
+    }
+  });
+
+  it('estiliza el interruptor de consentimiento y el banner de pausa', () => {
+    const css = read('dashboard/styles.css');
+    expect(css).toMatch(/\.switch\s*\{/);
+    expect(css).toContain('.switch[aria-checked="true"]');
+    expect(css).toContain('.pause-banner');
+    expect(css).toContain('.status-pill.paused');
+  });
+
+  it('no añade atributos style en línea nuevos', () => {
+    const app = read('dashboard/app.js');
+    const total = (app.match(/style="/g) ?? []).length;
+    expect(total).toBeLessThanOrEqual(38);
+  });
+
   it('no contiene IDs de Discord reales', () => {
     const files = ['dashboard/index.html', 'dashboard/app.js', 'dashboard/theme.js', 'dashboard/styles.css'];
     for (const file of files) {

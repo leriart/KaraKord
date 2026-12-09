@@ -209,6 +209,7 @@ async function main(): Promise<void> {
     cost,
     metrics,
     logger,
+    reminders,
     gifs,
     memes,
     voice,
@@ -663,7 +664,7 @@ async function main(): Promise<void> {
 
     /** Pulso de iniciativa en un MD ya abierto con alguien autorizado. */
     const runDmPulse = async (runtime: ReturnType<typeof settings.get>): Promise<boolean> => {
-      if (!runtime.humanity.enabled) return false;
+      if (!runtime.humanity.enabled || runtime.behavior.paused) return false;
       if (!runtime.humanity.initiative.enabled || !runtime.humanity.initiative.dmEnabled) return false;
       const nowMs = Date.now();
       if (nowMs - lastDmPulseAt < 45 * 60_000) return false;
@@ -711,6 +712,7 @@ async function main(): Promise<void> {
     const runProactiveTick = async (): Promise<void> => {
       const runtime = settings.get();
       if (
+        runtime.behavior.paused ||
         !runtime.humanity.enabled ||
         !runtime.agent.enabled ||
         !runtime.agent.autonomy ||
@@ -792,16 +794,19 @@ async function main(): Promise<void> {
       // recordatorios de eventos. El servicio aplica sus propios límites,
       // cooldowns y horas de silencio.
       scheduleInterval(30 * 60_000, async () => {
+        if (settings.get().behavior.paused) return;
         await initiative.runAll();
       }),
     );
     const firstProactiveTick = setTimeout(() => void runProactiveTick(), 60_000);
     firstProactiveTick.unref?.();
     const firstInitiativeTick = setTimeout(
-      () =>
+      () => {
+        if (settings.get().behavior.paused) return;
         void initiative.runAll().catch((error: unknown) =>
           logger.warn({ err: error }, 'Fallo la iniciativa social inicial'),
-        ),
+        );
+      },
       120_000,
     );
     firstInitiativeTick.unref?.();

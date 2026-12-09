@@ -117,7 +117,11 @@ Reglas de seguridad social:
 
 - Un DM proactivo exige `dmEnabled`, whitelist de DM y `canProactive`.
 - Un guild exige acceso y que `agent.followUps` esté activo.
-- Se respetan horas silenciosas y presupuesto.
+- La iniciativa clásica respeta las horas silenciosas solo si
+  `humanity.attention.quietRespect` está activo; el presupuesto siempre.
+- Con `behavior.paused` no corre ninguna de las dos capas.
+- Un cumpleaños se felicita una vez por año; el 29/02 cae el 28 en años no
+  bisiestos.
 - `initiative_log` deduplica por `dedupeKey`; una iniciativa enviada no se
   repite.
 - Si el generador falla, se usa una plantilla breve; si el envío falla, se

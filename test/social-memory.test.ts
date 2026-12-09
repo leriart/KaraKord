@@ -192,6 +192,46 @@ describe('SocialMemory', () => {
     expect(decayed?.updatedAt).toBe(2_000);
   });
 
+  it('el decaimiento no toca a quien interactuó hoy ni sube valores bajos', () => {
+    const now = Date.parse('2026-12-09T18:00:00Z');
+    social.upsertRelationship({
+      userId: 'hoy',
+      guildId: 'g1',
+      warmth: 0.9,
+      familiarity: 0.9,
+      lastInteractionAt: now,
+    });
+    social.upsertRelationship({
+      userId: 'inactivo',
+      guildId: 'g1',
+      warmth: 0.9,
+      familiarity: 0.9,
+      lastInteractionAt: now - 30 * 86_400_000,
+    });
+    social.upsertRelationship({
+      userId: 'bajo',
+      guildId: 'g1',
+      warmth: 0.2,
+      familiarity: 0.05,
+      lastInteractionAt: now - 30 * 86_400_000,
+    });
+
+    const affected = social.decayRelationships(1_000, now);
+    expect(affected).toBe(2);
+
+    const hoy = social.getRelationship('hoy', 'g1');
+    expect(hoy?.warmth).toBe(0.9);
+    expect(hoy?.familiarity).toBe(0.9);
+
+    const inactivo = social.getRelationship('inactivo', 'g1');
+    expect(inactivo?.warmth).toBeCloseTo(0.5);
+    expect(inactivo?.familiarity).toBeCloseTo(0.1);
+
+    const bajo = social.getRelationship('bajo', 'g1');
+    expect(bajo?.warmth).toBe(0.2);
+    expect(bajo?.familiarity).toBe(0.05);
+  });
+
   it('lista y vence compromisos, y permite completarlos o cancelarlos', () => {
     const now = 10_000;
     const dueFirst = social.addCommitment({
@@ -240,6 +280,13 @@ describe('SocialMemory', () => {
 
     expect(social.dueCommitments(now, 10).map((item) => item.id)).toEqual([other.id]);
     expect(social.listOpenCommitments({ userId: 'u1' }).map((item) => item.id)).toEqual([future.id]);
+
+    expect(social.dismissCommitment(future.id, now)).toBe(true);
+    expect(social.dismissCommitment(future.id, now)).toBe(false);
+    expect(social.listOpenCommitments({ userId: 'u1' })).toHaveLength(0);
+    expect(env.db.prepare('SELECT status FROM commitments WHERE id = ?').get(future.id)).toEqual({
+      status: 'dismissed',
+    });
   });
 
   it('deduplica eventos sociales por clave', () => {

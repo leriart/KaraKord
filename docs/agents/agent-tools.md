@@ -104,6 +104,26 @@ la redacción.
 | `create_poll` | Crear una encuesta nativa |
 | `create_thread` | Abrir un hilo |
 | `schedule_intent` | Programar un retomado o seguimiento |
+| `set_reminder` | Apuntar un recordatorio para quien lo pide en el canal actual |
+| `edit_own_message` | Corregir un mensaje propio (solo en el turno del agente) |
+| `delete_own_message` | Borrar un mensaje propio (solo en el turno del agente) |
+
+### Comunidad (lectura)
+
+La lógica vive en `src/agent/communityTools.ts`; `service.ts` solo valida
+permisos y delega.
+
+| Herramienta | Uso |
+| --- | --- |
+| `read_channel` | Últimos mensajes de un canal del servidor actual |
+| `get_message` | Un mensaje concreto con adjuntos (sin URL) y mensaje citado |
+| `who_is` | Datos públicos de un miembro: nombre, roles, antigüedad, voz |
+| `server_info` | Nombre, tamaño, canales, roles y próximos eventos |
+| `list_events` | Eventos programados del servidor |
+| `list_commitments` | Pendientes abiertos; los de otra persona solo para admins |
+| `complete_commitment` | Cerrar un pendiente propio (o cualquiera si es admin) |
+
+Con `behavior.paused` activo el agente no ejecuta ningún turno.
 
 ### Medios e imágenes
 
