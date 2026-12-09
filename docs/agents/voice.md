@@ -179,6 +179,25 @@ Las herramientas de voz del agente requieren `agent.allowVoice` y se activan en
 **Dashboard → Humanidad → Agente → Permitir herramientas de voz**. Las notas de
 voz de texto dependen de TTS y `agent.allowMedia`.
 
+## Reconocimiento con ElevenLabs Scribe
+
+Con `KARAKORD_STT_PROVIDER=elevenlabs` (`src/voice/stt.ts`):
+
+- **Quién habla** sale de Discord: cada persona llega por su propio flujo de
+  audio, así que el turno se atribuye a su `userId` y a su nombre visible.
+- **Términos clave** (`KARAKORD_STT_ELEVENLABS_KEYTERMS`, activo por defecto):
+  `VoiceManager.voiceKeyterms` manda el nombre del bot, los de la gente del
+  canal, el del servidor y lo que quien habla suele mencionar (sus hechos, si
+  dio consentimiento de memoria). Hasta 80 términos; ElevenLabs cobra un 20 %
+  más por petición.
+- **Sonidos**: las risas, aplausos, tos, etc. se separan del texto y llegan al
+  modelo como acotación del turno.
+- **Varias voces en un micrófono** (`KARAKORD_STT_ELEVENLABS_DIARIZE`, apagado
+  por defecto): si se detecta más de una voz en el audio de una persona, el
+  turno lo indica.
+- El modelo por defecto es `scribe_v3`. Si la cuenta lo rechaza (400/404/422)
+  se reintenta con `scribe_v2` y luego `scribe_v1`, sin términos clave.
+
 ## Invariantes
 
 - **La voz es opcional.** Si está apagada, las herramientas fallan con un error

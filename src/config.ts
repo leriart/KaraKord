@@ -245,7 +245,11 @@ export const envSchema = z.object({
   KARAKORD_STT_HTTP_TOKEN: z.string().optional(),
   KARAKORD_STT_HTTP_MODEL: z.string().default('whisper-1'),
   KARAKORD_STT_ELEVENLABS_API_KEY: z.string().optional(),
-  KARAKORD_STT_ELEVENLABS_MODEL: z.string().default('scribe_v1'),
+  KARAKORD_STT_ELEVENLABS_MODEL: z.string().default('scribe_v3'),
+  // Términos clave (nombres del canal): mejor acierto, +20 % de coste en ElevenLabs.
+  KARAKORD_STT_ELEVENLABS_KEYTERMS: boolFromEnv.default(true),
+  // Detecta varias voces en un mismo micrófono.
+  KARAKORD_STT_ELEVENLABS_DIARIZE: boolFromEnv.default(false),
   KARAKORD_STT_LANGUAGE: z.string().default('es'),
   // --- STT en streaming (opcional, local) ---
   KARAKORD_STT_STREAMING_PROVIDER: z.enum(['none', 'vosk', 'sherpa']).default('none'),
@@ -423,6 +427,8 @@ export interface SttConfig {
   readonly httpModel: string;
   readonly elevenLabsApiKey?: string;
   readonly elevenLabsModel?: string;
+  readonly elevenLabsKeyterms?: boolean;
+  readonly elevenLabsDiarize?: boolean;
   readonly language: string;
   readonly streamingProvider?: 'none' | 'vosk' | 'sherpa';
   readonly voskUrl?: string;
@@ -791,6 +797,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       elevenLabsApiKey:
         raw.KARAKORD_STT_ELEVENLABS_API_KEY ?? raw.KARAKORD_TTS_ELEVENLABS_API_KEY,
       elevenLabsModel: raw.KARAKORD_STT_ELEVENLABS_MODEL,
+      elevenLabsKeyterms: raw.KARAKORD_STT_ELEVENLABS_KEYTERMS,
+      elevenLabsDiarize: raw.KARAKORD_STT_ELEVENLABS_DIARIZE,
       language: raw.KARAKORD_STT_LANGUAGE,
       streamingProvider: raw.KARAKORD_STT_STREAMING_PROVIDER,
       voskUrl: raw.KARAKORD_STT_VOSK_URL,

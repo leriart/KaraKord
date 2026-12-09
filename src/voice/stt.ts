@@ -10,6 +10,91 @@ export interface SttResult {
   language: string;
   latencyMs: number;
   provider: string;
+  /** Sonidos que no son habla (risas, aplausos…), si el proveedor los marca. */
+  events?: string[];
+  /** Voces distintas detectadas en el mismo audio (micrófono compartido). */
+  speakers?: number;
+}
+
+export interface TranscribeOptions {
+  /** Nombres y términos propios que el reconocedor debe acertar. */
+  keyterms?: readonly string[];
+}
+
+/**
+ * Limpia y acota los términos clave según los límites de ElevenLabs: hasta 50
+ * caracteres y 5 palabras, sin `< > { } [ ] \`. Se quedan en 80 para no pasar
+ * de 100, que encarece cada petición.
+ */
+export function cleanKeyterms(terms: readonly string[] = [], max = 80): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of terms) {
+    const term = String(raw ?? '')
+      .replace(/[<>{}[\]\\]/g, ' ')
+      .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (term.length < 2 || term.length > 50) continue;
+    if (term.split(' ').length > 5) continue;
+    if (!/\p{L}/u.test(term)) continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(term);
+    if (result.length >= max) break;
+  }
+  return result;
+}
+
+const AUDIO_EVENTS: Array<[RegExp, string]> = [
+  [/laugh|risa|chuckl|giggl/i, 'risas'],
+  [/applau|aplaus|clap/i, 'aplausos'],
+  [/cough|tos/i, 'tos'],
+  [/sigh|suspir/i, 'suspiro'],
+  [/music|m[uú]sica|sing|cant/i, 'música'],
+  [/cry|sob|llant/i, 'llanto'],
+  [/yawn|bostez/i, 'bostezo'],
+];
+
+/** Traduce la etiqueta de un sonido a una palabra corta en español, o la descarta. */
+export function audioEventLabel(raw: string): string | null {
+  const text = raw.replace(/[()[\]]/g, '').trim();
+  for (const [pattern, label] of AUDIO_EVENTS) if (pattern.test(text)) return label;
+  return null;
+}
+
+/**
+ * Interpreta la respuesta de Scribe: separa el habla de los sonidos y cuenta
+ * las voces. Si no trae palabras, usa el texto plano.
+ */
+export function parseScribeResponse(payload: unknown): {
+  text: string;
+  events: string[];
+  speakers: number;
+} | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const record = payload as { text?: unknown; words?: unknown };
+  const words = Array.isArray(record.words) ? record.words : null;
+  if (!words) {
+    return typeof record.text === 'string' ? { text: record.text, events: [], speakers: 0 } : null;
+  }
+  let text = '';
+  const events = new Set<string>();
+  const speakers = new Set<string>();
+  for (const entry of words) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const word = entry as { text?: unknown; type?: unknown; speaker_id?: unknown };
+    const value = typeof word.text === 'string' ? word.text : '';
+    if (word.type === 'audio_event') {
+      const label = audioEventLabel(value);
+      if (label) events.add(label);
+      continue;
+    }
+    text += value;
+    if (word.type === 'word' && typeof word.speaker_id === 'string') speakers.add(word.speaker_id);
+  }
+  return { text, events: [...events], speakers: speakers.size };
 }
 
 export interface SttServiceOptions {
@@ -67,18 +152,27 @@ export class SttService {
     });
   }
 
-  async transcribe(wavPath: string): Promise<SttResult> {
+  async transcribe(wavPath: string, options: TranscribeOptions = {}): Promise<SttResult> {
     const config = this.options.getConfig();
     const started = Date.now();
     if (config.provider === 'none') throw new Error('STT no configurado');
-    const text =
-      config.provider === 'whisper'
-        ? await this.whisper(wavPath, config)
-        : config.provider === 'http'
-          ? await this.http(wavPath, config)
-          : config.provider === 'elevenlabs'
-            ? await this.elevenLabs(wavPath, config)
+    let extra: { events?: string[]; speakers?: number } = {};
+    let text: string;
+    if (config.provider === 'elevenlabs') {
+      const scribe = await this.elevenLabs(wavPath, config, options);
+      text = scribe.text;
+      extra = {
+        ...(scribe.events.length > 0 ? { events: scribe.events } : {}),
+        ...(scribe.speakers > 1 ? { speakers: scribe.speakers } : {}),
+      };
+    } else {
+      text =
+        config.provider === 'whisper'
+          ? await this.whisper(wavPath, config)
+          : config.provider === 'http'
+            ? await this.http(wavPath, config)
             : await this.abacus(wavPath, config);
+    }
     const clean = text.replace(/\s+/g, ' ').trim();
     this.options.logger.debug({ ms: Date.now() - started, provider: config.provider }, 'Transcripcion lista');
     return {
@@ -86,6 +180,7 @@ export class SttService {
       language: config.language,
       latencyMs: Date.now() - started,
       provider: config.provider,
+      ...extra,
     };
   }
 
@@ -130,33 +225,70 @@ export class SttService {
 
   /**
    * ElevenLabs Scribe: multipart con el audio comprimido a MP3 16 kHz mono.
-   * Devuelve la transcripción y el idioma detectado.
+   * Aprovecha los términos clave (nombres de la gente del canal), separa los
+   * sonidos del habla y, si se pide, cuenta las voces del mismo micrófono.
    */
-  private async elevenLabs(wavPath: string, config: SttConfig): Promise<string> {
+  private async elevenLabs(
+    wavPath: string,
+    config: SttConfig,
+    options: TranscribeOptions = {},
+  ): Promise<{ text: string; events: string[]; speakers: number }> {
     if (!config.elevenLabsApiKey) {
       throw new Error('Falta KARAKORD_STT_ELEVENLABS_API_KEY (o KARAKORD_TTS_ELEVENLABS_API_KEY)');
     }
     const source = await this.compactFile(wavPath);
     try {
       const data = await readFile(source);
-      const form = new FormData();
-      form.append('file', new Blob([new Uint8Array(data)], { type: 'audio/mpeg' }), basename(source));
-      form.append('model_id', config.elevenLabsModel || 'scribe_v1');
-      const language = scribeLanguage(config.language);
-      if (language) form.append('language_code', language);
-      const response = await this.fetchImpl('https://api.elevenlabs.io/v1/speech-to-text', {
-        method: 'POST',
-        headers: { 'xi-api-key': config.elevenLabsApiKey },
-        body: form,
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        throw new Error(`STT ElevenLabs HTTP ${response.status}: ${detail.slice(0, 200)}`);
+      const keyterms = config.elevenLabsKeyterms === false ? [] : cleanKeyterms(options.keyterms);
+      const request = async (
+        model: string,
+        withKeyterms: boolean,
+      ): Promise<{ ok: true; payload: unknown } | { ok: false; status: number; detail: string }> => {
+        const form = new FormData();
+        form.append(
+          'file',
+          new Blob([new Uint8Array(data)], { type: source === wavPath ? 'audio/wav' : 'audio/mpeg' }),
+          basename(source),
+        );
+        form.append('model_id', model);
+        const language = scribeLanguage(config.language);
+        if (language) form.append('language_code', language);
+        form.append('tag_audio_events', 'true');
+        if (config.elevenLabsDiarize) form.append('diarize', 'true');
+        if (withKeyterms) for (const term of keyterms) form.append('keyterms', term);
+        const response = await this.fetchImpl('https://api.elevenlabs.io/v1/speech-to-text', {
+          method: 'POST',
+          headers: { 'xi-api-key': config.elevenLabsApiKey ?? '' },
+          body: form,
+          signal: AbortSignal.timeout(60_000),
+        });
+        if (!response.ok) {
+          const detail = await response.text().catch(() => '');
+          return { ok: false, status: response.status, detail: detail.slice(0, 200) };
+        }
+        return { ok: true, payload: (await response.json()) as unknown };
+      };
+
+      const model = config.elevenLabsModel || 'scribe_v3';
+      let result = await request(model, keyterms.length > 0);
+      // Si la cuenta no admite el modelo o los términos clave, se reintenta
+      // sin lo nuevo en vez de dejar la llamada sin oído.
+      if (!result.ok && [400, 404, 422].includes(result.status)) {
+        this.options.logger.warn(
+          { status: result.status, model, keyterms: keyterms.length },
+          'ElevenLabs rechazó la petición de STT; se reintenta en modo básico',
+        );
+        result = await request(model === 'scribe_v1' ? model : 'scribe_v2', false);
+        if (!result.ok && [400, 404, 422].includes(result.status)) {
+          result = await request('scribe_v1', false);
+        }
       }
-      const payload = (await response.json()) as { text?: unknown };
-      if (typeof payload.text !== 'string') throw new Error('STT ElevenLabs sin texto');
-      return payload.text;
+      if (!result.ok) {
+        throw new Error(`STT ElevenLabs HTTP ${result.status}: ${result.detail}`);
+      }
+      const parsed = parseScribeResponse(result.payload);
+      if (!parsed) throw new Error('STT ElevenLabs sin texto');
+      return parsed;
     } finally {
       if (source !== wavPath) await rm(source, { force: true }).catch(() => undefined);
     }

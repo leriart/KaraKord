@@ -50,7 +50,7 @@ import { MusicLibrary } from './music.js';
 import { runCommand } from './process.js';
 import { detectStyle, type SpeechStyle } from './prosody.js';
 import type { SttService } from './stt.js';
-import { isLikelyNoiseTranscript, mentionsBotName, type SttResult } from './stt.js';
+import { cleanKeyterms, isLikelyNoiseTranscript, mentionsBotName, type SttResult } from './stt.js';
 import type { StreamingSttResult } from './streamingStt.js';
 import {
   classifyUserUtterance,
@@ -1093,6 +1093,42 @@ export class VoiceManager {
     }
   }
 
+  /**
+   * Nombres y términos propios de esta llamada para que el reconocedor los
+   * acierte: el bot, la gente del canal, el servidor y lo que quien habla
+   * suele mencionar (sus hechos guardados).
+   */
+  private voiceKeyterms(session: VoiceSession, userId: string): string[] {
+    const identity = this.deps.settings.get().identity;
+    const terms: string[] = [
+      identity.name,
+      identity.nickname,
+      this.deps.client.user?.username ?? '',
+      this.deps.client.user?.globalName ?? '',
+    ];
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    if (guild) {
+      terms.push(guild.name);
+      for (const state of guild.voiceStates.cache.values()) {
+        if (state.channelId !== session.channelId) continue;
+        const member = state.member ?? guild.members.cache.get(state.id);
+        if (!member) continue;
+        terms.push(member.displayName, member.user.globalName ?? '', member.user.username);
+      }
+    }
+    for (const entry of session.knownNames.values()) terms.push(...entry.names);
+    try {
+      if (!this.deps.social || this.deps.social.canRemember(userId, session.guildId)) {
+        for (const fact of this.deps.memory.listFacts({ userId, guildId: session.guildId, limit: 30 })) {
+          terms.push(fact.object);
+        }
+      }
+    } catch (error) {
+      this.deps.logger.debug({ err: error }, 'Voz: no se pudieron leer términos de la memoria');
+    }
+    return cleanKeyterms(terms);
+  }
+
   async greet(guildId: string, displayName?: string): Promise<boolean> {
     const session = this.sessions.get(guildId);
     if (!session || session.destroyed) return false;
@@ -2049,7 +2085,9 @@ export class VoiceManager {
         }
         session.transcribing += 1;
         try {
-          transcript = await this.deps.stt.transcribe(wavPath);
+          transcript = await this.deps.stt.transcribe(wavPath, {
+            keyterms: this.voiceKeyterms(session, userId),
+          });
         } catch (error) {
           if (streamingUsable && live) {
             this.deps.logger.warn(
@@ -2158,11 +2196,17 @@ export class VoiceManager {
 
       // Todo turno válido entra a la línea de tiempo, incluso si no va dirigido
       // a KaraKord: así puede entender conversaciones de varias personas.
+      // Lo que el reconocedor oyó además de palabras: risas, o varias voces
+      // en el mismo micrófono. Va como acotación para que el modelo lo sepa.
+      const heard = [
+        ...(transcript.events ?? []),
+        ...((transcript.speakers ?? 0) > 1 ? ['se oyen varias voces en su micrófono'] : []),
+      ];
       const turn = session.timeline.recordTurn({
         id: `voice_user_${userId}_${timing.endedAt}`,
         speakerId: userId,
         speakerName: authorName,
-        text: query,
+        text: heard.length > 0 ? `${query} [${heard.join(', ')}]` : query,
         startedAt: timing.startedAt,
         endedAt: timing.endedAt,
         addressed,
