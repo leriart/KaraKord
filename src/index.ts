@@ -557,6 +557,52 @@ async function main(): Promise<void> {
   // cuando un dibujo termina para que decida cuándo entregarlo.
   imageHooks.onBusyChange = (busy, label) => presence.setBusy(busy, label);
   imageHooks.onJobSettled = (job) => {
+    // Los encargos del owner (comando advanced) se entregan solos: no
+    // dependemos de que el modelo de texto decida enviarlos.
+    if (job.autoDeliver && job.status === 'done' && job.result) {
+      const result = job.result;
+      void (async () => {
+        try {
+          const caption =
+            result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.';
+          const payload = { content: caption, files: [result.path] };
+          let sent: { id: string } | null = null;
+          if (job.guildId) {
+            const channel = await client.channels.fetch(job.channelId).catch(() => null);
+            if (channel && 'send' in channel) {
+              sent = await channel.send(payload).catch(() => null);
+            }
+          } else {
+            const user = await client.users.fetch(job.requestedBy).catch(() => null);
+            if (user) sent = await user.send(payload).catch(() => null);
+          }
+          if (!sent) {
+            logger.warn({ jobId: job.id }, 'No se pudo entregar el dibujo automático');
+            return;
+          }
+          await imageGeneration?.markDelivered(
+            result.id,
+            job.guildId ? `channel:${job.channelId}` : `dm:${job.requestedBy}`,
+          );
+          // Queda en el historial: así recuerda qué te dibujó.
+          memory.recordMessage({
+            id: sent.id,
+            channelId: job.channelId,
+            ...(job.guildId ? { guildId: job.guildId } : {}),
+            userId: client.user?.id ?? 'bot',
+            ...(client.user?.username ? { authorName: client.user.username } : {}),
+            role: 'assistant',
+            content: `[Te envié un dibujo: ${result.prompt.slice(0, 160)}]`,
+            isDm: !job.guildId,
+            surface: job.guildId ? 'text' : 'dm',
+          });
+          logger.info({ jobId: job.id, imageId: result.id }, 'Dibujo entregado automáticamente');
+        } catch (error) {
+          logger.warn({ err: error, jobId: job.id }, 'Fallo la entrega automática del dibujo');
+        }
+      })();
+      return;
+    }
     const describe =
       job.status === 'done' && job.result
         ? `El dibujo ${job.result.id} ya está listo (pedido: "${job.prompt.slice(0, 120)}").`

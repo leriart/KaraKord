@@ -38,6 +38,8 @@ export interface ImageGenerationRequest {
   userId: string;
   correctionOf?: string;
   caption?: string;
+  /** Entregar el resultado sin pasar por el modelo de texto. */
+  autoDeliver?: boolean;
 }
 
 export interface ImageGenerationResult {
@@ -57,6 +59,7 @@ export interface ImageJob {
   guildId?: string;
   userId: string;
   requestedBy: string;
+  autoDeliver: boolean;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -150,6 +153,7 @@ export class ImageGenerationService {
       ...(input.guildId ? { guildId: input.guildId } : {}),
       userId: input.userId,
       requestedBy: input.requestedBy ?? input.userId,
+      autoDeliver: input.autoDeliver === true,
       createdAt: Date.now(),
     };
     this.jobs.set(job.id, job);

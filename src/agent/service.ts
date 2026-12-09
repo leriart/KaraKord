@@ -308,6 +308,8 @@ export class AgentService implements AgentToolPort {
       requestedBy: input.userId,
       // Es una orden explícita: no debe confundirse con un duplicado.
       force: true,
+      // Y la entrega no depende de que el modelo decida enviarla.
+      autoDeliver: true,
     });
   }
 
