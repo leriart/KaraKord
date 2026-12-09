@@ -340,21 +340,56 @@ async function renderGallery(main) {
   main.innerHTML = `
     <div class="panel">
       <h2>${items.length} dibujo${items.length === 1 ? '' : 's'}</h2>
-      <p class="hint">Las más recientes primero. Toca una para verla en grande.</p>
-      <div class="gallery-grid">
+      <p class="hint">Cada tarjeta trae el prompt real que se usó. Cópialo para reutilizarlo.</p>
+      <div class="filters">
+        <input id="gallery-q" type="search" placeholder="Filtrar por texto del prompt…" />
+      </div>
+      <div class="gallery-grid" id="gallery-grid">
         ${items.map((item) => `
-          <figure class="gallery-item" data-image="${esc(item.id)}">
+          <figure class="gallery-item" data-image="${esc(item.id)}" data-text="${esc((item.promptUsed || item.prompt || '').toLowerCase())}">
             <img loading="lazy" src="/api/gallery/${encodeURIComponent(item.id)}" alt="${esc(item.prompt)}" />
             <figcaption class="gallery-body">
-              <div class="gallery-prompt">${esc(item.prompt)}</div>
+              <div class="gallery-prompt" title="${esc(item.promptUsed || item.prompt)}">${esc(item.promptUsed || item.prompt)}</div>
               <div class="gallery-foot">
                 <span>${esc(fmtTime(item.createdAt))}</span>
+                <span class="badge">${esc(item.model ?? '')}</span>
+              </div>
+              <div class="gallery-actions">
+                <button class="btn small ghost" data-copy="${esc(item.id)}">Copiar prompt</button>
                 ${item.corrections > 0 ? `<span class="badge">corrección ${item.corrections}</span>` : ''}
               </div>
             </figcaption>
           </figure>`).join('')}
       </div>
     </div>`;
+
+  const search = document.getElementById('gallery-q');
+  if (search) {
+    search.addEventListener('input', () => {
+      const term = search.value.trim().toLowerCase();
+      document.querySelectorAll('#gallery-grid .gallery-item').forEach((node) => {
+        const text = node.getAttribute('data-text') ?? '';
+        node.style.display = !term || text.includes(term) ? '' : 'none';
+      });
+    });
+  }
+
+  main.querySelectorAll('[data-copy]').forEach((button) => {
+    button.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const id = button.getAttribute('data-copy');
+      const item = items.find((entry) => entry.id === id);
+      const text = item?.promptUsed || item?.prompt || '';
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = 'Copiado';
+        setTimeout(() => { button.textContent = 'Copiar prompt'; }, 1600);
+      } catch {
+        button.textContent = 'No se pudo copiar';
+      }
+    });
+  });
+
   main.querySelectorAll('[data-image]').forEach((node) => {
     node.addEventListener('click', () => {
       const id = node.getAttribute('data-image');

@@ -317,6 +317,7 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
       items: records.map((record) => ({
         id: record.id,
         prompt: record.prompt,
+        promptUsed: record.promptUsed ?? record.prompt,
         model: record.model,
         corrections: record.corrections,
         createdAt: record.createdAt,

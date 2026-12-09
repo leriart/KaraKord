@@ -549,6 +549,18 @@ tbody tr:hover { background: var(--linea-2); }
   font-size: 10.5px; color: var(--muted);
 }
 
+.gallery-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding-top: 6px; border-top: 1px solid var(--linea-2); margin-top: 4px;
+}
+.gallery-item .btn.small { padding: 4px 9px; font-size: 11px; }
+
+/* Mejoras de legibilidad general */
+.panel h2 { letter-spacing: -.3px; }
+.card .label { letter-spacing: .09em; }
+tbody td:first-child { font-weight: 600; }
+.hint code, .hint .mono { background: var(--linea-2); padding: 1px 5px; border-radius: 5px; }
+
 /* --------------------------------------------------------------- lightbox */
 .lightbox {
   position: fixed;

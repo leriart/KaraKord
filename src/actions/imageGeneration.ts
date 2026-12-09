@@ -11,6 +11,8 @@ interface ImageRecord {
   channelId: string;
   userId: string;
   prompt: string;
+  /** Prompt final que recibió el generador (puede venir de visión). */
+  promptUsed?: string;
   model: string;
   path: string;
   parentId?: string;
@@ -116,13 +118,21 @@ export class ImageGenerationService {
    * que la conversación no se quede esperando varios minutos a la GPU.
    */
   startJob(input: ImageGenerationRequest & { requestedBy?: string }): ImageJob {
+    // Si la persona pide explícitamente otra versión, se permite el encargo.
+    const wantsAnother = /\b(otra|otro|diferente|distinta|segunda|nueva version|variante|alternativa)\b/i.test(
+      input.prompt,
+    );
     // Candado contra encargos duplicados: si en el mismo canal ya hay un
     // dibujo parecido reciente, se devuelve ese en vez de generar otro.
     const candidate = normalizePrompt(input.prompt);
     const recent = [...this.jobs.values()].filter(
       (item) => item.channelId === input.channelId && Date.now() - item.createdAt < DEDUPE_WINDOW_MS,
     );
-    const twin = recent.find((item) => promptSimilarity(normalizePrompt(item.prompt), candidate) >= 0.6);
+    const twin = wantsAnother
+      ? undefined
+      : recent.find(
+          (item) => promptSimilarity(normalizePrompt(item.prompt), candidate) >= 0.35,
+        );
     if (twin) {
       this.deps.logger.info(
         { jobId: twin.id, status: twin.status },
@@ -272,6 +282,7 @@ export class ImageGenerationService {
       channelId: input.channelId,
       userId: input.userId,
       prompt,
+      promptUsed: finalPrompt,
       model,
       path,
       ...(parent ? { parentId: parent.id } : {}),
