@@ -477,6 +477,14 @@ export async function handleMessageCreate(
       });
     }
     const partes = [apariencia, avanzado.prompt].filter((t): t is string => Boolean(t && t.trim()));
+    // Con el flag nsfw hay que pedir el contenido de forma explícita: el
+    // modificador solo no basta, el generador dibuja ropa por defecto.
+    if (avanzado.nsfw) {
+      const yaExplicito = /\b(desnud\w*|nude|naked|explicit\w*|topless|sin ropa)\b/i.test(avanzado.prompt);
+      if (!yaExplicito) {
+        partes.push('adult woman, fully nude, explicit adult content, artistic nude illustration');
+      }
+    }
     const promptFinal = partes.join('. ');
     if (promptFinal.trim().length > 0) {
       const job = deps.agent.forceDraw({
