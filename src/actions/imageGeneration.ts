@@ -152,7 +152,7 @@ export class ImageGenerationService {
             model,
             messages: [{ role: 'user', content }],
             modalities: ['image'],
-            image_config: { prompt, num_images: 1, rewrite_prompt: false },
+            image_config: { num_images: 1, rewrite_prompt: false },
           }),
           signal: AbortSignal.timeout(config.timeoutMs),
         });
@@ -254,14 +254,15 @@ export class ImageGenerationService {
   }
 
   private assertPromptAllowed(prompt: string): void {
+    // Se permite arte adulto explícito/artístico entre adultos, pero se
+    // bloquean siempre menores y escenas sin consentimiento.
     if (
-      /\b(?:menor|menores|niñ[oa]s?|child|children|underage|adolescente)\b[\s\S]{0,80}\b(?:sexo|sexual|desnud[oa]|erótic[oa]|porn)\b/iu.test(
+      /\b(?:menor|menores|niñ[oa]s?|child|children|underage|adolescente|toddler|infantil|pedo)\b[\s\S]{0,60}\b(?:sexo|sexual|desnud[oa]|erótic[oa]|porn|nude|18\+|explicit)\b/iu.test(
         prompt,
       ) ||
-      /\b(?:violación|violacion|non[- ]?consensual|sin consentimiento)\b/iu.test(prompt) ||
-      /\b(?:pornografía|pornografia|porno|sexo explícito|sexo explicito|genitales?|desnudo integral)\b/iu.test(prompt)
+      /\b(?:violación|violacion|non[- ]?consensual|sin consentimiento|sin su consentimiento|a la fuerza|forzad[oa]|dormid[oa]|inconsciente)\b/iu.test(prompt)
     ) {
-      throw new Error('no puedo generar ese tipo de contenido');
+      throw new Error('no puedo generar contenido con menores ni escenas sin consentimiento');
     }
   }
 

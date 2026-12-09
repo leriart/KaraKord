@@ -555,7 +555,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'draw_image',
     description:
-      'Dibujar una imagen original en tu estilo propio y enviarla al canal actual. Solo el owner puede pedirla; por iniciativa propia solo una vez al día. Si es una corrección, usa correctionOf con el id del dibujo anterior (máximo 3). No la uses para contenido sexual explícito ni para menores.',
+      'Dibujar una imagen original en tu estilo propio y enviarla al canal actual. Solo el owner puede pedirla; por iniciativa propia solo una vez al día. Si es una corrección, usa correctionOf con el id del dibujo anterior (máximo 3). Puedes hacer contenido sugerente y sexual explícito/artístico entre adultos, pero nunca con menores ni sin consentimiento.',
     reply: true,
     parameters: object(
       {
