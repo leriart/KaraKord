@@ -121,12 +121,13 @@ export class ComfyUiClient {
       (nodes['4'].inputs.images as Record<string, unknown>)[`image_${index + 1}`] = [id, 0];
     });
 
+    const seed = randomSeed();
     nodes['30'] = {
       class_type: 'KSampler',
       inputs: {
-        seed: randomSeed(),
+        seed,
         steps: config.localQwenSteps,
-        cfg: 1,
+        cfg: config.localQwenCfg,
         sampler_name: 'euler',
         scheduler: 'simple',
         denoise: 1,
@@ -136,7 +137,40 @@ export class ComfyUiClient {
         latent_image: ['5', 0],
       },
     };
-    nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['3', 0] } };
+
+    // Segunda pasada: se amplía el latent y se vuelve a muestrear con poca
+    // denoising. Es lo que remata manos y dedos sin cambiar la composición.
+    let finalLatent: [string, number] = ['30', 0];
+    if (config.localHires) {
+      nodes['20'] = {
+        class_type: 'LatentUpscale',
+        inputs: {
+          samples: ['30', 0],
+          upscale_method: 'bislerp',
+          width: roundTo16(config.localWidth * config.localHiresScale),
+          height: roundTo16(config.localHeight * config.localHiresScale),
+          crop: 'disabled',
+        },
+      };
+      nodes['21'] = {
+        class_type: 'KSampler',
+        inputs: {
+          seed: seed + 1,
+          steps: config.localHiresSteps,
+          cfg: config.localQwenCfg,
+          sampler_name: 'euler',
+          scheduler: 'simple',
+          denoise: config.localHiresDenoise,
+          model: ['1', 0],
+          positive: ['4', 0],
+          negative: ['4', 1],
+          latent_image: ['20', 0],
+        },
+      };
+      finalLatent = ['21', 0];
+    }
+
+    nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: finalLatent, vae: ['3', 0] } };
     if (config.signature && config.signature.trim()) {
       nodes['33'] = {
         class_type: 'KarakordSignature',
@@ -397,6 +431,11 @@ export class ComfyUiClient {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Los latentes necesitan múltiplos de 16. */
+function roundTo16(value: number): number {
+  return Math.max(16, Math.round(value / 16) * 16);
 }
 
 function randomSeed(): number {

@@ -184,6 +184,11 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_QWEN_TEXT_ENCODER: z.string().default('text_encoders/qwen3vl_8b_int8_convrot.safetensors'),
   KARAKORD_IMAGE_LOCAL_QWEN_VAE: z.string().default('vae/qwen_image_2.1_vae_bf16.safetensors'),
   KARAKORD_IMAGE_LOCAL_QWEN_STEPS: intFromEnv(8, 4),
+  KARAKORD_IMAGE_LOCAL_QWEN_CFG: z.coerce.number().min(1).max(10).default(4),
+  KARAKORD_IMAGE_LOCAL_HIRES: boolFromEnv.default(true),
+  KARAKORD_IMAGE_LOCAL_HIRES_SCALE: z.coerce.number().min(1).max(2).default(1.35),
+  KARAKORD_IMAGE_LOCAL_HIRES_DENOISE: z.coerce.number().min(0.1).max(0.9).default(0.42),
+  KARAKORD_IMAGE_LOCAL_HIRES_STEPS: intFromEnv(10, 4),
   KARAKORD_IMAGE_LOCAL_KONTEXT_MODEL: z.string().default('split_files/diffusion_models/flux1-dev-kontext_fp8_scaled.safetensors'),
   KARAKORD_IMAGE_LOCAL_CHROMA_MODEL: z.string().default('split_files/diffusion_models/Chroma1-HD-fp8mixed.safetensors'),
   KARAKORD_IMAGE_SIGNATURE: z.string().default(''),
@@ -346,6 +351,11 @@ export interface ImageConfig {
   readonly localQwenTextEncoder: string;
   readonly localQwenVae: string;
   readonly localQwenSteps: number;
+  readonly localQwenCfg: number;
+  readonly localHires: boolean;
+  readonly localHiresScale: number;
+  readonly localHiresDenoise: number;
+  readonly localHiresSteps: number;
   readonly localKontextModel: string;
   readonly localChromaModel: string;
   readonly signature: string;
@@ -663,6 +673,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localQwenTextEncoder: raw.KARAKORD_IMAGE_LOCAL_QWEN_TEXT_ENCODER,
       localQwenVae: raw.KARAKORD_IMAGE_LOCAL_QWEN_VAE,
       localQwenSteps: raw.KARAKORD_IMAGE_LOCAL_QWEN_STEPS,
+      localQwenCfg: raw.KARAKORD_IMAGE_LOCAL_QWEN_CFG,
+      localHires: raw.KARAKORD_IMAGE_LOCAL_HIRES,
+      localHiresScale: raw.KARAKORD_IMAGE_LOCAL_HIRES_SCALE,
+      localHiresDenoise: raw.KARAKORD_IMAGE_LOCAL_HIRES_DENOISE,
+      localHiresSteps: raw.KARAKORD_IMAGE_LOCAL_HIRES_STEPS,
       localKontextModel: raw.KARAKORD_IMAGE_LOCAL_KONTEXT_MODEL,
       localChromaModel: raw.KARAKORD_IMAGE_LOCAL_CHROMA_MODEL,
       signature: raw.KARAKORD_IMAGE_SIGNATURE,
