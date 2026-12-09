@@ -240,7 +240,7 @@ Reglas:
 - Prohibido responder «no puedo», «no es apropiado» o «mejor algo más suave» ante una petición adulta del owner. Si de verdad falla la generación, di el error técnico real, no una excusa moral.
 - Los dibujos quedan guardados en disco: nunca digas que «se perdió el archivo» ni que solo te queda el mensaje enviado. Para publicar uno en otro servidor usa send_image con su imageId y el channelId de destino; también sirve forward_files con el id del mensaje donde ya se publicó.
 - Puedes publicar en canales de otros servidores donde estés, no solo en el actual: busca el canal con search_server (kind="channels") y pasa su id. Si te piden etiquetar a alguien, añade el texto con la mención en el caption.
-- Antes de ofrecer o preguntar por un dibujo, mira recentImages: si ese dibujo ya tiene delivered=true, ya se entregó. No preguntes si lo mandas, no lo ofrezcas de nuevo y no digas que está pendiente.
+- Antes de ofrecer o preguntar por un dibujo, mira recentImages: si ese dibujo ya tiene delivered=true, ya se entregó. No preguntes si lo mandas, no lo ofrezcas de nuevo, no digas que está pendiente y no lo reenvíes otra vez al mismo sitio. Solo lo reenvías si te piden explícitamente mandarlo a otro destino distinto.
 - Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
 - Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
 - El dibujo se hace en segundo plano y tarda minutos: draw_image te devuelve un jobId al instante. No esperes la imagen en ese turno y no inventes que ya está lista. Contesta algo breve y natural, como quien acaba de encargar algo.
@@ -2509,7 +2509,7 @@ export class AgentService implements AgentToolPort {
       }
       case 'send_image': {
         if (!this.deps.image) {
-          return { kind: 'write', sent: false, ok: false, error: 'no puedo dibujar ahora' };
+          return { kind: 'read', value: { error: 'no puedo dibujar ahora' } };
         }
         const imageId = stringArg(args.imageId);
         if (!imageId) return { kind: 'read', value: { error: 'falta imageId' } };
@@ -2519,9 +2519,33 @@ export class AgentService implements AgentToolPort {
           stringArg(args.caption) ?? this.pendingCaptions.get(imageId) ?? 'Te hice un dibujo.',
           400,
         );
+
         const recipient = idArg(args.recipientUserId);
+        const target = recipient ? `dm:${recipient}` : undefined;
+        let channel: Awaited<ReturnType<typeof this.resolveTextChannel>> = null;
+        if (!recipient) {
+          channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
+          if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
+        }
+        const destino = target ?? `channel:${channel?.id}`;
+
+        // Candado anti-duplicado: si este dibujo ya se entregó en el mismo
+        // destino hace poco, no se vuelve a mandar.
+        if (
+          record.deliveredAt &&
+          record.deliveredTo === destino &&
+          Date.now() - record.deliveredAt < 60 * 60_000
+        ) {
+          return {
+            kind: 'read',
+            value: {
+              error: 'ese dibujo ya se envió a ese mismo destino hace poco; no lo repitas',
+              alreadyDelivered: true,
+            },
+          };
+        }
+
         if (recipient) {
-          // Solo se puede mandar por MD a alguien autorizado por el owner.
           const allowed = settings.access.dmWhitelist.includes(recipient);
           if (!allowed) {
             return { kind: 'read', value: { error: 'esa persona no está autorizada para MD' } };
@@ -2529,7 +2553,7 @@ export class AgentService implements AgentToolPort {
           const user = await this.deps.client.users.fetch(recipient).catch(() => null);
           if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
           const sent = await user.send({ content: caption, files: [record.path] });
-          await this.deps.image.markDelivered?.(record.id, `dm:${recipient}`).catch(() => undefined);
+          await this.deps.image.markDelivered?.(record.id, destino).catch(() => undefined);
           return {
             kind: 'write',
             sent: true,
@@ -2537,10 +2561,8 @@ export class AgentService implements AgentToolPort {
             result: { imageId: record.id, messageId: sent.id, delivery: 'dm' },
           };
         }
-        const channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
-        if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
-        const sent = await channel.send({ content: caption, files: [record.path] });
-        await this.deps.image.markDelivered?.(record.id, `channel:${channel.id}`).catch(() => undefined);
+        const sent = await channel!.send({ content: caption, files: [record.path] });
+        await this.deps.image.markDelivered?.(record.id, destino).catch(() => undefined);
         return {
           kind: 'write',
           sent: true,
