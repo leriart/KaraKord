@@ -725,6 +725,29 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 17,
+    name: 'memoria_propia',
+    up: (db) => {
+      db.exec(`
+        -- Lo que el bot ha dicho de sí mismo, para no contradecirse.
+        -- scope: id del servidor, o 'dm:<userId>' para un MD.
+        CREATE TABLE IF NOT EXISTS self_statements (
+          id TEXT PRIMARY KEY,
+          scope TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          topic_key TEXT NOT NULL,
+          text TEXT NOT NULL,
+          source_message_id TEXT,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER,
+          UNIQUE(scope, kind, topic_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_self_statements_scope
+          ON self_statements(scope, created_at);
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {
