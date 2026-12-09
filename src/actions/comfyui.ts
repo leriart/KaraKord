@@ -22,14 +22,14 @@ export interface LocalReference {
  * Cliente mínimo de ComfyUI. Encola un workflow en el servidor local
  * (127.0.0.1 por defecto), espera a que termine y devuelve el PNG.
  *
- * Motor principal: Chroma1-HD, un derivado de Flux con mucha mejor anatomía
- * (manos y pies) que SDXL. El estilo se transfiere con IPAdapter, que
- * condiciona la generación con las imágenes de referencia reales en lugar
- * de solo describirlas en el texto.
+ * Motor: Flux Kontext dev. A diferencia de IPAdapter (que solo existe para
+ * SDXL/SD1.5 y no entiende Chroma), Kontext acepta imágenes de referencia
+ * como latent condicionante de forma nativa. Eso permite replicar el estilo
+ * de las referencias sin plugins ni adaptadores.
  *
  * No ejecuta código del servidor: solo habla HTTP con la API pública de
- * ComfyUI (/prompt, /history, /view). El servidor debe escuchar solo en
- * loopback; el worker local se encarga del transporte hasta el VPS.
+ * ComfyUI (/prompt, /history, /view, /upload/image). El servidor debe
+ * escuchar solo en loopback; el túnel se encarga del transporte al VPS.
  */
 export class ComfyUiClient {
   constructor(
@@ -42,16 +42,15 @@ export class ComfyUiClient {
   }
 
   /**
-   * Genera una imagen. `references` son las imágenes de estilo que el bot
-   * debe imitar; se envían por IPAdapter. Si no hay referencias, genera
-   * igual con el estilo configurado en el prompt.
+   * Genera una imagen. Las `references` se envían a Kontext como latent de
+   * referencia, que es lo que transfiere el estilo real (línea, paleta,
+   * proporciones) en vez de solo describirlo en el texto.
    */
   async generate(prompt: string, references: LocalReference[] = []): Promise<LocalImageResult> {
     const config = this.getConfig();
     if (!config.localEnabled) throw new Error('generación local desactivada');
     const base = config.localUrl.replace(/\/+$/, '');
 
-    // Las referencias se suben una vez y se reutilizan en el workflow.
     const uploaded: string[] = [];
     for (const reference of references.slice(0, config.localMaxReferences)) {
       try {
@@ -64,60 +63,75 @@ export class ComfyUiClient {
       this.deps.logger.warn('Ninguna referencia de estilo se pudo usar; se genera sin ellas');
     }
 
-    const workflow = this.chromaWorkflow(prompt, config, uploaded);
+    const workflow = this.kontextWorkflow(prompt, config, uploaded);
     return this.runWorkflow(base, config, workflow);
   }
 
-  /** Workflow Chroma + IPAdapter sobre las referencias de estilo. */
-  private chromaWorkflow(
+  /**
+   * Workflow Flux Kontext. La primera referencia entra como latent de
+   * condicionamiento (ReferenceLatent); el prompt describe la escena nueva
+   * y pide explícitamente conservar la técnica de dibujo.
+   */
+  private kontextWorkflow(
     prompt: string,
     config: ImageConfig,
     referenceImages: string[],
   ): Record<string, ComfyWorkflowNode> {
-    const negative =
-      'baja calidad, borroso, deformado, manos malas, dedos de mas, dedos de menos, pies malos, ' +
-      'texto, marca de agua, firma, anatomia incorrecta, artefactos';
+    const styledPrompt = referenceImages.length
+      ? `${prompt}. Mantén el estilo de dibujo de la referencia: misma técnica, tipo de línea, paleta de color, proporciones y nivel de detalle del personaje. Composición nueva, no copies la pose.`
+      : prompt;
+
     const nodes: Record<string, ComfyWorkflowNode> = {
       '1': {
         class_type: 'UNETLoader',
-        inputs: { unet_name: config.localChromaModel, weight_dtype: 'default' },
+        inputs: { unet_name: config.localKontextModel, weight_dtype: 'default' },
       },
       '2': {
         class_type: 'DualCLIPLoader',
         inputs: { clip_name1: config.localT5Model, clip_name2: config.localClipModel, type: 'flux' },
       },
       '3': { class_type: 'VAELoader', inputs: { vae_name: config.localVaeModel } },
-      '4': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['2', 0] } },
-      '5': { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: ['2', 0] } },
-      '6': { class_type: 'EmptySD3LatentImage', inputs: { width: 896, height: 1152, batch_size: 1 } },
+      '4': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: styledPrompt, clip: ['2', 0] },
+      },
+      '5': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'baja calidad, borroso, deformado, manos malas, dedos de mas, dedos de menos, pies malos, texto, marca de agua, anatomia incorrecta',
+          clip: ['2', 0],
+        },
+      },
+      '6': {
+        class_type: 'EmptySD3LatentImage',
+        inputs: { width: config.localWidth, height: config.localHeight, batch_size: 1 },
+      },
+      '7': { class_type: 'FluxGuidance', inputs: { conditioning: ['4', 0], guidance: 2.5 } },
     };
 
-    // La cadena de IPAdapter alimenta al sampler con el modelo condicionado.
-    let modelRef: [string, number] = ['1', 0];
+    // Con referencias: se codifican con el VAE y condicionan el sampler.
+    let positiveRef: [string, number] = ['7', 0];
     if (referenceImages.length > 0) {
-      nodes['10'] = {
-        class_type: 'IPAdapterUnifiedLoader',
-        inputs: { model: modelRef, preset: 'PLUS (high strength)' },
-      };
-      modelRef = ['10', 0];
-      let last = '10';
+      let last: [string, number] = ['7', 0];
       referenceImages.forEach((image, index) => {
-        const id = `2${index}`;
-        nodes[id] = {
-          class_type: 'IPAdapter',
-          inputs: {
-            model: [last, 0],
-            ipadapter: ['10', 1],
-            image,
-            weight: config.localStyleWeight,
-            start_at: 0,
-            end_at: 1,
-            weight_type: 'linear',
-          },
+        const loadId = `4${index}`;
+        const encId = `5${index}`;
+        const refId = `6${index}`;
+        nodes[loadId] = {
+          class_type: 'LoadImage',
+          inputs: { image, upload: 'image' },
         };
-        last = id;
+        nodes[encId] = {
+          class_type: 'VAEEncode',
+          inputs: { pixels: [loadId, 0], vae: ['3', 0] },
+        };
+        nodes[refId] = {
+          class_type: 'ReferenceLatent',
+          inputs: { conditioning: last, latent: [encId, 0] },
+        };
+        last = [refId, 0];
       });
-      modelRef = [last, 0];
+      positiveRef = last;
     }
 
     nodes['30'] = {
@@ -129,8 +143,8 @@ export class ComfyUiClient {
         sampler_name: 'euler',
         scheduler: 'simple',
         denoise: 1,
-        model: modelRef,
-        positive: ['4', 0],
+        model: ['1', 0],
+        positive: positiveRef,
         negative: ['5', 0],
         latent_image: ['6', 0],
       },
@@ -166,7 +180,7 @@ export class ComfyUiClient {
     });
     const promptId = queued.prompt_id;
     if (!promptId) {
-      throw new Error(`ComfyUI rechazó el workflow: ${JSON.stringify(queued.error ?? queued).slice(0, 300)}`);
+      throw new Error(`ComfyUI rechazó el workflow: ${JSON.stringify(queued.error ?? queued).slice(0, 400)}`);
     }
 
     const deadline = Date.now() + config.localTimeoutMs;
@@ -219,7 +233,7 @@ export class ComfyUiClient {
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      throw new Error(`ComfyUI HTTP ${response.status}: ${text.slice(0, 300)}`);
+      throw new Error(`ComfyUI HTTP ${response.status}: ${text.slice(0, 400)}`);
     }
     return (await response.json()) as T;
   }

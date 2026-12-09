@@ -179,7 +179,10 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_ENABLED: boolFromEnv.default(false),
   KARAKORD_IMAGE_LOCAL_URL: z.string().url().default('http://127.0.0.1:8188'),
   KARAKORD_IMAGE_LOCAL_MODEL: z.enum(['flux', 'sdxl']).default('flux'),
+  KARAKORD_IMAGE_LOCAL_KONTEXT_MODEL: z.string().default('split_files/diffusion_models/flux1-dev-kontext_fp8_scaled.safetensors'),
   KARAKORD_IMAGE_LOCAL_CHROMA_MODEL: z.string().default('split_files/diffusion_models/Chroma1-HD-fp8mixed.safetensors'),
+  KARAKORD_IMAGE_LOCAL_WIDTH: intFromEnv(896, 256),
+  KARAKORD_IMAGE_LOCAL_HEIGHT: intFromEnv(1152, 256),
   KARAKORD_IMAGE_LOCAL_FLUX_MODEL: z.string().default('flux1-dev-fp8.safetensors'),
   KARAKORD_IMAGE_LOCAL_STYLE_WEIGHT: z.coerce.number().min(0).max(2).default(0.85),
   KARAKORD_IMAGE_LOCAL_STEPS: intFromEnv(28, 8),
@@ -328,7 +331,10 @@ export interface ImageConfig {
   readonly localEnabled: boolean;
   readonly localUrl: string;
   readonly localModel: 'flux' | 'sdxl';
+  readonly localKontextModel: string;
   readonly localChromaModel: string;
+  readonly localWidth: number;
+  readonly localHeight: number;
   readonly localFluxModel: string;
   readonly localStyleWeight: number;
   readonly localSteps: number;
@@ -632,7 +638,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localEnabled: raw.KARAKORD_IMAGE_LOCAL_ENABLED,
       localUrl: raw.KARAKORD_IMAGE_LOCAL_URL,
       localModel: raw.KARAKORD_IMAGE_LOCAL_MODEL,
+      localKontextModel: raw.KARAKORD_IMAGE_LOCAL_KONTEXT_MODEL,
       localChromaModel: raw.KARAKORD_IMAGE_LOCAL_CHROMA_MODEL,
+      localWidth: raw.KARAKORD_IMAGE_LOCAL_WIDTH,
+      localHeight: raw.KARAKORD_IMAGE_LOCAL_HEIGHT,
       localFluxModel: raw.KARAKORD_IMAGE_LOCAL_FLUX_MODEL,
       localStyleWeight: raw.KARAKORD_IMAGE_LOCAL_STYLE_WEIGHT,
       localSteps: raw.KARAKORD_IMAGE_LOCAL_STEPS,
