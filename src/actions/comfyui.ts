@@ -72,7 +72,9 @@ export class ComfyUiClient {
         ? this.qwenWorkflow(prompt, config, uploaded)
         : engine === 'sdxl'
           ? this.sdxlWorkflow(prompt, config, uploaded)
-          : this.kontextWorkflow(prompt, config, uploaded);
+          : engine === 'flux2'
+            ? this.flux2Workflow(prompt, config)
+            : this.kontextWorkflow(prompt, config, uploaded);
     return this.runWorkflow(base, config, workflow);
   }
 
@@ -177,6 +179,67 @@ export class ComfyUiClient {
     }
 
     nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: finalLatent, vae: ['3', 0] } };
+    if (config.signature && config.signature.trim()) {
+      nodes['33'] = {
+        class_type: 'KarakordSignature',
+        inputs: {
+          images: ['31', 0],
+          text: config.signature.trim(),
+          size: config.signatureSize,
+          opacity: config.signatureOpacity,
+          margin: config.signatureMargin,
+        },
+      };
+    }
+    nodes['32'] = {
+      class_type: 'SaveImage',
+      inputs: { filename_prefix: 'karakord', images: [config.signature ? '33' : '31', 0] },
+    };
+    return nodes;
+  }
+
+  /**
+   * Workflow FLUX.2 (Klein). Generación nueva, con mejor anatomía y
+   * coherencia que FLUX.1. Usa su propio latente y planificador.
+   */
+  private flux2Workflow(prompt: string, config: ImageConfig): Record<string, ComfyWorkflowNode> {
+    const negative =
+      'manos deformes, dedos de más, dedos de menos, dedos fusionados, pies deformes, ' +
+      'anatomía incorrecta, texto, marca de agua, firma, baja calidad, borroso';
+
+    const nodes: Record<string, ComfyWorkflowNode> = {
+      '1': {
+        class_type: 'UNETLoader',
+        inputs: { unet_name: config.localFlux2Model, weight_dtype: 'default' },
+      },
+      '2': {
+        class_type: 'CLIPLoader',
+        inputs: { clip_name: config.localFlux2TextEncoder, type: 'flux2' },
+      },
+      '3': { class_type: 'VAELoader', inputs: { vae_name: config.localFlux2Vae } },
+      '4': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['2', 0] } },
+      '5': { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: ['2', 0] } },
+      '6': {
+        class_type: 'EmptyFlux2LatentImage',
+        inputs: { width: config.localWidth, height: config.localHeight, batch_size: 1 },
+      },
+      '30': {
+        class_type: 'KSampler',
+        inputs: {
+          seed: randomSeed(),
+          steps: config.localFlux2Steps,
+          cfg: config.localFlux2Cfg,
+          sampler_name: 'euler',
+          scheduler: 'simple',
+          denoise: 1,
+          model: ['1', 0],
+          positive: ['4', 0],
+          negative: ['5', 0],
+          latent_image: ['6', 0],
+        },
+      },
+      '31': { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['3', 0] } },
+    };
     if (config.signature && config.signature.trim()) {
       nodes['33'] = {
         class_type: 'KarakordSignature',

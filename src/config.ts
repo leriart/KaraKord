@@ -179,14 +179,19 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_ENABLED: boolFromEnv.default(false),
   KARAKORD_IMAGE_LOCAL_URL: z.string().url().default('http://127.0.0.1:8188'),
   KARAKORD_IMAGE_LOCAL_MODEL: z.enum(['flux', 'sdxl']).default('flux'),
-  KARAKORD_IMAGE_LOCAL_ENGINE: z.enum(['qwen', 'kontext', 'sdxl']).default('qwen'),
+  KARAKORD_IMAGE_LOCAL_ENGINE: z.enum(['qwen', 'kontext', 'sdxl', 'flux2']).default('qwen'),
   // Con referencias se usa Kontext: es el unico que las aplica de verdad.
-  KARAKORD_IMAGE_LOCAL_ENGINE_WITH_REFS: z.enum(['qwen', 'kontext', 'sdxl']).default('sdxl'),
+  KARAKORD_IMAGE_LOCAL_ENGINE_WITH_REFS: z.enum(['qwen', 'kontext', 'sdxl', 'flux2']).default('sdxl'),
   KARAKORD_IMAGE_LOCAL_QWEN_MODEL: z.string().default('diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors'),
   KARAKORD_IMAGE_LOCAL_QWEN_TEXT_ENCODER: z.string().default('text_encoders/qwen3vl_8b_int8_convrot.safetensors'),
   KARAKORD_IMAGE_LOCAL_QWEN_VAE: z.string().default('vae/qwen_image_2.1_vae_bf16.safetensors'),
   KARAKORD_IMAGE_LOCAL_QWEN_STEPS: intFromEnv(8, 4),
   KARAKORD_IMAGE_LOCAL_QWEN_CFG: z.coerce.number().min(1).max(10).default(4),
+  KARAKORD_IMAGE_LOCAL_FLUX2_MODEL: z.string().default('split_files/diffusion_models/flux-2-klein-base-4b.safetensors'),
+  KARAKORD_IMAGE_LOCAL_FLUX2_TEXT_ENCODER: z.string().default('split_files/text_encoders/qwen_3_4b.safetensors'),
+  KARAKORD_IMAGE_LOCAL_FLUX2_VAE: z.string().default('split_files/vae/flux2-vae.safetensors'),
+  KARAKORD_IMAGE_LOCAL_FLUX2_STEPS: intFromEnv(24, 4),
+  KARAKORD_IMAGE_LOCAL_FLUX2_CFG: z.coerce.number().min(1).max(10).default(4),
   KARAKORD_IMAGE_LOCAL_HIRES: boolFromEnv.default(true),
   KARAKORD_IMAGE_LOCAL_HIRES_SCALE: z.coerce.number().min(1).max(2).default(1.35),
   KARAKORD_IMAGE_LOCAL_HIRES_DENOISE: z.coerce.number().min(0.1).max(0.9).default(0.42),
@@ -348,13 +353,18 @@ export interface ImageConfig {
   readonly localEnabled: boolean;
   readonly localUrl: string;
   readonly localModel: 'flux' | 'sdxl';
-  readonly localEngine: 'qwen' | 'kontext' | 'sdxl';
-  readonly localEngineWithRefs: 'qwen' | 'kontext' | 'sdxl';
+  readonly localEngine: 'qwen' | 'kontext' | 'sdxl' | 'flux2';
+  readonly localEngineWithRefs: 'qwen' | 'kontext' | 'sdxl' | 'flux2';
   readonly localQwenModel: string;
   readonly localQwenTextEncoder: string;
   readonly localQwenVae: string;
   readonly localQwenSteps: number;
   readonly localQwenCfg: number;
+  readonly localFlux2Model: string;
+  readonly localFlux2TextEncoder: string;
+  readonly localFlux2Vae: string;
+  readonly localFlux2Steps: number;
+  readonly localFlux2Cfg: number;
   readonly localHires: boolean;
   readonly localHiresScale: number;
   readonly localHiresDenoise: number;
@@ -678,6 +688,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localQwenVae: raw.KARAKORD_IMAGE_LOCAL_QWEN_VAE,
       localQwenSteps: raw.KARAKORD_IMAGE_LOCAL_QWEN_STEPS,
       localQwenCfg: raw.KARAKORD_IMAGE_LOCAL_QWEN_CFG,
+      localFlux2Model: raw.KARAKORD_IMAGE_LOCAL_FLUX2_MODEL,
+      localFlux2TextEncoder: raw.KARAKORD_IMAGE_LOCAL_FLUX2_TEXT_ENCODER,
+      localFlux2Vae: raw.KARAKORD_IMAGE_LOCAL_FLUX2_VAE,
+      localFlux2Steps: raw.KARAKORD_IMAGE_LOCAL_FLUX2_STEPS,
+      localFlux2Cfg: raw.KARAKORD_IMAGE_LOCAL_FLUX2_CFG,
       localHires: raw.KARAKORD_IMAGE_LOCAL_HIRES,
       localHiresScale: raw.KARAKORD_IMAGE_LOCAL_HIRES_SCALE,
       localHiresDenoise: raw.KARAKORD_IMAGE_LOCAL_HIRES_DENOISE,
