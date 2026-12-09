@@ -35,6 +35,7 @@ class TunnelService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var manager: TunnelManager
     private var currentProfileId: String? = null
+    private var sawActive = false
 
     override fun onCreate() {
         super.onCreate()
@@ -91,13 +92,21 @@ class TunnelService : Service() {
     }
 
     private fun onTunnelState(state: TunnelState) {
+        android.util.Log.i("TunnelService", "Estado del túnel: ${state::class.simpleName}")
         updateNotification(state)
-        if (state is TunnelState.Idle ||
-            state is TunnelState.Error ||
-            state is TunnelState.HostKeyChanged
-        ) {
-            stopSelf()
+        val active = state is TunnelState.Connecting ||
+            state is TunnelState.WaitingHostKey ||
+            state is TunnelState.Connected ||
+            state is TunnelState.Reconnecting
+        if (active) {
+            sawActive = true
+            return
         }
+        // El primer valor que llega es el estado previo (Idle o un error
+        // antiguo). Solo se detiene el servicio cuando el túnel de ESTA
+        // conexión ya estuvo activo y terminó; si no, se cerraría antes de
+        // empezar a conectar.
+        if (sawActive) stopSelf()
     }
 
     /** startForeground tolerante: un fallo de notificación no debe tumbar el túnel. */

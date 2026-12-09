@@ -151,6 +151,12 @@ class TunnelManager private constructor(context: Context) {
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    // Solo tipo y mensaje de la librería SSH: nunca credenciales.
+                    android.util.Log.w(
+                        "TunnelManager",
+                        "Fallo de conexión: ${error.javaClass.simpleName}: ${error.message}" +
+                            (error.cause?.let { " (causa: ${it.javaClass.simpleName}: ${it.message})" } ?: ""),
+                    )
                     closeSession(localSession)
                     localSession = null
                     if (userDisconnect || generation.get() != currentGeneration) break
@@ -249,7 +255,7 @@ class TunnelManager private constructor(context: Context) {
             }
 
             try {
-                val probe = sshSession.openChannel("direct") as ChannelDirectTCPIP
+                val probe = sshSession.openChannel("direct-tcpip") as ChannelDirectTCPIP
                 probe.setHost(profile.panelHost)
                 probe.setPort(profile.panelPort)
                 probe.connect(10_000)
