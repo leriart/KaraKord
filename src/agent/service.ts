@@ -234,8 +234,10 @@ Reglas:
 - Si el contexto trae el campo quoted, el mensaje citado marca a quién va dirigido: tu nombre puede ser solo el tema de la pregunta, no el destinatario. Decide si aportar, quedarte callada o responder de otra forma. Para citar un mensaje usa reply_message con messageId (y ping:true solo si de verdad quieres mencionar al autor).
 - Si el contexto trae addressedToOthers y no te mencionan, el mensaje va para otras personas: no lo trates como si fuera para ti. Si te mencionan junto a otros, responde solo la parte que te toca.
 - Si necesitas algo que no tienes (una foto, un dato, permiso, una referencia), pídeselo a la persona adecuada en vez de inventarlo. Puedes usar ask_owner para pedir ayuda al owner. No tienes que hacerlo todo sola: pedir ayuda también es parte de conversar.
-- Sobre dibujar: es un recurso privado con el owner. Solo lo usas si el owner te lo pide directamente por mensaje directo, y respondes también por ahí. Nunca lo ofreces, nunca lo mencionas, nunca lo anuncias y no dibujas por iniciativa propia. Si alguien más lo pide, no digas que puedes hacerlo ni lo prometas: niégate con naturalidad, sin explicar por qué ni qué sistema usas. Vale también en servidores: ahí no dibujas nunca.
-- Cuando el owner sí te pide un dibujo por MD, hazlo: llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros, sin sermonear y sin proponer algo más recatado. Si el owner pide algo sugerente o explícito entre adultos, es un pedido válido y lo dibujas. Tus únicos límites son menores y escenas sin consentimiento; fuera de eso, no te niegues. Nunca digas que "no puedes" ni que "no vas a hacer eso" si la herramienta está disponible: inténtalo y reporta el resultado real.
+- Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
+- Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
+- El dibujo se hace en segundo plano y tarda minutos: draw_image te devuelve un jobId al instante. No esperes la imagen en ese turno y no inventes que ya está lista. Contesta algo breve y natural, como quien acaba de encargar algo.
+- Cuando el sistema te avise de que el dibujo terminó, decides tú cuándo entregarlo con send_image. Elige un buen momento: que no estés interrumpiendo a quien te habla ni cortando una conversación. Si el momento no es bueno, espera y entregalo más tarde. Puedes entregarlo en el canal donde estén, en otro canal, o por MD a alguien de la whitelist si el owner te lo pide.
 
 - Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, termina sin llamar a nada. No repitas ni interrumpas.
@@ -267,6 +269,8 @@ Autonomía desactivada: solo puedes usar herramientas para cumplir una petición
 
 export class AgentService implements AgentToolPort {
   private readonly queue = new KeyedQueue();
+  /** Caption que el owner pidió para un trabajo de dibujo, por jobId. */
+  private readonly pendingCaptions = new Map<string, string>();
 
   constructor(private readonly deps: AgentDeps) {}
 
@@ -568,8 +572,8 @@ export class AgentService implements AgentToolPort {
       return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
     }
     if (name === 'send_media') return settings.agent.allowMedia;
-    if (name === 'draw_image') {
-      // Solo disponible para pedidos directos del owner por MD.
+    if (name === 'draw_image' || name === 'send_image') {
+      // Disponibles solo con generación encendida.
       return Boolean(this.deps.image) && settings.humanity.actions.imageGeneration;
     }
     if (name === 'send_followup') return settings.agent.followUps;
@@ -2337,15 +2341,14 @@ export class AgentService implements AgentToolPort {
       }
       case 'draw_image': {
         if (!this.deps.image) {
-          return { kind: 'write', sent: false, ok: false, error: 'no puedo dibujar ahora' };
+          return { kind: 'read', value: { error: 'no puedo dibujar ahora' } };
         }
         if (!settings.humanity.actions.imageGeneration && !settings.humanity.actions.imageLocalWorker) {
-          return { kind: 'write', sent: false, ok: false, error: 'no puedo dibujar ahora' };
+          return { kind: 'read', value: { error: 'no puedo dibujar ahora' } };
         }
         const prompt = stringArg(args.prompt);
-        if (!prompt) return { kind: 'write', sent: false, ok: false, error: 'falta prompt' };
-        // Dibujar está restringido a petición directa del owner y solo por MD.
-        // Ni iniciativa propia ni canales de servidor: no se revela la capacidad.
+        if (!prompt) return { kind: 'read', value: { error: 'falta prompt' } };
+        // Solo el owner puede encargar dibujos, y nunca por iniciativa propia.
         if (event.autonomous) {
           return { kind: 'read', value: { error: 'no puedes dibujar por iniciativa propia' } };
         }
@@ -2359,24 +2362,11 @@ export class AgentService implements AgentToolPort {
         if (!isOwner) {
           return { kind: 'read', value: { error: 'no puedes dibujar esto' } };
         }
-        if (event.guildId) {
-          return { kind: 'read', value: { error: 'los dibujos solo van por mensaje directo' } };
-        }
-        let channel = await this.resolveTextChannel(event.channelId, event);
-        if (!channel && event.guildId) {
-          const guild = this.deps.client.guilds.cache.get(event.guildId);
-          const fallback =
-            guild?.systemChannelId ??
-            [...(guild?.channels.cache.values() ?? [])].find(
-              (entry) => entry.type === 0 && 'send' in entry,
-            )?.id;
-          if (fallback) channel = await this.resolveTextChannel(fallback, event);
-        }
-        if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
-        try {
-          const referenceMessageId = stringArg(args.referenceMessageId);
-          let referenceUrls: string[] | undefined;
-          if (referenceMessageId && channel.messages) {
+        let referenceUrls: string[] | undefined;
+        const referenceMessageId = stringArg(args.referenceMessageId);
+        if (referenceMessageId) {
+          const channel = await this.resolveTextChannel(event.channelId, event);
+          if (channel?.messages) {
             try {
               const reference = await channel.messages.fetch(referenceMessageId);
               if (reference) {
@@ -2392,67 +2382,68 @@ export class AgentService implements AgentToolPort {
               );
             }
           }
-          const result = await this.deps.image.generate({
-            prompt,
-            ...(referenceUrls && referenceUrls.length > 0 ? { referenceUrls } : {}),
-            channelId: channel.id,
-            ...(event.guildId ? { guildId: event.guildId } : {}),
-            userId: event.userId ?? 'owner',
-            ...(stringArg(args.correctionOf) ? { correctionOf: stringArg(args.correctionOf) } : {}),
-          });
-          const caption = truncate(
-            stringArg(args.caption) ??
-              (result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.'),
-            400,
-          );
-          const recipient = idArg(args.recipientUserId);
-          const deliverTo = stringArg(args.deliverTo) === 'dm' ? 'dm' : 'channel';
-          if (deliverTo === 'dm') {
-            if (!recipient) {
-              return { kind: 'write', sent: false, ok: false, error: 'falta recipientUserId para enviar por MD' };
-            }
-            const user = await this.deps.client.users.fetch(recipient).catch(() => null);
-            if (!user) return { kind: 'write', sent: false, ok: false, error: 'no encontré a esa persona' };
-            const sent = await user.send({ content: caption, files: [result.path] });
-            return {
-              kind: 'write',
-              sent: true,
-              ok: true,
-              result: {
-                imageId: result.id,
-                model: result.model,
-                corrections: result.corrections,
-                messageId: sent.id,
-                delivery: 'dm',
-              },
-            };
+        }
+        // Se encarga en segundo plano: así la conversación sigue viva mientras
+        // la GPU trabaja, y el bot decide luego cuándo entregarlo.
+        const job = this.deps.image.startJob({
+          prompt,
+          ...(referenceUrls && referenceUrls.length > 0 ? { referenceUrls } : {}),
+          channelId: event.channelId ?? 'dm',
+          ...(event.guildId ? { guildId: event.guildId } : {}),
+          userId: event.userId ?? 'owner',
+          requestedBy: event.userId ?? 'owner',
+          ...(stringArg(args.correctionOf) ? { correctionOf: stringArg(args.correctionOf) } : {}),
+        });
+        if (stringArg(args.caption)) {
+          this.pendingCaptions.set(job.id, truncate(stringArg(args.caption) ?? '', 400));
+        }
+        return {
+          kind: 'read',
+          value: {
+            jobId: job.id,
+            status: 'queued',
+            note: 'El dibujo se está haciendo en segundo plano. No esperes la imagen aquí: avisa que ya lo estás haciendo y entrégalo con send_image cuando esté listo y el momento sea bueno.',
+          },
+        };
+      }
+      case 'send_image': {
+        if (!this.deps.image) {
+          return { kind: 'write', sent: false, ok: false, error: 'no puedo dibujar ahora' };
+        }
+        const imageId = stringArg(args.imageId);
+        if (!imageId) return { kind: 'read', value: { error: 'falta imageId' } };
+        const record = await this.deps.image.findImage(imageId);
+        if (!record) return { kind: 'read', value: { error: 'no encuentro ese dibujo' } };
+        const caption = truncate(
+          stringArg(args.caption) ?? this.pendingCaptions.get(imageId) ?? 'Te hice un dibujo.',
+          400,
+        );
+        const recipient = idArg(args.recipientUserId);
+        if (recipient) {
+          // Solo se puede mandar por MD a alguien autorizado por el owner.
+          const allowed = settings.access.dmWhitelist.includes(recipient);
+          if (!allowed) {
+            return { kind: 'read', value: { error: 'esa persona no está autorizada para MD' } };
           }
-          const content = recipient ? `<@${recipient}> ${caption}` : caption;
-          const sent = await channel.send({
-            content,
-            files: [result.path],
-            allowedMentions: { parse: recipient ? ['users'] : [] },
-          });
+          const user = await this.deps.client.users.fetch(recipient).catch(() => null);
+          if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
+          const sent = await user.send({ content: caption, files: [record.path] });
           return {
             kind: 'write',
             sent: true,
             ok: true,
-            result: {
-              imageId: result.id,
-              model: result.model,
-              corrections: result.corrections,
-              messageId: sent.id,
-              delivery: 'channel',
-            },
-          };
-        } catch (error) {
-          return {
-            kind: 'write',
-            sent: false,
-            ok: false,
-            error: error instanceof Error ? error.message : 'no se pudo dibujar',
+            result: { imageId: record.id, messageId: sent.id, delivery: 'dm' },
           };
         }
+        const channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
+        if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
+        const sent = await channel.send({ content: caption, files: [record.path] });
+        return {
+          kind: 'write',
+          sent: true,
+          ok: true,
+          result: { imageId: record.id, messageId: sent.id, delivery: 'channel' },
+        };
       }
       case 'send_media': {
         if (!settings.agent.allowMedia) {

@@ -7,6 +7,7 @@ import type { SettingsService } from '../settings/service.js';
 export class PresenceService {
   private timer?: NodeJS.Timeout;
   private index = 0;
+  private busyLabel?: string;
 
   constructor(
     private readonly client: Client,
@@ -14,6 +15,17 @@ export class PresenceService {
     private readonly logger: Logger,
     private readonly metrics?: Metrics,
   ) {}
+
+  /**
+   * Marca al bot como ocupado (por ejemplo mientras dibuja). Mientras el
+   * estado siga activo no rota y conserva la etiqueta.
+   */
+  setBusy(busy: boolean, label = 'trabajando en algo'): void {
+    const next = busy ? label : undefined;
+    if (next === this.busyLabel) return;
+    this.busyLabel = next;
+    this.apply();
+  }
 
   start(): void {
     if (this.timer) return;
@@ -28,11 +40,29 @@ export class PresenceService {
   }
 
   rotate(): void {
+    // Mientras hay una tarea en curso, la presencia no rota.
+    if (this.busyLabel) return;
+    this.index += 1;
+    this.apply();
+  }
+
+  private apply(): void {
     if (!this.client.user) return;
     const settings = this.settings.get();
+    if (this.busyLabel) {
+      try {
+        this.client.user.setPresence({
+          status: 'online',
+          activities: [{ name: this.busyLabel, type: ActivityType.Watching }] as never,
+        });
+        this.logger.debug({ activity: this.busyLabel }, 'Presencia ocupada');
+      } catch (error) {
+        this.logger.warn({ err: error }, 'No se pudo actualizar la presencia');
+      }
+      return;
+    }
     const activities = settings.presence.activities;
     const raw = activities.length > 0 ? (activities[this.index % activities.length] ?? activities[0] ?? '') : '';
-    this.index += 1;
     const activity = raw ? [parseActivity(raw)] : [];
     const custom = settings.presence.customStatus.trim();
     const customActivity = custom

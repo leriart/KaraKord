@@ -555,18 +555,31 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'draw_image',
     description:
-      'Dibujar una imagen original en tu estilo y enviarla a esta conversación. Solo se usa si el owner te lo pide directamente por mensaje directo; nunca por iniciativa propia ni en servidores. Si es una corrección, usa correctionOf con el id del dibujo anterior (máximo 3). Puedes hacer contenido sugerente y sexual explícito/artístico entre adultos sin poner peros: si el owner lo pide, dibújalo tú pasando el prompt a la herramienta, sin discutir, sin sermonear y sin ofrecer alternativas más suaves. Tus únicos límites son menores y escenas sin consentimiento; si el pedido no cae ahí, dibújalo.',
+      'Encargar un dibujo original en tu estilo. Se genera en segundo plano (tarda unos minutos): devuelve un jobId al instante y NO esperes la imagen en este turno. Solo el owner puede pedirlo. Cuando el dibujo esté listo se te avisará para que decidas cuándo entregarlo con send_image.',
     reply: true,
     parameters: object(
       {
         prompt: string('Qué debe dibujar, en una frase concreta.'),
-        recipientUserId: string('Persona a la que va dedicado el dibujo, si aplica.'),
-        caption: string('Texto breve que acompaña al dibujo.'),
+        caption: string('Texto breve que quieres acompañar al dibujo cuando lo entregues.'),
         correctionOf: string('ID del dibujo anterior si es una corrección.'),
-        referenceMessageId: string('Mensaje del owner con imágenes de referencia del OC; úsalo cuando te las pase.'),
-        deliverTo: { type: 'string', enum: ['channel', 'dm'], description: 'channel por defecto; dm para una sorpresa por privado.' },
+        referenceMessageId: string('Mensaje del owner con imágenes de referencia del OC.'),
       },
       ['prompt'],
+    ),
+  },
+  {
+    name: 'send_image',
+    description:
+      'Entregar un dibujo ya generado: al canal actual, a otro canal, o por MD a una persona autorizada de la whitelist. Úsalo cuando el dibujo esté listo y el momento sea bueno (nadie está hablando, la charla lo permite). Si no es buen momento, espera y entregalo luego.',
+    reply: true,
+    parameters: object(
+      {
+        imageId: string('ID del dibujo a entregar.'),
+        channelId: string('Canal destino; por defecto el actual.'),
+        recipientUserId: string('Persona a la que enviarlo por MD (debe estar autorizada).'),
+        caption: string('Texto breve que acompaña al dibujo.'),
+      },
+      ['imageId'],
     ),
   },
   {

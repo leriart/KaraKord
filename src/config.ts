@@ -191,6 +191,7 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_STYLE_WEIGHT: z.coerce.number().min(0).max(2).default(0.85),
   KARAKORD_IMAGE_LOCAL_STEPS: intFromEnv(28, 8),
   KARAKORD_IMAGE_LOCAL_MAX_REFERENCES: intFromEnv(4, 1),
+  KARAKORD_IMAGE_LOCAL_CONCURRENCY: intFromEnv(2, 1),
   KARAKORD_IMAGE_LOCAL_SDXL_MODEL: z.string().default('waiNSFWIllustrious_v14.safetensors'),
   KARAKORD_IMAGE_LOCAL_T5_MODEL: z.string().default('t5xxl_fp8_e4m3fn.safetensors'),
   KARAKORD_IMAGE_LOCAL_CLIP_MODEL: z.string().default('clip_l.safetensors'),
@@ -347,6 +348,7 @@ export interface ImageConfig {
   readonly localStyleWeight: number;
   readonly localSteps: number;
   readonly localMaxReferences: number;
+  readonly localConcurrency: number;
   readonly localSdxlModel: string;
   readonly localT5Model: string;
   readonly localClipModel: string;
@@ -658,6 +660,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localStyleWeight: raw.KARAKORD_IMAGE_LOCAL_STYLE_WEIGHT,
       localSteps: raw.KARAKORD_IMAGE_LOCAL_STEPS,
       localMaxReferences: raw.KARAKORD_IMAGE_LOCAL_MAX_REFERENCES,
+      localConcurrency: raw.KARAKORD_IMAGE_LOCAL_CONCURRENCY,
       localSdxlModel: raw.KARAKORD_IMAGE_LOCAL_SDXL_MODEL,
       localT5Model: raw.KARAKORD_IMAGE_LOCAL_T5_MODEL,
       localClipModel: raw.KARAKORD_IMAGE_LOCAL_CLIP_MODEL,

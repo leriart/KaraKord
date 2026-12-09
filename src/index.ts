@@ -16,7 +16,7 @@ import { ResponseService, type ResponseOptions } from './actions/responder.js';
 import { GifService } from './actions/gifs.js';
 import { MemeService } from './actions/memes.js';
 import { WebSearchService } from './actions/webSearch.js';
-import { ImageGenerationService } from './actions/imageGeneration.js';
+import { ImageGenerationService, type ImageJob } from './actions/imageGeneration.js';
 import { AgentService } from './agent/service.js';
 import { handleMessageCreate, type HandlerDeps } from './handlers/messageCreate.js';
 import { handleDmApprovalButton } from './handlers/dmApproval.js';
@@ -77,8 +77,18 @@ async function main(): Promise<void> {
   });
   const settings = new SettingsService(db, config, memory);
   const webSearch = new WebSearchService({ getConfig: () => settings.get().search });
+  // Hooks que se conectan más abajo, cuando ya existen presencia y cola de jobs.
+  const imageHooks: {
+    onBusyChange?: (busy: boolean, label?: string) => void;
+    onJobSettled?: (job: ImageJob) => void;
+  } = {};
   const imageGeneration = config.image.enabled || config.image.localEnabled
-    ? new ImageGenerationService({ getConfig: () => config.image, logger })
+    ? new ImageGenerationService({
+        getConfig: () => config.image,
+        logger,
+        onBusyChange: (busy, label) => imageHooks.onBusyChange?.(busy, label),
+        onJobSettled: (job) => imageHooks.onJobSettled?.(job),
+      })
     : undefined;
   const cost = new CostService(memory, settings, metrics);
   const brain = new BrainRouter(settings, secrets, config);
@@ -508,6 +518,7 @@ async function main(): Promise<void> {
         voice,
         secrets,
         client,
+        ...(imageGeneration ? { image: imageGeneration } : {}),
         invalidateBrain: () => {
           brain.invalidate();
           judgeBrain.invalidate();
@@ -521,6 +532,31 @@ async function main(): Promise<void> {
   }
 
   const presence = new PresenceService(client, settings, logger, metrics);
+
+  // Presencia «trabajando en algo» mientras la GPU dibuja, y aviso al agente
+  // cuando un dibujo termina para que decida cuándo entregarlo.
+  imageHooks.onBusyChange = (busy, label) => presence.setBusy(busy, label);
+  imageHooks.onJobSettled = (job) => {
+    const describe =
+      job.status === 'done' && job.result
+        ? `El dibujo ${job.result.id} ya está listo (pedido: "${job.prompt.slice(0, 120)}").`
+        : `El dibujo falló: ${job.error ?? 'error desconocido'}.`;
+    jobs.add({
+      type: 'agent.intent',
+      runAt: Date.now() + 1_000,
+      payload: {
+        ...(job.guildId ? { guildId: job.guildId } : {}),
+        channelId: job.channelId,
+        userId: job.requestedBy,
+        goal:
+          `${describe} Decide si es buen momento para entregarlo con send_image. ` +
+          'Si estás en medio de una conversación o interrumpiría a alguien, espera y entregalo luego. ' +
+          (job.status === 'done' && job.result ? `imageId=${job.result.id}` : 'No hay imagen que entregar.'),
+        reason: 'dibujo terminado',
+      },
+      key: `image-ready:${job.id}`,
+    });
+  };
   const timers: Stoppable[] = [];
 
   let proactiveGuildIndex = 0;

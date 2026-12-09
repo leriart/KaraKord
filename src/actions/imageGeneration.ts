@@ -22,6 +22,8 @@ interface ImageState {
   records: ImageRecord[];
 }
 
+export type { ImageRecord };
+
 export interface ImageGenerationRequest {
   prompt: string;
   /** Imágenes extra aportadas por una persona (URLs de adjuntos). */
@@ -41,10 +43,30 @@ export interface ImageGenerationResult {
   corrections: number;
 }
 
+/** Trabajo de dibujo: se encola y se resuelve en segundo plano. */
+export interface ImageJob {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'error';
+  prompt: string;
+  channelId: string;
+  guildId?: string;
+  userId: string;
+  requestedBy: string;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  result?: ImageGenerationResult;
+  error?: string;
+}
+
 export interface ImageGenerationDeps {
   getConfig: () => ImageConfig;
   logger: Logger;
   fetchImpl?: typeof fetch;
+  /** Avisa cuando el bot pasa a estar ocupado dibujando (o deja de estarlo). */
+  onBusyChange?: (busy: boolean, label?: string) => void;
+  /** Se llama cuando un trabajo termina, con éxito o no. */
+  onJobSettled?: (job: ImageJob) => void;
 }
 
 /**
@@ -53,17 +75,108 @@ export interface ImageGenerationDeps {
  */
 export class ImageGenerationService {
   private readonly fetchImpl: typeof fetch;
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly jobs = new Map<string, ImageJob>();
+  private active = 0;
+  private waiting: Array<() => void> = [];
 
   constructor(private readonly deps: ImageGenerationDeps) {
     this.fetchImpl = deps.fetchImpl ?? fetch;
   }
 
+  /**
+   * Lanza un dibujo en segundo plano y devuelve el trabajo al instante, para
+   * que la conversación no se quede esperando varios minutos a la GPU.
+   */
+  startJob(input: ImageGenerationRequest & { requestedBy?: string }): ImageJob {
+    const job: ImageJob = {
+      id: newId('job'),
+      status: 'queued',
+      prompt: input.prompt,
+      channelId: input.channelId,
+      ...(input.guildId ? { guildId: input.guildId } : {}),
+      userId: input.userId,
+      requestedBy: input.requestedBy ?? input.userId,
+      createdAt: Date.now(),
+    };
+    this.jobs.set(job.id, job);
+    void this.runJob(job, input);
+    return { ...job };
+  }
+
+  private async runJob(job: ImageJob, input: ImageGenerationRequest): Promise<void> {
+    try {
+      await this.acquire();
+      job.status = 'running';
+      job.startedAt = Date.now();
+      this.emitBusy();
+      const result = await this.generateInner(input);
+      job.status = 'done';
+      job.result = result;
+    } catch (error) {
+      job.status = 'error';
+      job.error = error instanceof Error ? error.message : String(error);
+      this.deps.logger.warn({ err: error, jobId: job.id }, 'Trabajo de dibujo falló');
+    } finally {
+      job.finishedAt = Date.now();
+      this.release();
+      this.emitBusy();
+      try {
+        this.deps.onJobSettled?.(job);
+      } catch (error) {
+        this.deps.logger.warn({ err: error }, 'Fallo el aviso de fin de dibujo');
+      }
+    }
+  }
+
+  /** Presencia: se mantiene «ocupada» mientras haya trabajos activos. */
+  private emitBusy(): void {
+    const busy = this.active > 0 || [...this.jobs.values()].some((job) => job.status === 'running');
+    this.deps.onBusyChange?.(busy);
+  }
+
+  private async acquire(): Promise<void> {
+    const limit = Math.max(1, this.deps.getConfig().localConcurrency);
+    if (this.active < limit) {
+      this.active += 1;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waiting.push(resolve));
+    this.active += 1;
+  }
+
+  private release(): void {
+    this.active = Math.max(0, this.active - 1);
+    const next = this.waiting.shift();
+    if (next) next();
+  }
+
+  getJob(id: string): ImageJob | undefined {
+    const job = this.jobs.get(id);
+    return job ? { ...job } : undefined;
+  }
+
+  listJobs(limit = 20): ImageJob[] {
+    return [...this.jobs.values()]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limit)
+      .map((job) => ({ ...job }));
+  }
+
+  /** Imágenes ya generadas, de la más nueva a la más vieja. */
+  async gallery(limit = 60): Promise<ImageRecord[]> {
+    const config = this.deps.getConfig();
+    const state = await this.readState(config.outputDir);
+    return [...state.records].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+  }
+
+  async findImage(id: string): Promise<ImageRecord | undefined> {
+    const config = this.deps.getConfig();
+    const state = await this.readState(config.outputDir);
+    return state.records.find((record) => record.id === id);
+  }
+
   generate(input: ImageGenerationRequest): Promise<ImageGenerationResult> {
-    const run = () => this.generateInner(input);
-    const task = this.queue.then(run, run);
-    this.queue = task.then(() => undefined, () => undefined);
-    return task;
+    return this.generateInner(input);
   }
 
   private async generateInner(input: ImageGenerationRequest): Promise<ImageGenerationResult> {

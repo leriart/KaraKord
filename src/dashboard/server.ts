@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { extname } from 'node:path';
 import { join } from 'node:path';
 import type { Client } from 'discord.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -31,6 +32,8 @@ import { DashboardAuth, type DashboardSession } from './auth.js';
 export const SESSION_COOKIE = 'karakord_session';
 const MAX_BODY = 1_000_000;
 
+import type { ImageGenerationService } from '../actions/imageGeneration.js';
+
 export interface DashboardDeps {
   config: AppConfig;
   db: Db;
@@ -49,6 +52,7 @@ export interface DashboardDeps {
   voice?: VoiceManager;
   secrets: SecretStore;
   client?: Client;
+  image?: ImageGenerationService;
   invalidateBrain?: () => void;
   startedAt: number;
   version?: string;
@@ -296,6 +300,52 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     const guild = deps.client?.guilds.cache.get(parsed.data.guildId);
     if (!guild) return reply.code(404).send({ error: 'servidor no encontrado' });
     return collectPresence(guild, { limit: 20 });
+  });
+
+  // -------------------------------------------------------------- gallery
+  app.get('/api/gallery', async (request, reply) => {
+    const session = requireAuth(request, reply, auth);
+    if (!session) return;
+    if (!deps.image) return { items: [], enabled: false };
+    const parsed = z.object({ limit: z.coerce.number().int().min(1).max(200).optional() }).safeParse(
+      request.query,
+    );
+    const limit = parsed.success ? (parsed.data.limit ?? 60) : 60;
+    const records = await deps.image.gallery(limit);
+    return {
+      enabled: true,
+      items: records.map((record) => ({
+        id: record.id,
+        prompt: record.prompt,
+        model: record.model,
+        corrections: record.corrections,
+        createdAt: record.createdAt,
+        ...(record.guildId ? { guildId: record.guildId } : {}),
+        channelId: record.channelId,
+        ...(record.parentId ? { parentId: record.parentId } : {}),
+      })),
+    };
+  });
+
+  app.get('/api/gallery/:id', async (request, reply) => {
+    const session = requireAuth(request, reply, auth);
+    if (!session) return;
+    if (!deps.image) return reply.code(404).send({ error: 'galería desactivada' });
+    const params = z.object({ id: z.string().min(1).max(80) }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: 'id inválido' });
+    const record = await deps.image.findImage(params.data.id);
+    if (!record) return reply.code(404).send({ error: 'no encontrado' });
+    try {
+      const bytes = await readFile(record.path);
+      const ext = extname(record.path).toLowerCase();
+      const type = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+      return reply
+        .header('content-type', type)
+        .header('cache-control', 'private, max-age=3600')
+        .send(bytes);
+    } catch {
+      return reply.code(404).send({ error: 'archivo no disponible' });
+    }
   });
 
   // ------------------------------------------------------------- settings

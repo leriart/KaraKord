@@ -21,6 +21,7 @@ const TABS = [
   ['models', 'Modelos'],
   ['settings', 'Identidad'],
   ['humanity', 'Humanidad'],
+  ['gallery', 'Galería'],
   ['access', 'Acceso'],
   ['dms', 'MDs'],
   ['channels', 'Canales'],
@@ -34,10 +35,18 @@ const TABS = [
   ['users', 'Usuarios'],
 ];
 
+const TAB_GROUPS = [
+  ['Operación', ['overview', 'servers', 'channels', 'dms']],
+  ['Contenido', ['gallery']],
+  ['Comportamiento', ['settings', 'humanity', 'voice', 'access']],
+  ['Sistema', ['connections', 'models', 'capabilities', 'memory', 'security']],
+  ['Avanzado', ['logs', 'playground', 'audit', 'users']],
+];
+
 const SCOPED_TABS = new Set(['overview', 'servers', 'channels', 'memory', 'voice', 'access']);
 
 const TAB_ICONS = {
-  overview: '◈', servers: '▣', connections: '⇄', models: '◈', settings: '◐', humanity: '◉',
+  overview: '◈', servers: '▣', connections: '⇄', models: '◈', settings: '◐', humanity: '◉', gallery: '❖',
   access: '⛨', dms: '✉', channels: '☰', memory: '◫', capabilities: '⧉', voice: '◍', security: '⌘',
   logs: '▤', playground: '⌕', audit: '▥', users: '☷',
 };
@@ -49,6 +58,7 @@ const TAB_META = {
   models: ['Modelos', 'Catálogo de modelos compatibles; elige uno y aplícalo al bot.'],
   settings: ['Identidad', 'Nombre, tono, personalidad y comportamiento en el chat.'],
   humanity: ['Humanidad', 'Ritmo, atención, iniciativa, relación, acciones, voz y divulgación.'],
+  gallery: ['Galería', 'Dibujos que ha hecho, con su petición y su fecha.'],
   access: ['Acceso', 'Servidores, DMs y personas con permisos.'],
   dms: ['Mensajes directos', 'Conversaciones privadas del bot, en solo lectura, para supervisión.'],
   channels: ['Canales', 'Política de participación por canal.'],
@@ -183,7 +193,13 @@ function renderShell() {
           <div><strong>KaraKord</strong><small>Panel de control</small></div>
         </div>
         <nav class="tabs">
-          ${tabs.map(([id, label]) => `<button data-tab="${id}" class="${state.tab === id ? 'active' : ''}"><span class="ico">${TAB_ICONS[id] ?? '·'}</span>${label}</button>`).join('')}
+          ${TAB_GROUPS.map(([grupo, ids]) => {
+            const visibles = tabs.filter(([id]) => ids.includes(id));
+            if (visibles.length === 0) return '';
+            return `<div class="nav-grupo">${grupo}</div>` + visibles
+              .map(([id, label]) => `<button data-tab="${id}" class="${state.tab === id ? 'active' : ''}"><span class="ico">${TAB_ICONS[id] ?? '·'}</span>${label}</button>`)
+              .join('');
+          }).join('')}
         </nav>
         <div class="sidebar-foot">
           <div class="who"><span class="avatar">${esc(initial)}</span><div><strong>${esc(state.user?.username ?? '')}</strong><small>${esc(state.user?.role ?? '')}</small></div></div>
@@ -248,6 +264,7 @@ async function loadTab() {
       case 'servers': await renderServers(main); break;
       case 'settings': await renderSettings(main); break;
       case 'humanity': await renderHumanity(main); break;
+      case 'gallery': await renderGallery(main); break;
       case 'connections': await renderConnections(main); break;
       case 'models': await renderModels(main); break;
       case 'access': await renderAccess(main); break;
@@ -266,6 +283,59 @@ async function loadTab() {
   } catch (error) {
     main.innerHTML = `<div class="panel"><div class="notice error">${esc(error.message || String(error))}</div></div>`;
   }
+}
+
+// ----------------------------------------------------------------- galería
+
+async function renderGallery(main) {
+  main.innerHTML = '<div class="panel"><div class="empty">Cargando galería…</div></div>';
+  let data;
+  try {
+    data = await api('/api/gallery' + serverQuery({ limit: 120 }));
+  } catch (error) {
+    main.innerHTML = `<div class="panel"><div class="notice error">${esc(error.message)}</div></div>`;
+    return;
+  }
+  if (!data.enabled) {
+    main.innerHTML = '<div class="panel"><h2>Galería</h2><p class="hint">La generación de dibujos está apagada.</p></div>';
+    return;
+  }
+  const items = data.items ?? [];
+  if (items.length === 0) {
+    main.innerHTML = '<div class="panel"><h2>Galería</h2><div class="empty">Todavía no hay dibujos.</div></div>';
+    return;
+  }
+  main.innerHTML = `
+    <div class="panel">
+      <h2>${items.length} dibujo${items.length === 1 ? '' : 's'}</h2>
+      <p class="hint">Las más recientes primero. Toca una para verla en grande.</p>
+      <div class="gallery-grid">
+        ${items.map((item) => `
+          <figure class="gallery-item" data-image="${esc(item.id)}">
+            <img loading="lazy" src="/api/gallery/${encodeURIComponent(item.id)}" alt="${esc(item.prompt)}" />
+            <figcaption class="gallery-body">
+              <div class="gallery-prompt">${esc(item.prompt)}</div>
+              <div class="gallery-foot">
+                <span>${esc(fmtTime(item.createdAt))}</span>
+                ${item.corrections > 0 ? `<span class="badge">corrección ${item.corrections}</span>` : ''}
+              </div>
+            </figcaption>
+          </figure>`).join('')}
+      </div>
+    </div>`;
+  main.querySelectorAll('[data-image]').forEach((node) => {
+    node.addEventListener('click', () => {
+      const id = node.getAttribute('data-image');
+      const src = `/api/gallery/${encodeURIComponent(id)}`;
+      const box = document.createElement('div');
+      box.className = 'lightbox';
+      box.innerHTML = `<button class="close" aria-label="Cerrar">×</button><img src="${src}" alt="Dibujo" />`;
+      box.addEventListener('click', (event) => {
+        if (event.target === box || event.target.classList.contains('close')) box.remove();
+      });
+      document.body.appendChild(box);
+    });
+  });
 }
 
 // ---------------------------------------------------------------- overview
