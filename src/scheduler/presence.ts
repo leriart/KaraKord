@@ -3,11 +3,15 @@ import type { Logger } from '../logger.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
 
+/** Tope de seguridad para no quedarse «ocupada» si algo se cuelga. */
+const BUSY_MAX_MS = 20 * 60_000;
+
 /** Presencia rotativa. Lee la configuracion en cada rotacion para que el dashboard mande. */
 export class PresenceService {
   private timer?: NodeJS.Timeout;
   private index = 0;
   private busyLabel?: string;
+  private watchdog?: NodeJS.Timeout;
 
   constructor(
     private readonly client: Client,
@@ -24,6 +28,21 @@ export class PresenceService {
     const next = busy ? label : undefined;
     if (next === this.busyLabel) return;
     this.busyLabel = next;
+    if (this.watchdog) {
+      clearTimeout(this.watchdog);
+      this.watchdog = undefined;
+    }
+    if (next) {
+      // Red de seguridad: si un trabajo se cuelga, la presencia no se queda
+      // pegada para siempre; se libera sola pasado el margen.
+      this.watchdog = setTimeout(() => {
+        this.busyLabel = undefined;
+        this.watchdog = undefined;
+        this.apply();
+        this.logger.warn('Presencia ocupada liberada por tiempo');
+      }, BUSY_MAX_MS);
+      this.watchdog.unref?.();
+    }
     this.apply();
   }
 

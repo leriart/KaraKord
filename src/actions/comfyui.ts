@@ -203,7 +203,14 @@ export class ComfyUiClient {
     const deadline = Date.now() + config.localTimeoutMs;
     let filename: string | undefined;
     let subfolder = '';
+    let missingPolls = 0;
     while (Date.now() < deadline) {
+      // Si el trabajo desaparece de la cola sin historial, ComfyUI lo perdió
+      // (por ejemplo tras reiniciar): mejor fallar rápido que esperar el límite.
+      if (missingPolls >= 4) {
+        await this.interrupt(base);
+        throw new Error('ComfyUI perdió el trabajo en cola');
+      }
       const history = await this.getJson<Record<string, unknown>>(`${base}/history/${promptId}`);
       const entry = history[promptId] as
         | {
@@ -226,9 +233,20 @@ export class ComfyUiClient {
         }
         if (filename) break;
       }
+      if (entry) {
+        missingPolls = 0;
+      } else {
+        const queued = await this.queueState(base, promptId).catch(() => null);
+        missingPolls = queued === false ? missingPolls + 1 : 0;
+      }
       await sleep(1_500);
     }
-    if (!filename) throw new Error('ComfyUI no devolvió imagen antes del límite');
+    if (!filename) {
+      // Se acabó el tiempo: cancelar en ComfyUI para no dejar la GPU ocupada
+      // con un trabajo que ya nadie va a recoger.
+      await this.interrupt(base);
+      throw new Error('el dibujo tardó demasiado y se canceló');
+    }
 
     const view = new URL(`${base}/view`);
     view.searchParams.set('filename', filename);
@@ -240,6 +258,32 @@ export class ComfyUiClient {
       bytes: Buffer.from(await response.arrayBuffer()),
       contentType: response.headers.get('content-type') ?? 'image/png',
     };
+  }
+
+  /** Cancela lo que esté ejecutándose y vacía la cola pendiente. */
+  private async interrupt(base: string): Promise<void> {
+    try {
+      await this.fetchImpl(`${base}/interrupt`, { method: 'POST' });
+      await this.fetchImpl(`${base}/queue`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ clear: true }),
+      });
+    } catch (error) {
+      this.deps.logger.warn({ err: error }, 'No se pudo cancelar el trabajo en ComfyUI');
+    }
+  }
+
+  /** true si el prompt sigue en cola (ejecutándose o esperando). */
+  private async queueState(base: string, promptId: string): Promise<boolean> {
+    const queue = await this.getJson<{
+      queue_running?: unknown[][];
+      queue_pending?: unknown[][];
+    }>(`${base}/queue`);
+    const ids = [...(queue.queue_running ?? []), ...(queue.queue_pending ?? [])]
+      .map((item) => item[1])
+      .filter((id): id is string => typeof id === 'string');
+    return ids.includes(promptId);
   }
 
   private async postJson<T>(url: string, body: unknown): Promise<T> {
