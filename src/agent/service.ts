@@ -733,6 +733,14 @@ export class AgentService implements AgentToolPort {
       currentYear,
       currentTime,
       timeZone,
+      // Últimos dibujos, para poder reenviarlos sin que nadie dicte un ID.
+      recentImages: this.deps.image
+        ? (await this.deps.image.gallery(5)).map((record) => ({
+            id: record.id,
+            prompt: truncate(record.prompt, 120),
+            createdAt: record.createdAt,
+          }))
+        : undefined,
       bot: {
         name: (event.guildId ? this.deps.memory.getGuildPersona(event.guildId)?.name : undefined) ?? settings.identity.name,
         tone: settings.identity.tone,
@@ -1266,13 +1274,36 @@ export class AgentService implements AgentToolPort {
           }));
         }
         if (kind === 'channels' || kind === 'all') {
-          // En un MD no hay servidor actual: se buscan canales en todos los
-          // servidores donde está la persona, para no pedirle un link.
-          const scopes = guild
+          // En un MD no hay servidor actual. Se buscan canales por palabras
+          // sueltas (no por la frase entera) en los servidores donde está la
+          // persona, para no obligarla a pegar un link.
+          const stopwords = new Set([
+            'del', 'de', 'la', 'el', 'los', 'las', 'server', 'servidor', 'canal',
+            'channel', 'the', 'and', 'para', 'por', 'que', 'con', 'una', 'uno',
+          ]);
+          const terms = needle
+            .split(/[^a-z0-9áéíóúñü]+/i)
+            .map((term) => term.trim().toLowerCase())
+            .filter((term) => term.length >= 3 && !stopwords.has(term));
+          const scopes: Array<{ scope: typeof guild; allow: boolean }> = [];
+          const candidates = guild
             ? [guild]
-            : [...this.deps.client.guilds.cache.values()].filter(
-                (candidate) => !event.userId || candidate.members.cache.has(event.userId),
-              );
+            : [...this.deps.client.guilds.cache.values()];
+          for (const candidate of candidates) {
+            if (!candidate) continue;
+            if (guild) {
+              scopes.push({ scope: candidate, allow: true });
+              continue;
+            }
+            if (!event.userId || candidate.members.cache.has(event.userId)) {
+              scopes.push({ scope: candidate, allow: true });
+              continue;
+            }
+            // La caché no siempre tiene al miembro: se comprueba contra el
+            // servidor antes de exponer sus canales.
+            const member = await candidate.members.fetch(event.userId).catch(() => null);
+            if (member) scopes.push({ scope: candidate, allow: true });
+          }
           const hits: Array<{
             id: string;
             name: string;
@@ -1280,15 +1311,23 @@ export class AgentService implements AgentToolPort {
             guildName: string;
             type: number;
           }> = [];
-          for (const scope of scopes) {
-            for (const channel of scope.channels.cache.values()) {
+          for (const entry of scopes) {
+            const current = entry.scope;
+            if (!current || !entry.allow) continue;
+            const guildMatches =
+              terms.length > 0 &&
+              terms.some((term) => current.name.toLowerCase().includes(term));
+            for (const channel of current.channels.cache.values()) {
               if (!('send' in channel)) continue;
-              if (!channel.name?.toLowerCase().includes(needle)) continue;
+              const name = (channel.name ?? '').toLowerCase();
+              const channelMatches =
+                terms.length > 0 && terms.some((term) => name.includes(term));
+              if (!channelMatches && !guildMatches) continue;
               hits.push({
                 id: channel.id,
                 name: channel.name,
-                guildId: scope.id,
-                guildName: scope.name,
+                guildId: current.id,
+                guildName: current.name,
                 type: channel.type,
               });
               if (hits.length >= limit) break;
@@ -1296,6 +1335,10 @@ export class AgentService implements AgentToolPort {
             if (hits.length >= limit) break;
           }
           value.channels = hits;
+          if (hits.length === 0) {
+            value.hint =
+              'No encontré ese canal. Pide el nombre exacto del canal (sin el servidor) o su ID.';
+          }
         }
         if (guild && (kind === 'roles' || kind === 'all')) {
           value.roles = [...guild.roles.cache.values()]
