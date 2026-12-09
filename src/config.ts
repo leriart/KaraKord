@@ -179,9 +179,9 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_ENABLED: boolFromEnv.default(false),
   KARAKORD_IMAGE_LOCAL_URL: z.string().url().default('http://127.0.0.1:8188'),
   KARAKORD_IMAGE_LOCAL_MODEL: z.enum(['flux', 'sdxl']).default('flux'),
-  KARAKORD_IMAGE_LOCAL_ENGINE: z.enum(['qwen', 'kontext']).default('qwen'),
+  KARAKORD_IMAGE_LOCAL_ENGINE: z.enum(['qwen', 'kontext', 'sdxl']).default('qwen'),
   // Con referencias se usa Kontext: es el unico que las aplica de verdad.
-  KARAKORD_IMAGE_LOCAL_ENGINE_WITH_REFS: z.enum(['qwen', 'kontext']).default('kontext'),
+  KARAKORD_IMAGE_LOCAL_ENGINE_WITH_REFS: z.enum(['qwen', 'kontext', 'sdxl']).default('sdxl'),
   KARAKORD_IMAGE_LOCAL_QWEN_MODEL: z.string().default('diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors'),
   KARAKORD_IMAGE_LOCAL_QWEN_TEXT_ENCODER: z.string().default('text_encoders/qwen3vl_8b_int8_convrot.safetensors'),
   KARAKORD_IMAGE_LOCAL_QWEN_VAE: z.string().default('vae/qwen_image_2.1_vae_bf16.safetensors'),
@@ -348,8 +348,8 @@ export interface ImageConfig {
   readonly localEnabled: boolean;
   readonly localUrl: string;
   readonly localModel: 'flux' | 'sdxl';
-  readonly localEngine: 'qwen' | 'kontext';
-  readonly localEngineWithRefs: 'qwen' | 'kontext';
+  readonly localEngine: 'qwen' | 'kontext' | 'sdxl';
+  readonly localEngineWithRefs: 'qwen' | 'kontext' | 'sdxl';
   readonly localQwenModel: string;
   readonly localQwenTextEncoder: string;
   readonly localQwenVae: string;

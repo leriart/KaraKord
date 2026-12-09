@@ -70,7 +70,9 @@ export class ComfyUiClient {
     const workflow =
       engine === 'qwen'
         ? this.qwenWorkflow(prompt, config, uploaded)
-        : this.kontextWorkflow(prompt, config, uploaded);
+        : engine === 'sdxl'
+          ? this.sdxlWorkflow(prompt, config, uploaded)
+          : this.kontextWorkflow(prompt, config, uploaded);
     return this.runWorkflow(base, config, workflow);
   }
 
@@ -175,6 +177,97 @@ export class ComfyUiClient {
     }
 
     nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: finalLatent, vae: ['3', 0] } };
+    if (config.signature && config.signature.trim()) {
+      nodes['33'] = {
+        class_type: 'KarakordSignature',
+        inputs: {
+          images: ['31', 0],
+          text: config.signature.trim(),
+          size: config.signatureSize,
+          opacity: config.signatureOpacity,
+          margin: config.signatureMargin,
+        },
+      };
+    }
+    nodes['32'] = {
+      class_type: 'SaveImage',
+      inputs: { filename_prefix: 'karakord', images: [config.signature ? '33' : '31', 0] },
+    };
+    return nodes;
+  }
+
+  /**
+   * Workflow SDXL de ilustración con IPAdapter. SDXL es el terreno donde
+   * IPAdapter funciona de verdad (no como con Qwen o Chroma), así que aquí
+   * el estilo de las referencias sí se transfiere. El checkpoint es de
+   * ilustración y dibuja manos bastante mejor que un modelo general.
+   */
+  private sdxlWorkflow(
+    prompt: string,
+    config: ImageConfig,
+    referenceImages: string[],
+  ): Record<string, ComfyWorkflowNode> {
+    const negative =
+      'manos deformes, dedos de más, dedos de menos, dedos fusionados, pies deformes, ' +
+      'anatomía incorrecta, texto, marca de agua, firma, baja calidad, borroso, jpeg artifacts';
+
+    const nodes: Record<string, ComfyWorkflowNode> = {
+      '1': {
+        class_type: 'CheckpointLoaderSimple',
+        inputs: { ckpt_name: config.localSdxlModel },
+      },
+      '2': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['1', 1] } },
+      '3': { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: ['1', 1] } },
+      '4': {
+        class_type: 'EmptyLatentImage',
+        inputs: { width: config.localWidth, height: config.localHeight, batch_size: 1 },
+      },
+    };
+
+    let modelRef: [string, number] = ['1', 0];
+    if (referenceImages.length > 0) {
+      nodes['10'] = {
+        class_type: 'IPAdapterUnifiedLoader',
+        inputs: { model: modelRef, preset: 'PLUS (high strength)' },
+      };
+      let last = '10';
+      referenceImages.forEach((image, index) => {
+        const loadId = `4${index}`;
+        const adapterId = `5${index}`;
+        nodes[loadId] = { class_type: 'LoadImage', inputs: { image } };
+        nodes[adapterId] = {
+          class_type: 'IPAdapter',
+          inputs: {
+            model: [last, 0],
+            ipadapter: ['10', 1],
+            image: [loadId, 0],
+            weight: config.localStyleWeight,
+            start_at: 0,
+            end_at: 1,
+            weight_type: 'style transfer',
+          },
+        };
+        last = adapterId;
+      });
+      modelRef = [last, 0];
+    }
+
+    nodes['30'] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed: randomSeed(),
+        steps: config.localSteps,
+        cfg: 6,
+        sampler_name: 'dpmpp_2m',
+        scheduler: 'karras',
+        denoise: 1,
+        model: modelRef,
+        positive: ['2', 0],
+        negative: ['3', 0],
+        latent_image: ['4', 0],
+      },
+    };
+    nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['1', 2] } };
     if (config.signature && config.signature.trim()) {
       nodes['33'] = {
         class_type: 'KarakordSignature',
