@@ -2331,6 +2331,9 @@ export class AgentService implements AgentToolPort {
         if (!this.deps.image) {
           return { kind: 'write', sent: false, ok: false, error: 'generación de imágenes desactivada' };
         }
+        if (!settings.humanity.actions.imageGeneration && !settings.humanity.actions.imageLocalWorker) {
+          return { kind: 'write', sent: false, ok: false, error: 'generación de imágenes desactivada' };
+        }
         const prompt = stringArg(args.prompt);
         if (!prompt) return { kind: 'write', sent: false, ok: false, error: 'falta prompt' };
         const owners = settings.access.ownerUsers;

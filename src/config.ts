@@ -176,6 +176,16 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_DAILY_LIMIT: intFromEnv(2, 1),
   KARAKORD_IMAGE_MAX_CORRECTIONS: intFromEnv(3, 0),
   KARAKORD_IMAGE_TIMEOUT_MS: intFromEnv(120_000, 10_000),
+  // --- Imágenes locales (ComfyUI en la PC del owner) ---
+  KARAKORD_IMAGE_LOCAL_ENABLED: boolFromEnv.default(false),
+  KARAKORD_IMAGE_LOCAL_URL: z.string().url().default('http://127.0.0.1:8188'),
+  KARAKORD_IMAGE_LOCAL_MODEL: z.enum(['flux', 'sdxl']).default('flux'),
+  KARAKORD_IMAGE_LOCAL_FLUX_MODEL: z.string().default('flux1-dev-fp8.safetensors'),
+  KARAKORD_IMAGE_LOCAL_SDXL_MODEL: z.string().default('waiNSFWIllustrious_v14.safetensors'),
+  KARAKORD_IMAGE_LOCAL_T5_MODEL: z.string().default('t5xxl_fp8_e4m3fn.safetensors'),
+  KARAKORD_IMAGE_LOCAL_CLIP_MODEL: z.string().default('clip_l.safetensors'),
+  KARAKORD_IMAGE_LOCAL_VAE_MODEL: z.string().default('split_files/vae/ae.safetensors'),
+  KARAKORD_IMAGE_LOCAL_TIMEOUT_MS: intFromEnv(600_000, 30_000),
   KARAKORD_TTS_HTTP_URL: z.string().url().optional(),
   KARAKORD_TTS_HTTP_TOKEN: z.string().optional(),
   KARAKORD_TTS_HTTP_MODEL: z.string().default('tts-1'),
@@ -312,6 +322,16 @@ export interface ImageConfig {
   readonly dailyLimit: number;
   readonly maxCorrections: number;
   readonly timeoutMs: number;
+  /** Generación en la PC del owner con ComfyUI (sin filtro de proveedor). */
+  readonly localEnabled: boolean;
+  readonly localUrl: string;
+  readonly localModel: 'flux' | 'sdxl';
+  readonly localFluxModel: string;
+  readonly localSdxlModel: string;
+  readonly localT5Model: string;
+  readonly localClipModel: string;
+  readonly localVaeModel: string;
+  readonly localTimeoutMs: number;
 }
 
 export interface SttConfig {
@@ -604,6 +624,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       dailyLimit: raw.KARAKORD_IMAGE_DAILY_LIMIT,
       maxCorrections: raw.KARAKORD_IMAGE_MAX_CORRECTIONS,
       timeoutMs: raw.KARAKORD_IMAGE_TIMEOUT_MS,
+      localEnabled: raw.KARAKORD_IMAGE_LOCAL_ENABLED,
+      localUrl: raw.KARAKORD_IMAGE_LOCAL_URL,
+      localModel: raw.KARAKORD_IMAGE_LOCAL_MODEL,
+      localFluxModel: raw.KARAKORD_IMAGE_LOCAL_FLUX_MODEL,
+      localSdxlModel: raw.KARAKORD_IMAGE_LOCAL_SDXL_MODEL,
+      localT5Model: raw.KARAKORD_IMAGE_LOCAL_T5_MODEL,
+      localClipModel: raw.KARAKORD_IMAGE_LOCAL_CLIP_MODEL,
+      localVaeModel: raw.KARAKORD_IMAGE_LOCAL_VAE_MODEL,
+      localTimeoutMs: raw.KARAKORD_IMAGE_LOCAL_TIMEOUT_MS,
     },
     tts: {
       provider: raw.KARAKORD_TTS_PROVIDER,

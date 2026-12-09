@@ -3,6 +3,7 @@ import { dirname, extname, join } from 'node:path';
 import { newId } from '../util/ids.js';
 import type { Logger } from '../logger.js';
 import type { ImageConfig } from '../config.js';
+import { ComfyUiClient } from './comfyui.js';
 
 interface ImageRecord {
   id: string;
@@ -69,11 +70,12 @@ export class ImageGenerationService {
 
   private async generateInner(input: ImageGenerationRequest): Promise<ImageGenerationResult> {
     const config = this.deps.getConfig();
-    if (!config.enabled) throw new Error('generación de imágenes desactivada');
-    if (!config.apiKey) throw new Error('falta la API key de imágenes');
+    if (!config.enabled && !config.localEnabled) throw new Error('generación de imágenes desactivada');
     const prompt = input.prompt.replace(/\s+/g, ' ').trim().slice(0, 1_200);
     if (!prompt) throw new Error('falta el prompt');
     this.assertPromptAllowed(prompt);
+    // Con el backend local habilitado no depende de Abacus ni de su API key.
+    if (!config.localEnabled && !config.apiKey) throw new Error('falta la API key de imágenes');
     await mkdir(config.outputDir, { recursive: true });
     const state = await this.readState(config.outputDir);
     const parent = input.correctionOf
@@ -99,7 +101,9 @@ export class ImageGenerationService {
 
     const references = await this.loadReferences(config, parent?.path, input.referenceUrls);
     const fullPrompt = this.buildPrompt(prompt, Boolean(parent), references.length);
-    const { data, model } = await this.requestImage(config, fullPrompt, references);
+    const { data, model } = config.localEnabled
+      ? await this.requestLocal(config, prompt, references)
+      : await this.requestImage(config, fullPrompt, references);
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);
     const path = join(config.outputDir, `${id}${extension}`);
@@ -176,6 +180,23 @@ export class ImageGenerationService {
       }
     }
     throw lastError instanceof Error ? lastError : new Error('no se pudo generar la imagen');
+  }
+
+  private async requestLocal(
+    config: ImageConfig,
+    prompt: string,
+    references: Array<{ mime: string; base64: string }>,
+  ): Promise<{ data: { bytes: Buffer; contentType: string; url?: string }; model: string }> {
+    const client = new ComfyUiClient(() => config, { logger: this.deps.logger, fetchImpl: this.fetchImpl });
+    // El backend local no acepta condicionamiento por imagen en este pipeline;
+    // las referencias se describen en el prompt para no perder el estilo.
+    const styled =
+      references.length > 0
+        ? `${prompt}. Mantén el estilo de las referencias: misma técnica, línea, paleta y proporciones.`
+        : prompt;
+    const result = await client.generate(styled);
+    this.deps.logger.info({ model: config.localModel }, 'Dibujo generado en local');
+    return { data: result, model: `local:${config.localModel}` };
   }
 
   private async fetchImage(

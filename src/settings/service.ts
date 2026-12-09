@@ -151,6 +151,7 @@ export const runtimeSettingsSchema = z.object({
       linkReading: z.boolean(),
       attachments: z.boolean(),
       imageGeneration: z.boolean(),
+      imageLocalWorker: z.boolean(),
     }),
     voice: z.object({
       autoJoin: z.boolean(),
@@ -368,6 +369,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
         linkReading: !testing,
         attachments: true,
         imageGeneration: false,
+        imageLocalWorker: false,
       },
       voice: {
         autoJoin: false,

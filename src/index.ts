@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   });
   const settings = new SettingsService(db, config, memory);
   const webSearch = new WebSearchService({ getConfig: () => settings.get().search });
-  const imageGeneration = config.image.enabled
+  const imageGeneration = config.image.enabled || config.image.localEnabled
     ? new ImageGenerationService({ getConfig: () => config.image, logger })
     : undefined;
   const cost = new CostService(memory, settings, metrics);
