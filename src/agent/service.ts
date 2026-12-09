@@ -31,7 +31,7 @@ import { listGuildEmojis, resolveGuildEmoji } from '../actions/emojis.js';
 import { normalizeEmoji } from '../actions/reactions.js';
 import { findGuildSticker, listGuildStickers } from '../actions/stickers.js';
 import type { WebSearchPort } from '../actions/webSearch.js';
-import type { ImageGenerationService } from '../actions/imageGeneration.js';
+import type { ImageGenerationService, ImageJob } from '../actions/imageGeneration.js';
 import type { SpeechStyle } from '../voice/prosody.js';
 import { detectStyle } from '../voice/prosody.js';
 import type { HumanStateService } from '../human/state.js';
@@ -291,6 +291,22 @@ export class AgentService implements AgentToolPort {
   private readonly pendingCaptions = new Map<string, string>();
 
   constructor(private readonly deps: AgentDeps) {}
+
+  /**
+   * Encarga un dibujo sin pasar por la decisión del modelo de texto. Se usa
+   * solo para pedidos explícitos del owner, porque el modelo se niega por
+   * alineamiento aunque la herramienta sí pueda hacerlo.
+   */
+  forceDraw(input: { prompt: string; channelId: string; userId: string; guildId?: string }): ImageJob | null {
+    if (!this.deps.image) return null;
+    return this.deps.image.startJob({
+      prompt: input.prompt,
+      channelId: input.channelId,
+      ...(input.guildId ? { guildId: input.guildId } : {}),
+      userId: input.userId,
+      requestedBy: input.userId,
+    });
+  }
 
   /** Herramientas que el modelo puede usar mientras redacta una respuesta. */
   replyTools(): ChatTool[] {

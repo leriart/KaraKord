@@ -205,7 +205,7 @@ export const envSchema = z.object({
   // Con el modelo 9B la referencia aporta estilo sin copiar la imagen.
   KARAKORD_IMAGE_FLUX2_REFERENCES: boolFromEnv.default(true),
   KARAKORD_IMAGE_NEGATIVE_PROMPT: z.string().default(
-    'manos deformes, dedos de más, dedos de menos, pies deformes, anatomía incorrecta, texto, marca de agua, firma, baja calidad, borroso',
+    'manos deformes, dedos fusionados, dedos de más, dedos de menos, miembros extra, extremidades duplicadas, cuerpo deforme, proporciones incorrectas, anatomía incorrecta, cara deformada, texto, marca de agua, firma, ruido, grano, baja calidad, borroso',
   ),
   KARAKORD_IMAGE_STYLE_PROMPT: z.string().default(
     'ilustración anime luminosa, paleta magenta y rosa con morados profundos, saturación equilibrada y natural, luz cálida de tarde, tonos claros y piel iluminada, contraste medio, acabado limpio',
