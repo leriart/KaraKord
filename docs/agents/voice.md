@@ -195,6 +195,13 @@ Con `KARAKORD_STT_PROVIDER=elevenlabs` (`src/voice/stt.ts`):
 - **Varias voces en un micrófono** (`KARAKORD_STT_ELEVENLABS_DIARIZE`, apagado
   por defecto): si se detecta más de una voz en el audio de una persona, el
   turno lo indica.
+- **Tiempo real** (`KARAKORD_STT_STREAMING_PROVIDER=elevenlabs`,
+  `src/voice/elevenLabsLive.ts`): cada frase se transcribe por WebSocket con
+  `scribe_v3_live` mientras la persona habla, con parciales para el barge-in y
+  la respuesta anticipada. Con `KARAKORD_STT_ELEVENLABS_TURN_PREDICTION` el
+  modelo indica si la persona terminó su turno, y la llamada acorta la espera
+  antes de responder. Si la sesión falla o no confirma a tiempo se usa el STT
+  por lotes; tras tres fallos seguidos el tiempo real se apaga 5 minutos.
 - El modelo por defecto es `scribe_v3`. Si la cuenta lo rechaza (400/404/422)
   se reintenta con `scribe_v2` y luego `scribe_v1`, sin términos clave.
 

@@ -252,7 +252,10 @@ export const envSchema = z.object({
   KARAKORD_STT_ELEVENLABS_DIARIZE: boolFromEnv.default(false),
   KARAKORD_STT_LANGUAGE: z.string().default('es'),
   // --- STT en streaming (opcional, local) ---
-  KARAKORD_STT_STREAMING_PROVIDER: z.enum(['none', 'vosk', 'sherpa']).default('none'),
+  KARAKORD_STT_STREAMING_PROVIDER: z.enum(['none', 'vosk', 'sherpa', 'elevenlabs']).default('none'),
+  KARAKORD_STT_ELEVENLABS_LIVE_MODEL: z.string().default('scribe_v3_live'),
+  // El modelo predice cuándo terminó de hablar la persona.
+  KARAKORD_STT_ELEVENLABS_TURN_PREDICTION: boolFromEnv.default(true),
   KARAKORD_STT_VOSK_URL: z.string().default('127.0.0.1:2700'),
   KARAKORD_STT_STREAMING_URL: z.string().default('127.0.0.1:2700'),
   KARAKORD_STT_STREAMING_MIN_CONFIDENCE: numberFromEnv(0.45).pipe(z.number().max(1)),
@@ -430,7 +433,9 @@ export interface SttConfig {
   readonly elevenLabsKeyterms?: boolean;
   readonly elevenLabsDiarize?: boolean;
   readonly language: string;
-  readonly streamingProvider?: 'none' | 'vosk' | 'sherpa';
+  readonly streamingProvider?: 'none' | 'vosk' | 'sherpa' | 'elevenlabs';
+  readonly elevenLabsLiveModel?: string;
+  readonly elevenLabsTurnPrediction?: boolean;
   readonly voskUrl?: string;
   readonly streamingUrl?: string;
   readonly streamingMinConfidence?: number;
@@ -801,6 +806,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       elevenLabsDiarize: raw.KARAKORD_STT_ELEVENLABS_DIARIZE,
       language: raw.KARAKORD_STT_LANGUAGE,
       streamingProvider: raw.KARAKORD_STT_STREAMING_PROVIDER,
+      elevenLabsLiveModel: raw.KARAKORD_STT_ELEVENLABS_LIVE_MODEL,
+      elevenLabsTurnPrediction: raw.KARAKORD_STT_ELEVENLABS_TURN_PREDICTION,
       voskUrl: raw.KARAKORD_STT_VOSK_URL,
       streamingUrl: raw.KARAKORD_STT_STREAMING_URL,
       streamingMinConfidence: raw.KARAKORD_STT_STREAMING_MIN_CONFIDENCE,

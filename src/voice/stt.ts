@@ -3,7 +3,8 @@ import { basename } from 'node:path';
 import type { SttConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import { runCommand, type CommandRunner } from './process.js';
-import { StreamingSttSession } from './streamingStt.js';
+import { StreamingSttSession, type LiveSttSession } from './streamingStt.js';
+import { ElevenLabsLiveSession, type LiveSocket } from './elevenLabsLive.js';
 
 export interface SttResult {
   text: string;
@@ -106,9 +107,13 @@ export interface SttServiceOptions {
   ffmpegBin?: string;
   /** Desactiva la compresión (tests o entornos sin ffmpeg). */
   compactAudio?: boolean;
+  /** Fábrica de WebSocket para el tiempo real de ElevenLabs (pruebas). */
+  createLiveSocket?: (url: string, headers: Record<string, string>) => LiveSocket;
 }
 
 export class SttService {
+  private liveFailures = 0;
+  private liveDisabledUntil = 0;
   private readonly fetchImpl: typeof fetch;
   private readonly runner: CommandRunner;
   private readonly ffmpegBin: string;
@@ -128,6 +133,9 @@ export class SttService {
   /** Hay un STT local en streaming configurado y listo para usarse. */
   get streamingEnabled(): boolean {
     const config = this.options.getConfig();
+    if (config.streamingProvider === 'elevenlabs') {
+      return Boolean(config.elevenLabsApiKey) && Date.now() >= this.liveDisabledUntil;
+    }
     return (
       (config.streamingProvider === 'vosk' || config.streamingProvider === 'sherpa') &&
       ((config.streamingUrl ?? config.voskUrl ?? '').trim().length > 0)
@@ -136,10 +144,27 @@ export class SttService {
 
   /** Abre una sesión de STT en streaming por utterance. */
   openStream(
-    options: { onPartial?: (text: string) => void; hotwords?: string } = {},
-  ): StreamingSttSession | null {
+    options: {
+      onPartial?: (text: string) => void;
+      hotwords?: string;
+      keyterms?: readonly string[];
+    } = {},
+  ): LiveSttSession | null {
     if (!this.streamingEnabled) return null;
     const config = this.options.getConfig();
+    if (config.streamingProvider === 'elevenlabs') {
+      return new ElevenLabsLiveSession({
+        apiKey: config.elevenLabsApiKey ?? '',
+        model: config.elevenLabsLiveModel || 'scribe_v3_live',
+        ...(scribeLanguage(config.language) ? { language: scribeLanguage(config.language) } : {}),
+        keyterms: config.elevenLabsKeyterms === false ? [] : (options.keyterms ?? []),
+        turnPrediction: config.elevenLabsTurnPrediction !== false,
+        timeoutMs: config.streamingTimeoutMs ?? 1500,
+        ...(options.onPartial ? { onPartial: options.onPartial } : {}),
+        onFailure: (reason) => this.noteLiveFailure(reason),
+        ...(this.options.createLiveSocket ? { createSocket: this.options.createLiveSocket } : {}),
+      });
+    }
     return new StreamingSttSession({
       url: config.streamingUrl ?? config.voskUrl ?? '127.0.0.1:2700',
       timeoutMs: config.streamingTimeoutMs ?? 1500,
@@ -150,6 +175,26 @@ export class SttService {
         ? { hotwords: options.hotwords.trim() }
         : {}),
     });
+  }
+
+  /**
+   * Tras varios fallos seguidos del tiempo real (clave, cuota, red) se deja de
+   * intentar un rato: cada intento fallido retrasa la respuesta.
+   */
+  private noteLiveFailure(reason: string): void {
+    this.liveFailures += 1;
+    if (this.liveFailures < 3) return;
+    this.liveFailures = 0;
+    this.liveDisabledUntil = Date.now() + 5 * 60_000;
+    this.options.logger.warn(
+      { reason },
+      'STT en tiempo real de ElevenLabs desactivado 5 minutos; se usa el STT por lotes',
+    );
+  }
+
+  /** Un resultado válido del tiempo real borra la cuenta de fallos. */
+  noteLiveSuccess(): void {
+    this.liveFailures = 0;
   }
 
   async transcribe(wavPath: string, options: TranscribeOptions = {}): Promise<SttResult> {

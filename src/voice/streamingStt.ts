@@ -26,6 +26,15 @@ export interface StreamingSttResult {
   confidence: number;
   latencyMs: number;
   provider: string;
+  /** El reconocedor predijo que la persona terminó su turno. */
+  turnComplete?: boolean;
+}
+
+/** Forma común de una sesión de STT en vivo, sea local o de ElevenLabs. */
+export interface LiveSttSession {
+  write(pcm48Stereo: Buffer): void;
+  finish(timeoutMs?: number): Promise<StreamingSttResult | null>;
+  cancel(): void;
 }
 
 interface VoskWord {

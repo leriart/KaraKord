@@ -1365,6 +1365,7 @@ export class VoiceManager {
     const liveStt = this.deps.stt.streamingEnabled
       ? this.deps.stt.openStream({
           ...(hotwords ? { hotwords } : {}),
+          keyterms: this.voiceKeyterms(session, userId),
           onPartial: (text: string) => {
             session.bargePartial?.set(userId, text);
             this.deps.logger.debug(
@@ -1658,7 +1659,8 @@ export class VoiceManager {
     // Si el parcial ya pide una herramienta, no se especula: la respuesta
     // necesita el turno completo y los resultados. En charla casual sí.
     if (this.agent && looksLikeVoiceToolRequest(clean)) return;
-    if (this.deps.config.stt.streamingProvider !== 'sherpa') return;
+    const liveProvider = this.deps.config.stt.streamingProvider;
+    if (liveProvider !== 'sherpa' && liveProvider !== 'elevenlabs') return;
     // Sherpa suele devolver parciales sin puntuación. Esperar el signo final
     // hacía que la respuesta especulativa casi nunca arrancara; con 7+ caracteres
     // ya hay contexto suficiente para adelantar el LLM y descartarlo si cambia.
@@ -2053,6 +2055,7 @@ export class VoiceManager {
       );
       let transcript: SttResult;
       if (streamingUsable && live && (!preferBatchFinal || fastFinalEligible)) {
+        if (live.provider === 'elevenlabs-live') this.deps.stt.noteLiveSuccess();
         transcript = {
           text: live.text,
           language: this.deps.config.stt.language,
@@ -2333,7 +2336,10 @@ export class VoiceManager {
           'Smart Turn',
         );
       }
-      const smartComplete = Boolean(smartTurn?.complete && smartTurn.probability >= 0.65);
+      // El reconocedor en vivo también puede decir que la persona terminó.
+      const smartComplete =
+        Boolean(smartTurn?.complete && smartTurn.probability >= 0.65) ||
+        liveTranscript?.turnComplete === true;
       const quietMs = smartComplete
         ? 200
         : streamingTranscript
