@@ -194,6 +194,9 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_FLUX2_SAMPLER: z.string().default('euler'),
   KARAKORD_IMAGE_LOCAL_FLUX2_SCHEDULER: z.string().default('beta'),
   KARAKORD_IMAGE_LOCAL_FLUX2_CFG: z.coerce.number().min(1).max(10).default(4.5),
+  KARAKORD_IMAGE_LOCAL_FLUX2_NSFW_MODEL: z.string().default(''),
+  KARAKORD_IMAGE_LOCAL_FLUX2_LORA: z.string().default(''),
+  KARAKORD_IMAGE_LOCAL_FLUX2_LORA_STRENGTH: z.coerce.number().min(0).max(2).default(1),
   KARAKORD_IMAGE_LOCAL_HIRES: boolFromEnv.default(true),
   KARAKORD_IMAGE_LOCAL_HIRES_SCALE: z.coerce.number().min(1).max(2).default(1.35),
   KARAKORD_IMAGE_LOCAL_HIRES_DENOISE: z.coerce.number().min(0.1).max(0.9).default(0.42),
@@ -378,6 +381,11 @@ export interface ImageConfig {
   readonly localFlux2Sampler: string;
   readonly localFlux2Scheduler: string;
   readonly localFlux2Cfg: number;
+  /** LoRA opcional para FLUX.2 (p. ej. el que desbloquea contenido adulto). */
+  /** Modelo NSFW alternativo para FLUX.2 (fine-tune sin el sesgo de seguridad). */
+  readonly localFlux2NsfwModel: string;
+  readonly localFlux2Lora: string;
+  readonly localFlux2LoraStrength: number;
   readonly localHires: boolean;
   readonly localHiresScale: number;
   readonly localHiresDenoise: number;
@@ -712,6 +720,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       localFlux2Sampler: raw.KARAKORD_IMAGE_LOCAL_FLUX2_SAMPLER,
       localFlux2Scheduler: raw.KARAKORD_IMAGE_LOCAL_FLUX2_SCHEDULER,
       localFlux2Cfg: raw.KARAKORD_IMAGE_LOCAL_FLUX2_CFG,
+      localFlux2NsfwModel: raw.KARAKORD_IMAGE_LOCAL_FLUX2_NSFW_MODEL,
+      localFlux2Lora: raw.KARAKORD_IMAGE_LOCAL_FLUX2_LORA,
+      localFlux2LoraStrength: raw.KARAKORD_IMAGE_LOCAL_FLUX2_LORA_STRENGTH,
       localHires: raw.KARAKORD_IMAGE_LOCAL_HIRES,
       localHiresScale: raw.KARAKORD_IMAGE_LOCAL_HIRES_SCALE,
       localHiresDenoise: raw.KARAKORD_IMAGE_LOCAL_HIRES_DENOISE,

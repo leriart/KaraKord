@@ -49,7 +49,7 @@ export class ComfyUiClient {
   async generate(
     prompt: string,
     references: LocalReference[] = [],
-    engineOverride?: 'flux2' | 'sdxl' | 'kontext' | 'qwen',
+    engineOverride?: 'flux2' | 'flux2-nsfw' | 'sdxl' | 'kontext' | 'qwen',
   ): Promise<LocalImageResult> {
     const config = this.getConfig();
     if (!config.localEnabled) throw new Error('generación local desactivada');
@@ -81,7 +81,14 @@ export class ComfyUiClient {
           ? this.sdxlWorkflow(prompt, config, uploaded)
           : engine === 'flux2'
             ? this.flux2Workflow(prompt, config, uploaded)
-            : this.kontextWorkflow(prompt, config, uploaded);
+            : engine === 'flux2-nsfw'
+              ? this.flux2Workflow(
+                  prompt,
+                  config,
+                  uploaded,
+                  config.localFlux2NsfwModel || config.localFlux2Model,
+                )
+              : this.kontextWorkflow(prompt, config, uploaded);
     return this.runWorkflow(base, config, workflow);
   }
 
@@ -216,14 +223,18 @@ export class ComfyUiClient {
   private flux2Workflow(
     prompt: string,
     config: ImageConfig,
-    referenceImages: string[] = [],
+    uploaded: string[] = [],
+    modelOverride?: string,
   ): Record<string, ComfyWorkflowNode> {
     const negative = config.negativePrompt;
 
     const nodes: Record<string, ComfyWorkflowNode> = {
       '1': {
         class_type: 'UNETLoader',
-        inputs: { unet_name: config.localFlux2Model, weight_dtype: 'default' },
+        inputs: {
+          unet_name: modelOverride ?? config.localFlux2Model,
+          weight_dtype: 'default',
+        },
       },
       '2': {
         class_type: 'CLIPLoader',
@@ -243,7 +254,7 @@ export class ComfyUiClient {
 
     // Referencias por ReferenceLatent: verificado que FLUX.2 las aplica.
     let positiveRef: [string, number] = ['4', 0];
-    referenceImages.forEach((image, index) => {
+    uploaded.forEach((image, index) => {
       const loadId = `4${index}`;
       const encId = `5${index}`;
       const refId = `6${index}`;
@@ -256,6 +267,20 @@ export class ComfyUiClient {
       positiveRef = [refId, 0];
     });
 
+    // LoRA opcional: se aplica al modelo antes de muestrear.
+    let modelRef: [string, number] = ['1', 0];
+    if (config.localFlux2Lora.trim()) {
+      nodes['7'] = {
+        class_type: 'LoraLoaderModelOnly',
+        inputs: {
+          model: ['1', 0],
+          lora_name: config.localFlux2Lora.trim(),
+          strength_model: config.localFlux2LoraStrength,
+        },
+      };
+      modelRef = ['7', 0];
+    }
+
     nodes['30'] = {
       class_type: 'KSampler',
       inputs: {
@@ -265,7 +290,7 @@ export class ComfyUiClient {
         sampler_name: config.localFlux2Sampler,
         scheduler: config.localFlux2Scheduler,
         denoise: 1,
-        model: ['1', 0],
+        model: modelRef,
         positive: positiveRef,
         negative: ['5', 0],
         latent_image: ['6', 0],

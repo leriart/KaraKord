@@ -317,7 +317,7 @@ export class AgentService implements AgentToolPort {
       force: true,
       // Y la entrega no depende de que el modelo decida enviarla.
       autoDeliver: true,
-      ...(input.nsfw ? { engineOverride: 'sdxl' as const } : {}),
+      ...(input.nsfw ? { engineOverride: 'flux2-nsfw' as const } : {}),
     });
   }
 

@@ -41,7 +41,7 @@ export interface ImageGenerationRequest {
   /** Entregar el resultado sin pasar por el modelo de texto. */
   autoDeliver?: boolean;
   /** Forzar un motor concreto (p. ej. SDXL para contenido adulto). */
-  engineOverride?: 'flux2' | 'sdxl' | 'kontext' | 'qwen';
+  engineOverride?: 'flux2' | 'flux2-nsfw' | 'sdxl' | 'kontext' | 'qwen';
 }
 
 export interface ImageGenerationResult {
@@ -362,7 +362,7 @@ export class ImageGenerationService {
     config: ImageConfig,
     prompt: string,
     references: Array<{ mime: string; base64: string }>,
-    engineOverride?: 'flux2' | 'sdxl' | 'kontext' | 'qwen',
+    engineOverride?: 'flux2' | 'flux2-nsfw' | 'sdxl' | 'kontext' | 'qwen',
   ): Promise<{ data: { bytes: Buffer; contentType: string; url?: string }; model: string }> {
     const client = new ComfyUiClient(() => config, { logger: this.deps.logger, fetchImpl: this.fetchImpl });
     // Las referencias se mandan de verdad a ComfyUI (IPAdapter), no solo
