@@ -38,6 +38,8 @@ import {
   type FactPredicate,
 } from '../memory/facts.js';
 import { extractCommitments, extractConsentHints, extractProfileHints } from '../human/signals.js';
+import { collectImageParts } from '../actions/vision.js';
+import { describeReferenceAppearance } from '../actions/imagePrompt.js';
 import { relationshipDelta } from '../human/feedback.js';
 import { estimateEnergy, moodForEnergy } from '../human/mood.js';
 import { shouldLateReply } from '../human/rhythm.js';
@@ -451,10 +453,56 @@ export async function handleMessageCreate(
     );
     return;
   }
-  // Bypass determinista: un pedido adulto del owner no pasa por el modelo de
-  // texto, que se niega por alineamiento aunque la herramienta sí pueda.
+  // Comando avanzado: solo el owner, solo por MD.
   const ownerId = message.author.id;
   const esOwner = settings.access.ownerUsers.includes(ownerId);
+  const avanzado = esOwner && isDM ? parseAdvancedCommand(message.content) : null;
+  if (avanzado && deps.agent) {
+    const imagenes: Array<{ mime: string; base64: string }> = [];
+    if (message.attachments.size > 0 && deps.brain) {
+      const recogidas = await collectImageParts(message, {
+        ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+        maxImages: 4,
+      });
+      for (const part of recogidas.parts) {
+        if (part.type === 'image') imagenes.push({ mime: part.mimeType, base64: part.data });
+      }
+    }
+    let apariencia: string | null = null;
+    if (imagenes.length > 0 && deps.brain) {
+      apariencia = await describeReferenceAppearance({
+        brain: deps.brain,
+        logger: deps.logger,
+        references: imagenes,
+      });
+    }
+    const partes = [apariencia, avanzado.prompt].filter((t): t is string => Boolean(t && t.trim()));
+    const promptFinal = partes.join('. ');
+    if (promptFinal.trim().length > 0) {
+      const job = deps.agent.forceDraw({
+        prompt: promptFinal.slice(0, 1_200),
+        channelId: message.channelId,
+        userId: ownerId,
+      });
+      if (job) {
+        const resumen = [
+          avanzado.nsfw ? 'modo NSFW' : 'modo seguro',
+          imagenes.length > 0 ? `${imagenes.length} referencia(s)` : 'sin referencias',
+          apariencia ? 'apariencia extraída' : 'sin apariencia',
+        ].join(' · ');
+        await message
+          .reply(`Advanced: ${resumen}. Lo estoy dibujando, te lo mando cuando salga.`)
+          .catch(() => undefined);
+        deps.logger.info({ jobId: job.id, nsfw: avanzado.nsfw, refs: imagenes.length }, 'Comando advanced');
+        return;
+      }
+    }
+    await message.reply('Advanced: necesito un prompt o al menos una imagen de referencia.').catch(() => undefined);
+    return;
+  }
+
+  // Bypass determinista: un pedido adulto del owner no pasa por el modelo de
+  // texto, que se niega por alineamiento aunque la herramienta sí pueda.
   const pedidoAdulto = esOwner && isDM ? detectAdultDrawRequest(message.content) : null;
   if (pedidoAdulto && deps.agent) {
     const job = deps.agent.forceDraw({
@@ -1917,4 +1965,23 @@ function detectAdultDrawRequest(text: string): string | null {
   const adulto = /\b(nsfw|expl[ií]cit\w*|desnud\w*|er[oó]tic\w*|porn\w*|sexual|sin ropa|sin nada)\b/i.test(text);
   if (!pideDibujo || !adulto) return null;
   return text.replace(/\s+/g, ' ').trim().slice(0, 1_200);
+}
+
+/**
+ * Comando `advanced` (solo owner, solo MD). Sintaxis:
+ *   advanced [nsfw|sfw] <prompt>
+ * Las imágenes adjuntas se usan como referencia de apariencia.
+ */
+function parseAdvancedCommand(text: string): { nsfw: boolean; prompt: string } | null {
+  const match = /^\s*(?:!|\/)?advanced\b([\s\S]*)$/i.exec(text ?? '');
+  if (!match) return null;
+  let resto = (match[1] ?? '').trim();
+  let nsfw = false;
+  const flag = /^\s*(nsfw|sfw)\b[\s:,-]*/i.exec(resto);
+  if (flag) {
+    nsfw = (flag[1] ?? '').toLowerCase() === 'nsfw';
+    resto = resto.slice(flag[0].length).trim();
+  }
+  resto = resto.replace(/^[:,-]+\s*/, '').trim();
+  return { nsfw, prompt: resto };
 }

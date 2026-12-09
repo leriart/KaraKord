@@ -77,3 +77,53 @@ export async function composeImagePrompt(input: ComposeImagePromptInput): Promis
     return null;
   }
 }
+
+const APPEARANCE_SYSTEM = `Eres director de arte. Miras imágenes de referencia de un personaje y
+describes SOLO su apariencia física para que otra IA lo dibuje con consistencia.
+
+Incluye: edad aparente (adulto joven/adulto), complexión, altura relativa, color y forma del pelo,
+color y forma de los ojos, rasgos faciales distintivos, marcas o cicatrices, y la ropa si es
+característica del personaje.
+
+Reglas:
+- No describas la pose, el encuadre ni el fondo de la referencia.
+- No inventes: si algo no se ve, omítelo.
+- Una sola frase en inglés, máximo 90 palabras.
+- Nunca menciones artistas, marcas ni texto de la imagen.`;
+
+/** Extrae la apariencia de un personaje a partir de imágenes de referencia. */
+export async function describeReferenceAppearance(input: {
+  brain: Brain;
+  logger: Logger;
+  references: PromptReference[];
+}): Promise<string | null> {
+  const { brain, logger, references } = input;
+  if (references.length === 0) return null;
+  try {
+    const parts = [
+      { type: 'text' as const, text: 'Describe la apariencia de este personaje.' },
+      ...references.slice(0, 4).map((reference) => ({
+        type: 'image' as const,
+        mimeType: reference.mime,
+        data: reference.base64,
+      })),
+    ];
+    const reply = await brain.chat({
+      sessionKey: 'karakord:image-appearance',
+      messages: [
+        { role: 'system', content: APPEARANCE_SYSTEM },
+        { role: 'user', content: 'Describe la apariencia del personaje.', parts },
+      ],
+      maxTokens: 1_500,
+      temperature: 0.3,
+      maxRetries: 1,
+      timeoutMs: 30_000,
+    });
+    const text = reply.text.replace(/\s+/g, ' ').trim();
+    if (text.length < 15) return null;
+    return text.slice(0, 700);
+  } catch (error) {
+    logger.warn({ err: error }, 'No se pudo extraer la apariencia de las referencias');
+    return null;
+  }
+}
