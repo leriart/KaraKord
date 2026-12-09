@@ -2056,7 +2056,7 @@ async function renderModels(main) {
         </div>
         <span class="badge ${copilotConnected ? 'good' : 'warn'}">${copilotConnected ? 'Conectado' : 'Sin conectar'}</span>
       </div>
-      <div class="notice warn">${icon('alert')}<span>GitHub Copilot no ofrece una API pública para bots. Esta conexión usa tu suscripción personal y GitHub podría considerarlo fuera de sus términos. Úsalo bajo tu responsabilidad. No genera imágenes.</span></div>
+      <div class="notice warn">${icon('alert')}<span>GitHub Copilot no ofrece una API pública para bots. Esta conexión usa tu suscripción personal y GitHub podría considerarlo fuera de sus términos. Úsalo bajo tu responsabilidad. La generación de imágenes está en vista previa, consume créditos de IA aparte y no está en los planes Free ni Student.</span></div>
       ${copilotBody}
     </div>`;
 

@@ -110,7 +110,7 @@ describe('catálogo de proveedores y modelos', () => {
     expect(copilot).toBeDefined();
     expect(copilot?.api).toBe('copilot');
     expect(copilot?.auth).toBe('device');
-    expect(copilot?.kinds).toEqual(['chat']);
+    expect(copilot?.kinds).toEqual(['chat', 'image']);
   });
 
   it('modelsFor filtra por proveedor y tipo', () => {

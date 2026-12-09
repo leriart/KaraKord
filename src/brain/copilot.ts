@@ -706,3 +706,38 @@ function emptyUsage(): ChatUsage {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
+
+/**
+ * Credenciales de Copilot para peticiones que no son de chat (por ejemplo la
+ * generación de imágenes): canjea el token OAuth por el token corto, lo cachea
+ * y devuelve las cabeceras que la API espera. Nunca expone el token OAuth.
+ */
+export class CopilotAuth {
+  private cached: CopilotToken | null = null;
+  private refreshing: Promise<CopilotToken> | null = null;
+
+  constructor(
+    private readonly githubToken: string,
+    private readonly options: CopilotNetOptions = {},
+  ) {}
+
+  async headers(): Promise<Record<string, string>> {
+    if (!this.githubToken) throw new Error('Falta conectar GitHub Copilot');
+    if (!this.cached || this.cached.expiresAtMs - TOKEN_REFRESH_MARGIN_MS <= Date.now()) {
+      this.refreshing ??= exchangeCopilotToken(this.githubToken, {
+        ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
+      }).finally(() => {
+        this.refreshing = null;
+      });
+      this.cached = await this.refreshing;
+    }
+    return {
+      authorization: `Bearer ${this.cached.token}`,
+      'copilot-integration-id': INTEGRATION_ID,
+      'editor-version': EDITOR_VERSION,
+      'editor-plugin-version': EDITOR_PLUGIN_VERSION,
+      'user-agent': USER_AGENT,
+      'x-initiator': 'agent',
+    };
+  }
+}

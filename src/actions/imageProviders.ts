@@ -23,6 +23,11 @@ export interface CloudImageTarget {
   baseUrl: string;
   apiKey?: string;
   model: string;
+  /**
+   * Cabeceras de autenticación calculadas en cada petición. Sustituyen a la
+   * clave fija cuando el proveedor usa tokens de corta vida (GitHub Copilot).
+   */
+  resolveHeaders?: () => Promise<Record<string, string>>;
 }
 
 export interface CloudImageRequest {
@@ -101,6 +106,7 @@ export async function generateCloudImage(
 
   try {
     const prepared = prepareRequest(style, target, request);
+    if (target.resolveHeaders) Object.assign(prepared.headers, await target.resolveHeaders());
     const response = await fetchImpl(prepared.url, {
       method: 'POST',
       headers: prepared.headers,

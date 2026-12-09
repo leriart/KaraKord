@@ -256,7 +256,7 @@ Consulta `.env.example` para la lista completa y los valores por defecto.
 
 En la pestaña **Modelos** del dashboard se conectan proveedores (DeepSeek, OpenAI, Anthropic, Google, xAI, Mistral, Groq, OpenRouter, Together, Fireworks, Cerebras, Perplexity, Cohere, Moonshot, MiniMax, Z.ai, Alibaba, NVIDIA, Hugging Face, Azure OpenAI, Ollama, LM Studio, OpenClaw y GitHub Copilot) y se asigna un modelo a cada tarea: conversar, decidir si participa, agente, ver imágenes, voz, resúmenes, extraer recuerdos y generar imágenes. Una tarea sin modelo asignado hereda la conexión principal.
 
-GitHub Copilot se conecta con un código de dispositivo y usa la suscripción personal del owner. No es una API pública para bots: GitHub podría considerarlo fuera de sus términos. No genera imágenes.
+GitHub Copilot se conecta con un código de dispositivo y usa la suscripción personal del owner. No es una API pública para bots: GitHub podría considerarlo fuera de sus términos. También puede generar imágenes (`gpt-image-2.5-flare`, en vista previa): se cobra aparte en créditos de IA y no está en los planes Free ni Student.
 
 ## Despliegue
 

@@ -14,6 +14,7 @@ import { backupDatabase } from './observability/backup.js';
 import { BrainRouter } from './brain/router.js';
 import { VisionSwitchBrain } from './brain/visionSwitch.js';
 import { providerSecretName } from './brain/roles.js';
+import { CopilotAuth } from './brain/copilot.js';
 import { providerFor } from './brain/catalog.js';
 import { EmotionService, detectEmotionSignals } from './human/emotions.js';
 import { OpinionStore } from './human/opinions.js';
@@ -142,6 +143,7 @@ async function main(): Promise<void> {
   const brain = new VisionSwitchBrain(replyRouter, visionRouter, visionAssigned);
   const agentBrain = new VisionSwitchBrain(agentRouter, visionRouter, visionAssigned);
   const voiceBrain = new VisionSwitchBrain(voiceRouter, visionRouter, visionAssigned);
+  let copilotImageAuth: { key: string; auth: CopilotAuth } | null = null;
   imageHooks.resolveCloudTarget = () => {
     const connections = settings.get().connections;
     const role = connections.roles.image;
@@ -155,6 +157,21 @@ async function main(): Promise<void> {
       apiKey = undefined;
     }
     if (!apiKey && provider.auth !== 'none') return null;
+    if (provider.api === 'copilot' && apiKey) {
+      // Copilot usa un token corto que se renueva: se reutiliza el mismo
+      // canjeador mientras no cambie la cuenta conectada.
+      if (copilotImageAuth?.key !== apiKey) {
+        copilotImageAuth = { key: apiKey, auth: new CopilotAuth(apiKey) };
+      }
+      const auth = copilotImageAuth.auth;
+      return {
+        providerId: provider.id,
+        baseUrl: connections.providers[provider.id]?.baseUrl || provider.baseUrl,
+        apiKey,
+        model: role.model,
+        resolveHeaders: () => auth.headers(),
+      };
+    }
     return {
       providerId: provider.id,
       baseUrl: connections.providers[provider.id]?.baseUrl || provider.baseUrl,

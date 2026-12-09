@@ -95,8 +95,10 @@ cuando está asignado (`src/brain/visionSwitch.ts`). El catálogo vive en
 GitHub Copilot (`src/brain/copilot.ts`) se conecta con código de dispositivo y
 usa la suscripción personal del owner: no es una API pública para bots y
 GitHub podría considerarlo fuera de sus términos. Se identifica con el cliente
-OAuth de un editor; se puede cambiar con `KARAKORD_COPILOT_CLIENT_ID`. No
-genera imágenes. Con el worker local de imágenes activo, este tiene prioridad
+OAuth de un editor; se puede cambiar con `KARAKORD_COPILOT_CLIENT_ID`. Puede
+generar imágenes con `gpt-image-2.5-flare` (vista previa de GitHub, cobrada
+aparte y no disponible en Free ni Student) por la ruta `/images/generations`
+de la misma API, que tampoco está documentada para terceros. Con el worker local de imágenes activo, este tiene prioridad
 sobre el rol `image`.
 
 `SettingsService.replace` existe para quitar claves de un registro, algo que
