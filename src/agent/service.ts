@@ -14,7 +14,7 @@ import {
   type User,
 } from 'discord.js';
 import { BrainError, type Brain, type ChatMessage, type ChatTool } from '../brain/types.js';import type { CostService } from '../observability/cost.js';
-import { HUMAN_CHAT_RULES } from '../brain/context.js';
+import { HUMAN_CHAT_RULES, formatClock } from '../brain/context.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { Logger } from '../logger.js';
 import type { MemoryStore } from '../memory/store.js';
@@ -194,6 +194,7 @@ Reglas:
 - No inventes recuerdos, acciones ni relaciones. Usa search_memory/get_person si necesitas contexto.
 - Para datos del servidor (quién dijo qué, miembros, canales, roles) usa search_server; no inventes esa información.
 - Para datos actuales, noticias, precios, versiones, resultados o cualquier cosa que pueda haber cambiado, usa web_search antes de opinar. Si la búsqueda falla o no hay resultados, dilo; no inventes.
+- El contexto incluye currentTime (hora local ya formateada), currentDate y currentYear. Para saber la hora usa siempre currentTime; nunca leas el campo now, que viene en UTC y NO es la hora de la persona. Si no hay currentTime, calcula la hora con timeZone, jamás con now.
 - El contexto incluye currentDate y currentYear. Para datos actuales, usa ese año en la consulta (por ejemplo "2026") y no asumas años anteriores. Si el usuario pide "hoy" o "actual", incluye la fecha/año actual.
 - Si el contexto trae voiceContext, es lo que se habló en un canal de voz público: úsalo con naturalidad si viene al caso, sin repetirlo literal ni mezclarlo con datos privados.
 - Si necesitas el detalle de un resultado, usa read_link con su URL.
@@ -695,6 +696,9 @@ export class AgentService implements AgentToolPort {
       year: 'numeric',
       timeZone,
     }).format(new Date(now));
+    // Hora legible en la zona del usuario. Sin esto el modelo solo ve el ISO
+    // en UTC y lo lee como si fuera la hora local.
+    const currentTime = formatClock(now, timeZone);
     const quoted = await this.quotedContext(event).catch(() => null);
     const voiceContext = event.userId
       ? this.deps.voice?.contextFor?.({
@@ -714,6 +718,7 @@ export class AgentService implements AgentToolPort {
       now: new Date(now).toISOString(),
       currentDate,
       currentYear,
+      currentTime,
       timeZone,
       bot: {
         name: (event.guildId ? this.deps.memory.getGuildPersona(event.guildId)?.name : undefined) ?? settings.identity.name,

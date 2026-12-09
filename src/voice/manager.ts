@@ -23,7 +23,7 @@ import {
   type ChatMessage,
   type ChatRequest,
 } from '../brain/types.js';
-import { buildDiscordMessages } from '../brain/context.js';
+import { buildDiscordMessages, formatClock } from '../brain/context.js';
 import type { AppConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import type { MemoryStore } from '../memory/store.js';
@@ -1761,6 +1761,7 @@ export class VoiceManager {
       role: 'system',
       content:
         (messages[0]?.content ?? '') +
+        `\nAhora son las ${formatClock(Date.now(), timeZone)}. Esa es tu hora local: úsala si mencionas la hora. No uses el reloj del servidor ni UTC.` +
         `\n${runtime.identity.name} está escuchando a ${authorName} en vivo y el texto puede estar incompleto. Si la idea ya se entiende, responde en una o dos frases cortas como en una llamada; si falta contexto, no inventes.`,
     };
     return this.deps.brain.chat({
