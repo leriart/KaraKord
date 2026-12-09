@@ -583,6 +583,21 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'forward_files',
+    description:
+      'Reenviar los archivos de un mensaje (imágenes, vídeos, documentos) a un canal o por MD a una persona autorizada. Úsalo cuando te pidan pasar algo que alguien te mandó.',
+    reply: true,
+    parameters: object(
+      {
+        messageId: string('Mensaje que tiene los archivos; por defecto el actual.'),
+        channelId: string('Canal destino; por defecto el actual.'),
+        recipientUserId: string('Persona a la que enviarlo por MD (debe estar autorizada).'),
+        note: string('Texto breve que acompaña al reenvío.'),
+      },
+      [],
+    ),
+  },
+  {
     name: 'send_media',
     description:
       'Enviar un GIF, un meme o un sticker del servidor al canal actual. GIF: kind="gif" y query. Meme: kind="meme", template de availableMemeTemplates, topText y bottomText. Sticker: kind="sticker" y stickerId o query de availableStickers. Úsalo también por decisión propia cuando un recurso exprese mejor la respuesta; no solo cuando te lo pidan.',

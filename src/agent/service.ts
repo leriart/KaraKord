@@ -234,6 +234,7 @@ Reglas:
 - Si el contexto trae el campo quoted, el mensaje citado marca a quién va dirigido: tu nombre puede ser solo el tema de la pregunta, no el destinatario. Decide si aportar, quedarte callada o responder de otra forma. Para citar un mensaje usa reply_message con messageId (y ping:true solo si de verdad quieres mencionar al autor).
 - Si el contexto trae addressedToOthers y no te mencionan, el mensaje va para otras personas: no lo trates como si fuera para ti. Si te mencionan junto a otros, responde solo la parte que te toca.
 - Si necesitas algo que no tienes (una foto, un dato, permiso, una referencia), pídeselo a la persona adecuada en vez de inventarlo. Puedes usar ask_owner para pedir ayuda al owner. No tienes que hacerlo todo sola: pedir ayuda también es parte de conversar.
+- Si te piden reenviar algo que alguien te mandó (una imagen, un archivo, un sticker), usa forward_files: puedes pasarlo al canal actual, a otro canal con channelId o por MD a alguien de la whitelist con recipientUserId. No digas que no puedes reenviar archivos.
 - Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
 - Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
 - El dibujo se hace en segundo plano y tarda minutos: draw_image te devuelve un jobId al instante. No esperes la imagen en ese turno y no inventes que ya está lista. Contesta algo breve y natural, como quien acaba de encargar algo.
@@ -572,6 +573,7 @@ export class AgentService implements AgentToolPort {
       return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
     }
     if (name === 'send_media') return settings.agent.allowMedia;
+    if (name === 'forward_files') return settings.agent.allowMedia;
     if (name === 'draw_image' || name === 'send_image') {
       // Disponibles solo con generación encendida.
       return Boolean(this.deps.image) && settings.humanity.actions.imageGeneration;
@@ -2443,6 +2445,55 @@ export class AgentService implements AgentToolPort {
           sent: true,
           ok: true,
           result: { imageId: record.id, messageId: sent.id, delivery: 'channel' },
+        };
+      }
+      case 'forward_files': {
+        if (!settings.agent.allowMedia) {
+          return { kind: 'read', value: { error: 'medios desactivados' } };
+        }
+        const sourceId = stringArg(args.messageId) ?? event.messageId;
+        if (!sourceId) return { kind: 'read', value: { error: 'falta messageId' } };
+        const source = await this.resolveTextChannel(event.channelId, event);
+        if (!source?.messages) return { kind: 'read', value: { error: 'canal no disponible' } };
+        const original = await source.messages.fetch(sourceId).catch(() => null);
+        if (!original) return { kind: 'read', value: { error: 'no encuentro ese mensaje' } };
+        const urls = new Set<string>();
+        for (const attachment of original.attachments.values()) urls.add(attachment.url);
+        for (const embed of original.embeds) {
+          const candidate = embed.image?.url ?? embed.thumbnail?.url;
+          if (candidate) urls.add(candidate);
+        }
+        for (const sticker of original.stickers.values()) {
+          if (sticker.url) urls.add(sticker.url);
+        }
+        const files = [...urls].slice(0, 10);
+        if (files.length === 0) {
+          return { kind: 'read', value: { error: 'ese mensaje no tiene archivos que reenviar' } };
+        }
+        const note = truncate(stringArg(args.note) ?? '', 400);
+        const recipient = idArg(args.recipientUserId);
+        if (recipient) {
+          if (!settings.access.dmWhitelist.includes(recipient)) {
+            return { kind: 'read', value: { error: 'esa persona no está autorizada para MD' } };
+          }
+          const user = await this.deps.client.users.fetch(recipient).catch(() => null);
+          if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
+          const sent = await user.send({ ...(note ? { content: note } : {}), files });
+          return {
+            kind: 'write',
+            sent: true,
+            ok: true,
+            result: { messageId: sent.id, delivery: 'dm', files: files.length },
+          };
+        }
+        const target = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
+        if (!target) return { kind: 'read', value: { error: 'canal no disponible' } };
+        const sent = await target.send({ ...(note ? { content: note } : {}), files });
+        return {
+          kind: 'write',
+          sent: true,
+          ok: true,
+          result: { messageId: sent.id, delivery: 'channel', files: files.length },
         };
       }
       case 'send_media': {
