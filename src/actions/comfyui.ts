@@ -237,7 +237,10 @@ export class ComfyUiClient {
         },
       },
       '2': {
-        class_type: 'CLIPLoader',
+        // Un encoder .gguf necesita el nodo de ComfyUI-GGUF.
+        class_type: config.localFlux2TextEncoder.endsWith('.gguf')
+          ? 'CLIPLoaderGGUF'
+          : 'CLIPLoader',
         inputs: { clip_name: config.localFlux2TextEncoder, type: 'flux2' },
       },
       '3': { class_type: 'VAELoader', inputs: { vae_name: config.localFlux2Vae } },
