@@ -116,6 +116,7 @@ permite auditar todo el frontend.
 | `GET /api/guild-persona?guildId=` | Persona efectiva y override por guild |
 | `GET /api/memory/search|facts|users|episodes` | Memoria (admin) |
 | `GET /api/gallery` | Galería de dibujos |
+| `GET /api/image-references`, `/api/image-references/:id` | Referencias fijas de imagen (owner) |
 | `GET /api/capabilities` | Capacidades, propuestas y ejecuciones |
 | `GET /api/voice` | Sesiones y proveedores |
 | `GET /api/dms` y `/api/dms/:channelId` | Conversaciones privadas en solo lectura |
@@ -150,6 +151,7 @@ permite auditar todo el frontend.
 | `POST /api/users`, `PATCH /api/users/:id` | owner |
 | `POST/DELETE /api/dms/allow` | admin/owner |
 | `POST /api/control/pause` | admin |
+| `POST /api/image-references`, `DELETE /api/image-references/:id` | owner |
 | `PUT`/`DELETE /api/providers/:id`, `POST /api/providers/:id/test` | admin |
 | `PUT /api/model-roles` | admin |
 | `POST /api/providers/copilot/device/start`, `/poll` | owner |

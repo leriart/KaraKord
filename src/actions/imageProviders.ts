@@ -93,8 +93,13 @@ export function imageApiStyleFor(providerId: string, _model: string): ImageApiSt
  * petición. `/images/generations` no las admite (las ediciones van por
  * `/images/edits` multipart), Imagen tampoco y Gemini/OpenRouter sí.
  */
-export function imageStyleAcceptsReferences(style: ImageApiStyle, model = ''): boolean {
-  if (style === 'openai-images') return false;
+export function imageStyleAcceptsReferences(
+  style: ImageApiStyle,
+  model = '',
+  providerId = '',
+): boolean {
+  // OpenAI y Copilot admiten referencias por `/images/edits`.
+  if (style === 'openai-images') return supportsImageEdits(providerId);
   if (style === 'gemini') return !/^imagen/i.test(model.trim().replace(/^models\//i, ''));
   return true;
 }
@@ -117,19 +122,27 @@ export async function generateCloudImage(
     if (auth) Object.assign(prepared.headers, auth.headers);
     // Copilot sirve las imágenes bajo /v1; se prueba también la ruta sin
     // versión por si la cuenta la expone así.
+    const references = (request.references ?? []).slice(0, MAX_EDIT_REFERENCES);
+    const edit =
+      style === 'openai-images' && references.length > 0 && supportsImageEdits(target.providerId)
+        ? editBody(effective, request, references)
+        : null;
+    const operation = edit ? 'edits' : 'generations';
     const urls =
       target.providerId.trim().toLowerCase() === 'copilot' && style === 'openai-images'
         ? [
-            endpointUrl(effective.baseUrl, 'v1/images/generations'),
-            endpointUrl(effective.baseUrl, 'images/generations'),
+            endpointUrl(effective.baseUrl, `v1/images/${operation}`),
+            endpointUrl(effective.baseUrl, `images/${operation}`),
           ]
-        : [prepared.url];
+        : [edit ? endpointUrl(effective.baseUrl, 'images/edits') : prepared.url];
+    // En multipart el límite lo pone `fetch`: no se fija content-type a mano.
+    if (edit && !edit.json) delete prepared.headers['content-type'];
     let response: Response | undefined;
     for (const url of urls) {
       response = await fetchImpl(url, {
         method: 'POST',
         headers: prepared.headers,
-        body: JSON.stringify(prepared.body),
+        body: edit ? edit.body : JSON.stringify(prepared.body),
         signal,
       });
       if (response.status !== 404) break;
@@ -171,6 +184,52 @@ interface PreparedRequest {
   url: string;
   headers: Record<string, string>;
   body: Record<string, unknown>;
+}
+
+const MAX_EDIT_REFERENCES = 4;
+
+/** Proveedores con el formato de OpenAI que aceptan imágenes de entrada. */
+function supportsImageEdits(providerId: string): boolean {
+  const provider = providerId.trim().toLowerCase();
+  return provider === 'openai' || provider === 'copilot';
+}
+
+/**
+ * Cuerpo de `/images/edits`. Copilot lo recibe en JSON con las imágenes como
+ * data URL; OpenAI lo exige en multipart con un archivo por referencia.
+ */
+function editBody(
+  target: CloudImageTarget,
+  request: CloudImageRequest,
+  references: Array<{ mime: string; base64: string }>,
+): { body: string | FormData; json: boolean } {
+  if (target.providerId.trim().toLowerCase() === 'copilot') {
+    return {
+      json: true,
+      body: JSON.stringify({
+        model: target.model,
+        prompt: request.prompt,
+        n: 1,
+        ...(request.size ? { size: request.size } : {}),
+        images: references.map((reference) => ({
+          image_url: `data:${reference.mime};base64,${reference.base64}`,
+        })),
+      }),
+    };
+  }
+  const form = new FormData();
+  form.set('model', target.model);
+  form.set('prompt', request.prompt);
+  if (request.size) form.set('size', request.size);
+  references.forEach((reference, index) => {
+    const extension = reference.mime === 'image/png' ? 'png' : reference.mime === 'image/webp' ? 'webp' : 'jpg';
+    form.append(
+      'image[]',
+      new Blob([Buffer.from(reference.base64, 'base64')], { type: reference.mime }),
+      `referencia-${index + 1}.${extension}`,
+    );
+  });
+  return { json: false, body: form };
 }
 
 function prepareRequest(
@@ -395,7 +454,7 @@ function decodeBase64Image(value: string): { mime: string; data: Buffer } {
 }
 
 /** Detecta el tipo real por firma de bytes; la cabecera del proveedor no basta. */
-function sniffImageMime(data: Buffer): string | null {
+export function sniffImageMime(data: Buffer): string | null {
   if (
     data.length >= 8 &&
     data[0] === 0x89 &&

@@ -1154,13 +1154,21 @@ async function renderGallery(main) {
     main.innerHTML = `<div class="panel"><div class="notice error">${esc(error.message)}</div></div>`;
     return;
   }
+  const isOwner = state.user?.role === 'owner';
+  const refsSlot = isOwner ? '<div id="image-references-slot"></div>' : '';
+  const paintReferences = async () => {
+    const slot = document.getElementById('image-references-slot');
+    if (slot) await renderImageReferences(slot);
+  };
   if (!data.enabled) {
-    main.innerHTML = '<div class="panel"><h2>Galería</h2><p class="hint">La generación de dibujos está apagada.</p></div>';
+    main.innerHTML = `<div class="panel"><h2>Galería</h2><p class="hint">La generación de dibujos está apagada.</p></div>${refsSlot}`;
+    await paintReferences();
     return;
   }
   const items = data.items ?? [];
   if (items.length === 0) {
-    main.innerHTML = '<div class="panel"><h2>Galería</h2><div class="empty">Todavía no hay dibujos.</div></div>';
+    main.innerHTML = `<div class="panel"><h2>Galería</h2><div class="empty">Todavía no hay dibujos.</div></div>${refsSlot}`;
+    await paintReferences();
     return;
   }
   main.innerHTML = `
@@ -1187,7 +1195,7 @@ async function renderGallery(main) {
             </figcaption>
           </figure>`).join('')}
       </div>
-    </div>`;
+    </div>${refsSlot}`;
 
   const search = document.getElementById('gallery-q');
   if (search) {
@@ -1228,6 +1236,71 @@ async function renderGallery(main) {
       });
       document.body.appendChild(box);
     });
+  });
+
+  await paintReferences();
+}
+
+function imageReferencesMarkup(data) {
+  const references = Array.isArray(data?.references) ? data.references : [];
+  const max = Number(data?.max) > 0 ? Number(data.max) : 8;
+  const enabled = data?.enabled !== false;
+  const full = references.length >= max;
+  const grid = references.length
+    ? `<div class="ref-grid">
+        ${references.map((reference) => `
+          <figure class="ref-card">
+            <img loading="lazy" src="/api/image-references/${encodeURIComponent(reference.id)}" alt="Referencia: ${esc(reference.name)}" />
+            <figcaption class="ref-body">
+              <span class="ref-name" title="${esc(reference.name)}">${esc(reference.name)}</span>
+              <span class="hint">${esc(fmtBytes(reference.bytes))}</span>
+              <button class="btn small danger" type="button" data-action="image-ref-remove" data-id="${esc(reference.id)}">${icon('trash')} Quitar</button>
+            </figcaption>
+          </figure>`).join('')}
+      </div>`
+    : '<div class="empty">Todavía no hay imágenes de referencia.</div>';
+  const upload = enabled
+    ? `<form class="ref-upload" data-form="image-ref-upload">
+        <label class="field"><span>Archivo (PNG, JPEG o WEBP, hasta 8 MB)</span><input type="file" name="file" accept="image/png,image/jpeg,image/webp" required ${full ? 'disabled' : ''} /></label>
+        <label class="field"><span>Nombre (opcional)</span><input type="text" name="name" maxlength="120" placeholder="Se toma el nombre del archivo" ${full ? 'disabled' : ''} /></label>
+        <div class="ref-upload-actions">
+          <button class="btn primary" type="submit" ${full ? 'disabled' : ''}>Subir referencia</button>
+          <span class="hint">${full ? 'Has alcanzado el máximo de imágenes. Quita una para subir otra.' : 'Se guarda en este servidor y se usa en los próximos dibujos.'}</span>
+        </div>
+      </form>`
+    : '';
+  return `<div class="panel">
+      <h2>Imágenes de referencia</h2>
+      <p class="hint">Estas imágenes acompañan a cada dibujo para que salga fiel a la apariencia y al estilo que quieres. También se usan como referencia las imágenes que adjuntes en el mensaje donde pides el dibujo.</p>
+      <p class="hint">Se envían al proveedor de imágenes elegido en Modelos.</p>
+      ${enabled ? '' : `<div class="notice warn">${icon('alert')}<span>La generación de imágenes no está disponible. Actívala en Humanidad → Acciones y configura un proveedor de imágenes en Modelos.</span></div>`}
+      <div class="ref-head"><span class="badge">${references.length} de ${max}</span></div>
+      ${grid}
+      ${upload}
+    </div>`;
+}
+
+async function renderImageReferences(slot) {
+  if (!slot || state.user?.role !== 'owner') return;
+  slot.innerHTML = '<div class="panel"><div class="empty">Cargando imágenes de referencia…</div></div>';
+  try {
+    const data = await api('/api/image-references');
+    if (!slot.isConnected) return;
+    slot.innerHTML = imageReferencesMarkup(data);
+  } catch (error) {
+    if (slot.isConnected) {
+      slot.innerHTML = `<div class="panel"><h2>Imágenes de referencia</h2><div class="notice error">${esc(error.message)}</div></div>`;
+    }
+    flash(error.message, 'error');
+  }
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('No se pudo leer la imagen.'));
+    reader.readAsDataURL(file);
   });
 }
 
@@ -2461,6 +2534,15 @@ async function renderHumanity(main) {
           <label class="check"><input data-path="humanity.actions.linkReading" data-kind="bool" type="checkbox" ${h.actions.linkReading ? 'checked' : ''} /> Leer enlaces compartidos</label>
           <label class="check"><input data-path="humanity.actions.attachments" data-kind="bool" type="checkbox" ${h.actions.attachments ? 'checked' : ''} /> Adjuntos salientes</label>
           <label class="check"><input data-path="humanity.actions.imageGeneration" data-kind="bool" type="checkbox" ${h.actions.imageGeneration ? 'checked' : ''} /> Dibujos por MD del owner</label>
+          <label class="field"><span>Quién puede pedir dibujos</span>
+            <select data-path="humanity.actions.imageRequesters" data-kind="text">
+              <option value="owner" ${(h.actions.imageRequesters ?? 'owner') === 'owner' ? 'selected' : ''}>Solo el owner</option>
+              <option value="admins" ${(h.actions.imageRequesters ?? 'owner') === 'admins' ? 'selected' : ''}>Owner y admins</option>
+              <option value="members" ${(h.actions.imageRequesters ?? 'owner') === 'members' ? 'selected' : ''}>Cualquier miembro permitido</option>
+            </select>
+            <small class="field-hint">El contenido adulto es siempre solo del owner.</small>
+          </label>
+          <label class="field"><span>Dibujos por persona al día (no aplica al owner)</span><input data-path="humanity.actions.imageDailyPerUser" data-kind="number" type="number" min="1" max="50" value="${esc(h.actions.imageDailyPerUser ?? 3)}" /></label>
         </div>
       </div>
 
@@ -3605,6 +3687,14 @@ app.addEventListener('click', async (event) => {
       (await importFresh('humanity'));
       return;
     }
+    if (action === 'image-ref-remove') {
+      if (!confirm('¿Quitar esta imagen de referencia?')) return;
+      await api(`/api/image-references/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      flash('Referencia eliminada.');
+      const slot = document.getElementById('image-references-slot');
+      if (slot) await renderImageReferences(slot);
+      return;
+    }
     if (action === 'test-ai') {
       const box = document.getElementById('connection-result');
       const target = button.dataset.target === 'judge' ? 'judge' : 'reply';
@@ -3978,6 +4068,34 @@ app.addEventListener('submit', async (event) => {
       });
       flash('Usuario creado.');
       (await importFresh('users'));
+      return;
+    }
+    if (kind === 'image-ref-upload') {
+      const file = form.querySelector('input[type="file"]')?.files?.[0];
+      if (!file) throw new Error('Elige una imagen para subir.');
+      const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+      if (!allowed.includes(file.type)) throw new Error('Formato no admitido. Usa PNG, JPEG o WEBP.');
+      if (file.size > 8 * 1024 * 1024) throw new Error('La imagen supera los 8 MB.');
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) {
+        submit.disabled = true;
+        submit.setAttribute('aria-busy', 'true');
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        const data = dataUrl.slice(dataUrl.indexOf(',') + 1);
+        const nameInput = form.querySelector('input[name="name"]');
+        const name = (nameInput?.value ?? '').trim() || file.name.replace(/\.[^.]+$/, '') || 'Referencia';
+        await api('/api/image-references', { method: 'POST', body: { name, data } });
+        flash('Referencia añadida.');
+        const slot = document.getElementById('image-references-slot');
+        if (slot) await renderImageReferences(slot);
+      } finally {
+        if (submit && document.contains(submit)) {
+          submit.disabled = false;
+          submit.removeAttribute('aria-busy');
+        }
+      }
       return;
     }
   } catch (error) {

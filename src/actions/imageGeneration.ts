@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { newId } from '../util/ids.js';
 import type { Logger } from '../logger.js';
@@ -9,8 +9,21 @@ import {
   generateCloudImage,
   imageApiStyleFor,
   imageStyleAcceptsReferences,
+  sniffImageMime,
   type CloudImageTarget,
 } from './imageProviders.js';
+
+/** Imagen de referencia subida desde el panel (apariencia o estilo). */
+export interface ReferenceImage {
+  id: string;
+  name: string;
+  mime: string;
+  bytes: number;
+  createdAt: number;
+}
+
+const MAX_REFERENCE_IMAGES = 8;
+const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
 
 export type { CloudImageTarget } from './imageProviders.js';
 
@@ -368,7 +381,9 @@ export class ImageGenerationService {
     providerId?: string;
   }> {
     const style = imageApiStyleFor(target.providerId, target.model);
-    const acceptedReferences = imageStyleAcceptsReferences(style, target.model) ? references : [];
+    const acceptedReferences = imageStyleAcceptsReferences(style, target.model, target.providerId)
+      ? references
+      : [];
     try {
       const result = await generateCloudImage(target, {
         prompt,
@@ -533,8 +548,88 @@ export class ImageGenerationService {
         this.deps.logger.debug({ err: error }, 'No se pudo leer referencia externa');
       }
     }
+    // Referencias fijas subidas desde el panel y, después, las del entorno.
+    for (const reference of await this.listReferenceImages()) {
+      await addPath(join(this.referenceDir(config), `${reference.id}${extensionOfMime(reference.mime)}`));
+    }
     for (const path of config.styleReferences) await addPath(path);
     return refs;
+  }
+
+  private referenceDir(config: ImageConfig): string {
+    return join(config.outputDir, 'references');
+  }
+
+  /** Referencias fijas que acompañan a cada dibujo. */
+  async listReferenceImages(): Promise<ReferenceImage[]> {
+    const dir = this.referenceDir(this.deps.getConfig());
+    try {
+      const parsed = JSON.parse(await readFile(join(dir, 'index.json'), 'utf8')) as unknown;
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (entry): entry is ReferenceImage =>
+              typeof entry === 'object' &&
+              entry !== null &&
+              typeof (entry as ReferenceImage).id === 'string' &&
+              typeof (entry as ReferenceImage).mime === 'string',
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Guarda una referencia tras comprobar que de verdad es una imagen. */
+  async addReferenceImage(input: { name: string; data: Buffer }): Promise<ReferenceImage> {
+    if (input.data.length === 0) throw new Error('la imagen está vacía');
+    if (input.data.length > MAX_REFERENCE_BYTES) throw new Error('la imagen supera los 8 MB');
+    const mime = sniffImageMime(input.data);
+    if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp') {
+      throw new Error('solo se aceptan imágenes PNG, JPEG o WEBP');
+    }
+    const current = await this.listReferenceImages();
+    if (current.length >= MAX_REFERENCE_IMAGES) {
+      throw new Error(`máximo ${MAX_REFERENCE_IMAGES} imágenes de referencia`);
+    }
+    const dir = this.referenceDir(this.deps.getConfig());
+    await mkdir(dir, { recursive: true });
+    const reference: ReferenceImage = {
+      id: newId('ref'),
+      name: input.name.replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 80) || 'referencia',
+      mime,
+      bytes: input.data.length,
+      createdAt: Date.now(),
+    };
+    await writeFile(join(dir, `${reference.id}${extensionOfMime(mime)}`), input.data);
+    await writeFile(join(dir, 'index.json'), JSON.stringify([...current, reference], null, 2));
+    return reference;
+  }
+
+  async readReferenceImage(id: string): Promise<{ reference: ReferenceImage; data: Buffer } | null> {
+    const reference = (await this.listReferenceImages()).find((entry) => entry.id === id);
+    if (!reference) return null;
+    try {
+      const dir = this.referenceDir(this.deps.getConfig());
+      return {
+        reference,
+        data: await readFile(join(dir, `${reference.id}${extensionOfMime(reference.mime)}`)),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async removeReferenceImage(id: string): Promise<boolean> {
+    const current = await this.listReferenceImages();
+    const reference = current.find((entry) => entry.id === id);
+    if (!reference) return false;
+    const dir = this.referenceDir(this.deps.getConfig());
+    await unlink(join(dir, `${reference.id}${extensionOfMime(reference.mime)}`)).catch(() => undefined);
+    await writeFile(
+      join(dir, 'index.json'),
+      JSON.stringify(current.filter((entry) => entry.id !== id), null, 2),
+    );
+    return true;
   }
 
   private buildPrompt(prompt: string, correction: boolean, references: number): string {
@@ -588,4 +683,8 @@ export class ImageGenerationService {
     const ext = url ? extname(new URL(url, 'https://x').pathname).toLowerCase() : '';
     return ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) ? ext : '.png';
   }
+}
+
+function extensionOfMime(mime: string): string {
+  return mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
 }

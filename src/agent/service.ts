@@ -297,6 +297,7 @@ Reglas:
 - Puedes publicar en canales de otros servidores donde estés, no solo en el actual: busca el canal con search_server (kind="channels") y pasa su id. Si te piden etiquetar a alguien, añade el texto con la mención en el caption.
 - Antes de ofrecer o preguntar por un dibujo, mira recentImages: si ese dibujo ya tiene delivered=true, ya se entregó. No preguntes si lo mandas, no lo ofrezcas de nuevo, no digas que está pendiente y no lo reenvíes otra vez al mismo sitio. Solo lo reenvías si te piden explícitamente mandarlo a otro destino distinto.
 - Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
+- Si en el mensaje (o en el mensaje al que responde) hay imágenes, draw_image las usa solas como referencia para que el dibujo sea fiel; no hace falta que las describas. También usa las referencias fijas del panel. Quién puede pedir dibujos lo decide el panel: si la herramienta dice que esa persona no puede, díselo con naturalidad y sin sermón.
 - Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
 - El dibujo se hace en segundo plano y tarda minutos: draw_image te devuelve un jobId al instante. No esperes la imagen en ese turno y no inventes que ya está lista. Contesta algo breve y natural, como quien acaba de encargar algo.
 - Cuando el sistema te avise de que el dibujo terminó, decides tú cuándo entregarlo con send_image. Elige un buen momento: que no estés interrumpiendo a quien te habla ni cortando una conversación. Si el momento no es bueno, espera y entregalo más tarde. Puedes entregarlo en el canal donde estén, en otro canal, o por MD a alguien de la whitelist si el owner te lo pide.
@@ -334,6 +335,10 @@ const AUTONOMY_OFF_RULE = `
 Autonomía desactivada: solo puedes usar herramientas para cumplir una petición explícita del último mensaje del usuario que tu respuesta anterior no haya resuelto (por ejemplo, enviar el audio o el sticker que pidió). No inicies conversaciones, no envíes mensajes no solicitados y no programes intenciones.`;
 
 /** Servidores donde solo se permiten memes: ni archivos ni imágenes. */
+/** Peticiones de contenido adulto: solo el owner puede hacerlas. */
+const ADULT_PROMPT =
+  /\b(?:nsfw|desnud\w*|nude|naked|topless|sin\s+ropa|er[oó]tic\w*|porn\w*|sexo|sexual\w*|hentai|lencer[ií]a|lingerie|explicit\w*|18\+|xxx|genital\w*|pezones?|nipples?)\b/iu;
+
 function mediaBlocked(settings: { access: { mediaBlockedGuilds?: string[] } }, guildId?: string): boolean {
   if (!guildId) return false;
   return (settings.access.mediaBlockedGuilds ?? []).includes(guildId);
@@ -2923,27 +2928,67 @@ export class AgentService implements AgentToolPort {
               : settings.access.adminUsers.includes(event.userId)),
         );
         if (!isOwner) {
-          return { kind: 'read', value: { error: 'no puedes dibujar esto' } };
+          // Quién más puede pedir dibujos lo decide el panel. Lo adulto es
+          // siempre solo del owner, y los demás tienen un tope diario.
+          const requesters = settings.humanity.actions.imageRequesters;
+          const allowed =
+            requesters === 'members' ||
+            (requesters === 'admins' &&
+              Boolean(event.userId && isAdmin(settings.access, event.userId)));
+          if (!allowed || !event.userId) {
+            return { kind: 'read', value: { error: 'solo el owner puede pedir dibujos por ahora' } };
+          }
+          if (ADULT_PROMPT.test(prompt)) {
+            return {
+              kind: 'read',
+              value: { error: 'ese tipo de dibujo solo lo puede pedir el owner' },
+            };
+          }
+          const since = Date.now() - 24 * 3_600_000;
+          const used = (await this.deps.image.gallery(200)).filter(
+            (record) => record.userId === event.userId && record.createdAt >= since,
+          ).length;
+          if (used >= settings.humanity.actions.imageDailyPerUser) {
+            return {
+              kind: 'read',
+              value: { error: 'esa persona ya alcanzó su límite de dibujos por hoy' },
+            };
+          }
         }
+        // Referencias: el mensaje indicado o, si no, las imágenes del mensaje
+        // que pide el dibujo y del mensaje al que responde.
         let referenceUrls: string[] | undefined;
         const referenceMessageId = stringArg(args.referenceMessageId);
-        if (referenceMessageId) {
-          const channel = await this.resolveTextChannel(event.channelId, event);
-          if (channel?.messages) {
-            try {
-              const reference = await channel.messages.fetch(referenceMessageId);
-              if (reference) {
-                referenceUrls = [...reference.attachments.values()]
+        const referenceChannel =
+          referenceMessageId || event.messageId
+            ? await this.resolveTextChannel(event.channelId, event)
+            : null;
+        if (referenceChannel?.messages) {
+          const imagesOf = (message: {
+            attachments?: { values(): Iterable<{ contentType?: string | null; url: string }> };
+          } | null): string[] =>
+            message?.attachments
+              ? [...message.attachments.values()]
                   .filter((file) => (file.contentType ?? '').startsWith('image/'))
                   .map((file) => file.url)
-                  .slice(0, 3);
-              }
-            } catch (error) {
-              this.deps.logger.debug(
-                { err: error, referenceMessageId },
-                'No se pudo leer el mensaje de referencias',
-              );
+              : [];
+          try {
+            if (referenceMessageId) {
+              referenceUrls = imagesOf(await referenceChannel.messages.fetch(referenceMessageId));
+            } else if (event.messageId) {
+              const current = await referenceChannel.messages.fetch(event.messageId);
+              const quotedId = current?.reference?.messageId;
+              const quoted = quotedId
+                ? await referenceChannel.messages.fetch(quotedId).catch(() => null)
+                : null;
+              referenceUrls = [...imagesOf(current), ...imagesOf(quoted)];
             }
+            referenceUrls = referenceUrls?.slice(0, 4);
+          } catch (error) {
+            this.deps.logger.debug(
+              { err: error, referenceMessageId },
+              'No se pudo leer el mensaje de referencias',
+            );
           }
         }
         // Se encarga en segundo plano: así la conversación sigue viva mientras

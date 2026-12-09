@@ -5,6 +5,7 @@ import { CostService } from '../src/observability/cost.js';
 import { Metrics } from '../src/observability/metrics.js';
 import { SecretStore } from '../src/security/secrets.js';
 import { logger } from '../src/logger.js';
+import { ImageGenerationService } from '../src/actions/imageGeneration.js';
 import { createTestEnv } from '../test/helpers/env.js';
 import { FakeBrain } from '../test/helpers/fakeBrain.js';
 
@@ -68,6 +69,10 @@ async function main(): Promise<void> {
     health,
     capabilities,
     secrets,
+    image: new ImageGenerationService({
+      getConfig: () => ({ ...env.config.image, outputDir: `${env.dir}/images` }),
+      logger,
+    }),
     startedAt: Date.now(),
     version: 'preview',
   });

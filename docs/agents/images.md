@@ -132,6 +132,25 @@ proveedor remoto.
 - Los archivos viven en `KARAKORD_IMAGE_OUTPUT_DIR`; `state.json` es la fuente
   de metadatos.
 
+## Imágenes de referencia y permisos
+
+Cada dibujo puede llevar referencias para salir fiel a la apariencia y al
+estilo. Se juntan, en este orden y hasta 7: la imagen que se corrige, las
+imágenes adjuntas en el mensaje que pide el dibujo y en el mensaje citado (o
+las de `referenceMessageId`), las **referencias fijas** subidas desde el panel
+y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
+
+- Las referencias fijas viven en `<outputDir>/references/` con un `index.json`.
+  Solo el owner las gestiona con `GET/POST/DELETE /api/image-references`; se
+  valida la firma del archivo (PNG, JPEG o WEBP), 8 MB por imagen y 8 como
+  máximo.
+- Con el proveedor elegido en Modelos, OpenAI y GitHub Copilot las reciben por
+  `/images/edits` (multipart y JSON respectivamente, hasta 4), Gemini y los
+  proveedores por chat en la misma petición, y el resto no admite referencias.
+- Quién puede pedir dibujos lo decide `humanity.actions.imageRequesters`
+  (`owner` por defecto, `admins` o `members`). Quien no es owner tiene el tope
+  `imageDailyPerUser` por día y nunca puede pedir contenido adulto.
+
 ## Límites y seguridad
 
 - **Solo el owner puede encargar.** El agente no dibuja por iniciativa propia ni

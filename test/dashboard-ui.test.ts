@@ -101,6 +101,20 @@ describe('dashboard UI', () => {
     expect(app).toContain('target="_blank" rel="noopener noreferrer"');
   });
 
+  it('gestiona imágenes de referencia y el permiso de dibujos', () => {
+    const app = read('dashboard/app.js');
+    for (const needle of [
+      '/api/image-references',
+      'data-form="image-ref-upload"',
+      'data-action="image-ref-remove"',
+      'accept="image/png,image/jpeg,image/webp"',
+      'data-path="humanity.actions.imageRequesters"',
+      'data-path="humanity.actions.imageDailyPerUser"',
+    ]) {
+      expect(app).toContain(needle);
+    }
+  });
+
   it('no añade atributos style en línea nuevos', () => {
     const app = read('dashboard/app.js');
     const total = (app.match(/style="/g) ?? []).length;

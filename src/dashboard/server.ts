@@ -552,6 +552,75 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     };
   });
 
+  // -------------------------------------------- referencias de imagen (owner)
+  app.get('/api/image-references', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'owner');
+    if (!session) return;
+    if (!deps.image) return { enabled: false, references: [], max: 8 };
+    return { enabled: true, references: await deps.image.listReferenceImages(), max: 8 };
+  });
+
+  app.get('/api/image-references/:id', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'owner');
+    if (!session) return;
+    const params = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) }).safeParse(request.params);
+    if (!params.success || !deps.image) return reply.code(404).send({ error: 'Referencia no encontrada' });
+    const found = await deps.image.readReferenceImage(params.data.id);
+    if (!found) return reply.code(404).send({ error: 'Referencia no encontrada' });
+    return reply
+      .type(found.reference.mime)
+      .header('cache-control', 'private, no-store')
+      .header('x-content-type-options', 'nosniff')
+      .send(found.data);
+  });
+
+  app.post('/api/image-references', { bodyLimit: 12 * 1024 * 1024 }, async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    if (!deps.image) return reply.code(400).send({ error: 'La generación de imágenes no está disponible' });
+    const body = z
+      .object({
+        name: z.string().min(1).max(120),
+        // Imagen en base64 (sin prefijo data:). 8 MB como máximo una vez decodificada.
+        data: z.string().min(16).max(11_500_000).regex(/^[A-Za-z0-9+/=\s]+$/),
+      })
+      .safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Imagen invalida' });
+    try {
+      const reference = await deps.image.addReferenceImage({
+        name: body.data.name,
+        data: Buffer.from(body.data.data, 'base64'),
+      });
+      deps.memory.audit({
+        actor: session.user.username,
+        action: 'image.reference.add',
+        target: reference.id,
+        detail: { mime: reference.mime, bytes: reference.bytes },
+        ip: clientIp(request),
+      });
+      return { reference, references: await deps.image.listReferenceImages() };
+    } catch (error) {
+      return reply.code(400).send({ error: validationMessage(error) });
+    }
+  });
+
+  app.delete('/api/image-references/:id', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    const params = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) }).safeParse(request.params);
+    if (!params.success || !deps.image) return reply.code(404).send({ error: 'Referencia no encontrada' });
+    if (!(await deps.image.removeReferenceImage(params.data.id))) {
+      return reply.code(404).send({ error: 'Referencia no encontrada' });
+    }
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'image.reference.remove',
+      target: params.data.id,
+      ip: clientIp(request),
+    });
+    return { references: await deps.image.listReferenceImages() };
+  });
+
   app.get('/api/gallery/:id', async (request, reply) => {
     const session = requireAuth(request, reply, auth);
     if (!session) return;

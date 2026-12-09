@@ -597,3 +597,90 @@ describe('GitHub Copilot: ruta de imágenes', () => {
     ]);
   });
 });
+
+describe('imágenes de referencia', () => {
+  const reference = { mime: 'image/png', base64: PNG_B64 };
+
+  it('Copilot manda las referencias a /v1/images/edits en JSON', async () => {
+    const { calls, fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+    await generateCloudImage(
+      {
+        providerId: 'copilot',
+        baseUrl: 'https://api.githubcopilot.com',
+        model: 'gpt-image-2.5-flare',
+        resolveAuth: async () => ({ headers: { authorization: 'Bearer t' } }),
+      },
+      { prompt: 'ella en un balcón', references: [reference], fetchImpl },
+    );
+    expect(calls[0]?.url).toBe('https://api.githubcopilot.com/v1/images/edits');
+    const body = bodyOf(calls[0]?.init);
+    expect(body.model).toBe('gpt-image-2.5-flare');
+    expect(body.images).toEqual([{ image_url: PNG_DATA_URL }]);
+  });
+
+  it('OpenAI manda las referencias como multipart a /images/edits', async () => {
+    const { calls, fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+    await generateCloudImage(
+      { providerId: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-prueba', model: 'gpt-image-2.5-flare' },
+      { prompt: 'retrato', references: [reference, reference], fetchImpl },
+    );
+    expect(calls[0]?.url).toBe('https://api.openai.com/v1/images/edits');
+    const form = calls[0]?.init?.body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    expect(form.get('model')).toBe('gpt-image-2.5-flare');
+    expect(form.getAll('image[]')).toHaveLength(2);
+    expect(headersOf(calls[0]?.init)['content-type']).toBeUndefined();
+    expect(headersOf(calls[0]?.init).authorization).toBe('Bearer sk-prueba');
+  });
+
+  it('sin referencias, o con un proveedor que no las admite, usa generations', async () => {
+    const { calls, fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+    await generateCloudImage(
+      { providerId: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'k', model: 'm' },
+      { prompt: 'x', fetchImpl },
+    );
+    await generateCloudImage(
+      { providerId: 'xai', baseUrl: 'https://api.x.ai/v1', apiKey: 'k', model: 'm' },
+      { prompt: 'x', references: [reference], fetchImpl },
+    );
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://api.openai.com/v1/images/generations',
+      'https://api.x.ai/v1/images/generations',
+    ]);
+    expect(imageStyleAcceptsReferences('openai-images', 'm', 'copilot')).toBe(true);
+    expect(imageStyleAcceptsReferences('openai-images', 'm', 'together')).toBe(false);
+  });
+
+  it('guarda, lista y quita referencias fijas, y las usa al dibujar', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: () => ({
+        providerId: 'copilot',
+        baseUrl: 'https://api.githubcopilot.com',
+        model: 'gpt-image-2.5-flare',
+        resolveAuth: async () => ({ headers: { authorization: 'Bearer t' } }),
+      }),
+    });
+
+    await expect(service.addReferenceImage({ name: 'nota', data: Buffer.from('no soy una imagen') })).rejects.toThrow(
+      /PNG, JPEG o WEBP/,
+    );
+    const saved = await service.addReferenceImage({ name: 'Apariencia <script>', data: PNG_BYTES });
+    expect(saved.mime).toBe('image/png');
+    expect(saved.name).not.toContain('<');
+    expect(await service.listReferenceImages()).toHaveLength(1);
+    expect((await service.readReferenceImage(saved.id))?.data.equals(PNG_BYTES)).toBe(true);
+
+    await service.generate({ prompt: 'una foto suya', channelId: 'c1', userId: 'u1' });
+    expect(calls[0]?.url).toBe('https://api.githubcopilot.com/v1/images/edits');
+    expect((bodyOf(calls[0]?.init).images as unknown[]).length).toBe(1);
+
+    expect(await service.removeReferenceImage(saved.id)).toBe(true);
+    expect(await service.removeReferenceImage(saved.id)).toBe(false);
+    expect(await service.listReferenceImages()).toHaveLength(0);
+  });
+});
