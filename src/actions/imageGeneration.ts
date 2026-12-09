@@ -201,9 +201,10 @@ export class ImageGenerationService {
     parentPath?: string,
     extraUrls: string[] = [],
   ): Promise<Array<{ mime: string; base64: string }>> {
-    const paths = [...(parentPath ? [parentPath] : []), ...config.styleReferences].slice(0, 2);
     const refs: Array<{ mime: string; base64: string }> = [];
-    for (const path of paths) {
+    const maxReferences = 7;
+    const addPath = async (path: string): Promise<void> => {
+      if (refs.length >= maxReferences) return;
       try {
         const bytes = await readFile(path);
         const ext = extname(path).toLowerCase();
@@ -214,8 +215,10 @@ export class ImageGenerationService {
       } catch (error) {
         this.deps.logger.debug({ err: error, path }, 'No se pudo leer referencia de estilo');
       }
-    }
-    for (const url of extraUrls.slice(0, 3 - refs.length)) {
+    };
+    if (parentPath) await addPath(parentPath);
+    for (const url of extraUrls) {
+      if (refs.length >= maxReferences) break;
       try {
         if (url.startsWith('data:')) {
           const match = /^data:([^;]+);base64,(.+)$/s.exec(url);
@@ -232,6 +235,7 @@ export class ImageGenerationService {
         this.deps.logger.debug({ err: error }, 'No se pudo leer referencia externa');
       }
     }
+    for (const path of config.styleReferences) await addPath(path);
     return refs;
   }
 
