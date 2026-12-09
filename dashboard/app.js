@@ -208,6 +208,9 @@ function renderShell() {
       </aside>
       <div class="content">
         <header class="top">
+          <button class="btn-menu" data-action="menu" aria-label="Abrir menú">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
           <div><h2>${esc(meta[0])}</h2><p class="hint">${esc(meta[1])}</p></div>
           <div class="top-tools">
             ${SCOPED_TABS.has(state.tab) ? `<label class="server-filter"><span>Servidor</span><select id="server-filter" data-server-filter>${serverOptions()}</select></label>` : ''}
@@ -217,8 +220,37 @@ function renderShell() {
         <div id="flash"></div>
         <main id="main"><div class="panel"><div class="empty">Cargando…</div></div></main>
       </div>
-    </div>`;
+    </div>
+    <div class="sidebar-overlay" data-action="menu-close" hidden></div>`;
+  wireShellMenu();
   void loadServerFilter();
+}
+
+/**
+ * Menú lateral en móvil. El overlay tapa el contenido (capa 40) y, mientras
+ * está abierto, el panel sube a la capa 45 para quedar por encima.
+ */
+function wireShellMenu() {
+  const sidebar = document.querySelector('.sidebar');
+  const overlay = document.querySelector('.sidebar-overlay');
+  if (!sidebar || !overlay) return;
+  const close = () => {
+    sidebar.classList.remove('abierto');
+    sidebar.style.removeProperty('z-index');
+    overlay.hidden = true;
+  };
+  document.querySelectorAll('[data-action="menu"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sidebar.classList.add('abierto');
+      sidebar.style.setProperty('z-index', '45');
+      overlay.hidden = false;
+    });
+  });
+  overlay.addEventListener('click', close);
+  sidebar.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', close));
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 900) close();
+  });
 }
 
 async function ensureServerList() {
