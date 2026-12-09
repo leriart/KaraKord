@@ -64,6 +64,26 @@ export function stripMetaSilence(text: string): string {
   return keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/**
+ * Quita marcadores internos de herramientas que algunos modelos filtran como
+ * texto (por ejemplo `<|DSML|>` o bloques `invoke/parameter`). Nunca deben
+ * llegar al chat: parecen basura y delatan el andamiaje.
+ */
+export function stripToolMarkers(text: string): string {
+  let out = text;
+  // Elimina el bloque completo de llamada, incluido su contenido, antes de
+  // limpiar los marcadores sueltos que hayan quedado.
+  out = out.replace(/<\|[^<>]*calls[^<>]*>[\s\S]*?<\/\|[^<>]*calls[^<>]*>/gi, ' ');
+  out = out.replace(/<\|?[^<>]*(?:DSML|function_calls|tool_calls|invoke|parameter)[^<>]*\|?>/gi, ' ');
+  out = out.replace(/<\|[^<>|]*\|>/g, ' ');
+  out = out.replace(/\bDSML\b/gi, ' ');
+  return out
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function isMetaSilence(text: string): boolean {
   return text.trim().length > 0 && stripMetaSilence(text).trim().length === 0;
 }

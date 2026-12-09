@@ -20,7 +20,7 @@ import type { SettingsService } from '../settings/service.js';
 import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import type { HumanStateService } from '../human/state.js';
 import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate } from '../util/text.js';
-import { humanizeReplyText, stripMetaSilence } from '../util/humanity.js';
+import { humanizeReplyText, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { parseTextualToolCalls, stripResidualDirectives } from './toolDirectives.js';
 import { safeTimezone } from '../util/ids.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
@@ -1131,6 +1131,8 @@ export class ResponseService {
       authorName,
       previousBotText: lastBot ?? undefined,
     });
+    // Marcadores de herramienta que algunos modelos filtran como texto.
+    text = stripToolMarkers(text);
 
     // Algunos proveedores no emiten function calling y el modelo escribe la
     // herramienta como texto. Se ejecuta la llamada real y se limpia del

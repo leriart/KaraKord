@@ -38,7 +38,7 @@ import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { truncate } from '../util/text.js';
-import { stripMetaSilence } from '../util/humanity.js';
+import { stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
@@ -234,6 +234,7 @@ Reglas:
 - Si el contexto trae el campo quoted, el mensaje citado marca a quién va dirigido: tu nombre puede ser solo el tema de la pregunta, no el destinatario. Decide si aportar, quedarte callada o responder de otra forma. Para citar un mensaje usa reply_message con messageId (y ping:true solo si de verdad quieres mencionar al autor).
 - Si el contexto trae addressedToOthers y no te mencionan, el mensaje va para otras personas: no lo trates como si fuera para ti. Si te mencionan junto a otros, responde solo la parte que te toca.
 - Si necesitas algo que no tienes (una foto, un dato, permiso, una referencia), pídeselo a la persona adecuada en vez de inventarlo. Puedes usar ask_owner para pedir ayuda al owner. No tienes que hacerlo todo sola: pedir ayuda también es parte de conversar.
+- Puedes buscar canales por nombre con search_server (kind="channels") incluso desde un MD: devuelve id, nombre y servidor. Úsalo antes de pedir un link o un ID.
 - Si te piden reenviar algo que alguien te mandó (una imagen, un archivo, un sticker), usa forward_files: puedes pasarlo al canal actual, a otro canal con channelId o por MD a alguien de la whitelist con recipientUserId. No digas que no puedes reenviar archivos.
 - Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
 - Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
@@ -267,6 +268,11 @@ Para no actuar con el formato de respaldo: {"thought":"no aporta","actions":[{"t
 const AUTONOMY_OFF_RULE = `
 
 Autonomía desactivada: solo puedes usar herramientas para cumplir una petición explícita del último mensaje del usuario que tu respuesta anterior no haya resuelto (por ejemplo, enviar el audio o el sticker que pidió). No inicies conversaciones, no envíes mensajes no solicitados y no programes intenciones.`;
+
+/** Limpia un texto antes de publicarlo: silencios meta y marcadores de tool. */
+function cleanOutgoing(text: string): string {
+  return stripToolMarkers(stripMetaSilence(text));
+}
 
 export class AgentService implements AgentToolPort {
   private readonly queue = new KeyedQueue();
@@ -1259,11 +1265,37 @@ export class AgentService implements AgentToolPort {
             nickname: member.nickname,
           }));
         }
-        if (guild && (kind === 'channels' || kind === 'all')) {
-          value.channels = [...guild.channels.cache.values()]
-            .filter((channel) => channel.name.toLowerCase().includes(needle))
-            .slice(0, limit)
-            .map((channel) => ({ id: channel.id, name: channel.name, type: channel.type }));
+        if (kind === 'channels' || kind === 'all') {
+          // En un MD no hay servidor actual: se buscan canales en todos los
+          // servidores donde está la persona, para no pedirle un link.
+          const scopes = guild
+            ? [guild]
+            : [...this.deps.client.guilds.cache.values()].filter(
+                (candidate) => !event.userId || candidate.members.cache.has(event.userId),
+              );
+          const hits: Array<{
+            id: string;
+            name: string;
+            guildId: string;
+            guildName: string;
+            type: number;
+          }> = [];
+          for (const scope of scopes) {
+            for (const channel of scope.channels.cache.values()) {
+              if (!('send' in channel)) continue;
+              if (!channel.name?.toLowerCase().includes(needle)) continue;
+              hits.push({
+                id: channel.id,
+                name: channel.name,
+                guildId: scope.id,
+                guildName: scope.name,
+                type: channel.type,
+              });
+              if (hits.length >= limit) break;
+            }
+            if (hits.length >= limit) break;
+          }
+          value.channels = hits;
         }
         if (guild && (kind === 'roles' || kind === 'all')) {
           value.roles = [...guild.roles.cache.values()]
@@ -1756,7 +1788,7 @@ export class AgentService implements AgentToolPort {
       case 'send_consecutive': {
         const rawTexts = Array.isArray(args.texts) ? args.texts : [];
         const texts = rawTexts
-          .map((item) => (typeof item === 'string' ? stripMetaSilence(item) : ''))
+          .map((item) => (typeof item === 'string' ? cleanOutgoing(item) : ''))
           .filter(Boolean)
           .slice(0, 3);
         if (texts.length < 2) {
@@ -1829,7 +1861,7 @@ export class AgentService implements AgentToolPort {
             error: 'seguimientos espontáneos desactivados',
           };
         }
-        const text = stripMetaSilence(stringArg(args.text) ?? '') || undefined;
+        const text = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
         const channel = await this.resolveTextChannel(
           stringArg(args.channelId) ?? event.channelId,
@@ -1958,7 +1990,7 @@ export class AgentService implements AgentToolPort {
       }
       case 'reply_message': {
         const targetMessageId = stringArg(args.messageId);
-        const replyText = stripMetaSilence(stringArg(args.text) ?? '') || undefined;
+        const replyText = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
         if (!targetMessageId || !replyText) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan messageId y text' };
         }
@@ -2021,7 +2053,7 @@ export class AgentService implements AgentToolPort {
       }
       case 'request_dm': {
         const targetId = idArg(args.userId);
-        const dmText = stripMetaSilence(stringArg(args.text) ?? '') || undefined;
+        const dmText = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
         if (!targetId || !dmText) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan userId válido y text' };
         }
@@ -2081,7 +2113,7 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'send_message': {
-        const text = stripMetaSilence(stringArg(args.text) ?? '') || undefined;
+        const text = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
         const rawUserId = args.userId;
         const dmUserId = idArg(rawUserId);
