@@ -42,6 +42,8 @@ export interface ImageGenerationRequest {
   autoDeliver?: boolean;
   /** Forzar un motor concreto (p. ej. SDXL para contenido adulto). */
   engineOverride?: 'flux2' | 'flux2-nsfw' | 'sdxl' | 'kontext' | 'qwen';
+  /** Referencias ya cargadas; si vienen, se usan en vez de leerlas del disco. */
+  references?: Array<{ mime: string; base64: string }>;
 }
 
 export interface ImageGenerationResult {
@@ -268,7 +270,9 @@ export class ImageGenerationService {
     if (corrections > config.maxCorrections) {
       throw new Error(`máximo ${config.maxCorrections} correcciones por imagen`);
     }
-    const references = await this.loadReferences(config, parent?.path, input.referenceUrls);
+    const references = input.references?.length
+      ? input.references
+      : await this.loadReferences(config, parent?.path, input.referenceUrls);
     // El prompt final lo escribe un modelo que ve las referencias; si falla,
     // se usa tal cual lo pidió la persona.
     let finalPrompt = prompt;

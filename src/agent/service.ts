@@ -303,8 +303,10 @@ export class AgentService implements AgentToolPort {
     channelId: string;
     userId: string;
     guildId?: string;
-    /** Contenido adulto: se usa SDXL, que no evita la desnudez como FLUX.2. */
+    /** Contenido adulto: se usa el fine-tune sin el sesgo de seguridad. */
     nsfw?: boolean;
+    /** Imágenes de referencia (apariencia y, opcionalmente, pose). */
+    references?: Array<{ mime: string; base64: string }>;
   }): ImageJob | null {
     if (!this.deps.image) return null;
     return this.deps.image.startJob({
@@ -318,6 +320,7 @@ export class AgentService implements AgentToolPort {
       // Y la entrega no depende de que el modelo decida enviarla.
       autoDeliver: true,
       ...(input.nsfw ? { engineOverride: 'flux2-nsfw' as const } : {}),
+      ...(input.references?.length ? { references: input.references } : {}),
     });
   }
 

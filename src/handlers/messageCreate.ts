@@ -487,24 +487,43 @@ export async function handleMessageCreate(
         partes.push('adult woman, fully nude, explicit adult content, artistic nude illustration');
       }
     }
-    const promptFinal = partes.join('. ');
+    let promptFinal = partes.join('. ');
+    // Modo pose: la última imagen adjunta manda sobre la composición. Se envía
+    // al final de la cadena de referencias y duplicada, que es lo que más pesa
+    // en FLUX.2 (no hay ControlNet de pose para esta familia).
+    let referencias = imagenes;
+    if (avanzado.pose && imagenes.length > 0) {
+      const pose = imagenes[imagenes.length - 1];
+      if (pose) {
+        referencias = [...imagenes.slice(0, -1), pose, pose];
+        promptFinal +=
+          '. Reproduce exactamente la pose, el encuadre y la posición del cuerpo de la imagen de referencia de pose, manteniendo la apariencia del personaje';
+      }
+    }
     if (promptFinal.trim().length > 0) {
       const job = deps.agent.forceDraw({
         prompt: promptFinal.slice(0, 1_200),
         channelId: message.channelId,
         userId: ownerId,
         nsfw: avanzado.nsfw,
+        ...(referencias.length > 0 ? { references: referencias } : {}),
       });
       if (job) {
         const resumen = [
           avanzado.nsfw ? 'modo NSFW' : 'modo seguro',
           imagenes.length > 0 ? `${imagenes.length} referencia(s)` : 'sin referencias',
+          avanzado.pose && imagenes.length > 0 ? 'pose de la última' : '',
           apariencia ? 'apariencia extraída' : 'sin apariencia',
-        ].join(' · ');
+        ]
+          .filter(Boolean)
+          .join(' · ');
         await message
           .reply(`Advanced: ${resumen}. Lo estoy dibujando, te lo mando cuando salga.`)
           .catch(() => undefined);
-        deps.logger.info({ jobId: job.id, nsfw: avanzado.nsfw, refs: imagenes.length }, 'Comando advanced');
+        deps.logger.info(
+          { jobId: job.id, nsfw: avanzado.nsfw, pose: avanzado.pose, refs: referencias.length },
+          'Comando advanced',
+        );
         return;
       }
     }
@@ -1983,16 +2002,23 @@ function detectAdultDrawRequest(text: string): string | null {
  *   advanced [nsfw|sfw] <prompt>
  * Las imágenes adjuntas se usan como referencia de apariencia.
  */
-function parseAdvancedCommand(text: string): { nsfw: boolean; prompt: string } | null {
+function parseAdvancedCommand(
+  text: string,
+): { nsfw: boolean; pose: boolean; prompt: string } | null {
   const match = /^\s*(?:!|\/)?advanced\b([\s\S]*)$/i.exec(text ?? '');
   if (!match) return null;
   let resto = (match[1] ?? '').trim();
   let nsfw = false;
-  const flag = /^\s*(nsfw|sfw)\b[\s:,-]*/i.exec(resto);
-  if (flag) {
-    nsfw = (flag[1] ?? '').toLowerCase() === 'nsfw';
+  let pose = false;
+  // Los flags pueden venir en cualquier orden: nsfw|sfw y pose.
+  for (let i = 0; i < 3; i += 1) {
+    const flag = /^\s*(nsfw|sfw|pose)\b[\s:,-]*/i.exec(resto);
+    if (!flag) break;
+    const valor = (flag[1] ?? '').toLowerCase();
+    if (valor === 'pose') pose = true;
+    else nsfw = valor === 'nsfw';
     resto = resto.slice(flag[0].length).trim();
   }
   resto = resto.replace(/^[:,-]+\s*/, '').trim();
-  return { nsfw, prompt: resto };
+  return { nsfw, pose, prompt: resto };
 }
