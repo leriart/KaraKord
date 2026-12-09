@@ -63,8 +63,12 @@ export class ComfyUiClient {
       this.deps.logger.warn('Ninguna referencia de estilo se pudo usar; se genera sin ellas');
     }
 
+    // Con referencias, Kontext: es el unico motor que las aplica de verdad
+    // (verificado: Qwen las ignora por completo). Sin referencias, Qwen.
+    const engine = uploaded.length > 0 ? config.localEngineWithRefs : config.localEngine;
+    this.deps.logger.info({ engine, references: uploaded.length }, 'Motor de dibujo');
     const workflow =
-      config.localEngine === 'qwen'
+      engine === 'qwen'
         ? this.qwenWorkflow(prompt, config, uploaded)
         : this.kontextWorkflow(prompt, config, uploaded);
     return this.runWorkflow(base, config, workflow);
