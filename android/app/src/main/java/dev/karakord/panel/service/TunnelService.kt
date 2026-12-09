@@ -38,8 +38,12 @@ class TunnelService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        manager = TunnelManager.get(this)
+        // Android exige startForeground en los primeros 5 s tras
+        // startForegroundService. Se hace aquí, antes de tocar el Keystore o
+        // el perfil, que pueden tardar y provocar ForegroundServiceDidNotStartInTime.
         createNotificationChannel()
+        startInForeground(null)
+        manager = TunnelManager.get(this)
         scope.launch {
             manager.state.collect { state -> onTunnelState(state) }
         }
@@ -49,16 +53,7 @@ class TunnelService : Service() {
         when (intent?.action) {
             ACTION_CONNECT -> {
                 currentProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIFICATION_ID,
-                    buildNotification(null),
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
-                    } else {
-                        0
-                    },
-                )
+                startInForeground(null)
                 val id = currentProfileId
                 if (id == null) {
                     stopSelf()
@@ -101,6 +96,25 @@ class TunnelService : Service() {
             state is TunnelState.Error ||
             state is TunnelState.HostKeyChanged
         ) {
+            stopSelf()
+        }
+    }
+
+    /** startForeground tolerante: un fallo de notificación no debe tumbar el túnel. */
+    private fun startInForeground(state: TunnelState?) {
+        runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(state),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
+                } else {
+                    0
+                },
+            )
+        }.onFailure { error ->
+            android.util.Log.w("TunnelService", "No se pudo iniciar en primer plano", error)
             stopSelf()
         }
     }
