@@ -209,6 +209,8 @@ export const runtimeSettingsSchema = z.object({
     dmWhitelist: z.array(z.string().max(32)).max(5_000),
     adminUsers: z.array(z.string().max(32)).max(500),
     ownerUsers: z.array(z.string().max(32)).max(50),
+    /** Servidores donde solo se permiten memes: nada de archivos ni imágenes. */
+    mediaBlockedGuilds: z.array(z.string().max(32)).max(200).default([]),
   }),
   connections: z.object({
     ai: aiConnectionSettingsSchema,
@@ -415,6 +417,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
       dmWhitelist: [...config.access.dmWhitelist],
       adminUsers: [...config.access.adminIds],
       ownerUsers: [...config.access.ownerIds],
+      mediaBlockedGuilds: [],
     },
     connections: {
       ai,

@@ -274,6 +274,12 @@ const AUTONOMY_OFF_RULE = `
 
 Autonomía desactivada: solo puedes usar herramientas para cumplir una petición explícita del último mensaje del usuario que tu respuesta anterior no haya resuelto (por ejemplo, enviar el audio o el sticker que pidió). No inicies conversaciones, no envíes mensajes no solicitados y no programes intenciones.`;
 
+/** Servidores donde solo se permiten memes: ni archivos ni imágenes. */
+function mediaBlocked(settings: { access: { mediaBlockedGuilds?: string[] } }, guildId?: string): boolean {
+  if (!guildId) return false;
+  return (settings.access.mediaBlockedGuilds ?? []).includes(guildId);
+}
+
 /** Limpia un texto antes de publicarlo: silencios meta y marcadores de tool. */
 function cleanOutgoing(text: string): string {
   return stripToolMarkers(stripMetaSilence(text));
@@ -2508,6 +2514,9 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'send_image': {
+        if (mediaBlocked(settings, event.guildId)) {
+          return { kind: 'read', value: { error: 'en este servidor no puedo enviar imágenes' } };
+        }
         if (!this.deps.image) {
           return { kind: 'read', value: { error: 'no puedo dibujar ahora' } };
         }
@@ -2571,6 +2580,9 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'forward_files': {
+        if (mediaBlocked(settings, event.guildId)) {
+          return { kind: 'read', value: { error: 'en este servidor no puedo enviar archivos' } };
+        }
         if (!settings.agent.allowMedia) {
           return { kind: 'read', value: { error: 'medios desactivados' } };
         }
@@ -2623,9 +2635,16 @@ export class AgentService implements AgentToolPort {
         if (!settings.agent.allowMedia) {
           return { kind: 'write', sent: false, ok: false, error: 'medios desactivados' };
         }
+        const kind = stringArg(args.kind) ?? inferMediaKind(args);
+        // En los servidores bloqueados solo se permiten memes.
+        if (mediaBlocked(settings, event.guildId) && kind !== 'meme') {
+          return {
+            kind: 'read',
+            value: { error: 'en este servidor solo puedo enviar memes, no stickers, GIFs ni archivos' },
+          };
+        }
         const channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
         if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
-        const kind = stringArg(args.kind) ?? inferMediaKind(args);
 
         if (kind === 'sticker') {
           if (!settings.behavior.stickersEnabled) {
