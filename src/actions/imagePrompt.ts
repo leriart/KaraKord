@@ -58,7 +58,9 @@ export async function composeImagePrompt(input: ComposeImagePromptInput): Promis
     const reply = await brain.chat({
       sessionKey: 'karakord:image-prompt',
       messages,
-      maxTokens: 320,
+      // deepseek-flash gasta buena parte del presupuesto en razonar: con poco
+      // margen devuelve content vacío y todo el texto en reasoning_content.
+      maxTokens: 1_500,
       temperature: 0.4,
       maxRetries: 1,
       timeoutMs: 30_000,

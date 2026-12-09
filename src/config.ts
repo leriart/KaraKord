@@ -203,7 +203,7 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_SIGNATURE: z.string().default(''),
   KARAKORD_IMAGE_VISION_PROMPTS: boolFromEnv.default(true),
   KARAKORD_IMAGE_STYLE_PROMPT: z.string().default(
-    'ilustración anime luminosa, paleta magenta y rosa intenso con morados profundos, alta saturación, luz cálida de tarde entrando por la ventana, tonos claros y piel iluminada, contraste medio, acabado limpio y brillante',
+    'ilustración anime luminosa, paleta magenta y rosa con morados profundos, saturación equilibrada y natural, luz cálida de tarde, tonos claros y piel iluminada, contraste medio, acabado limpio',
   ),
   KARAKORD_IMAGE_SIGNATURE_SIZE: intFromEnv(64, 12),
   KARAKORD_IMAGE_SIGNATURE_OPACITY: z.coerce.number().min(0.05).max(1).default(0.55),
