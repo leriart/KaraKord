@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Message } from 'discord.js';
 import {
   MAX_IMAGES,
@@ -18,6 +18,11 @@ import {
   serializeMessages,
 } from '../src/brain/openclaw.js';
 import type { ChatContentPart, ChatMessage } from '../src/brain/types.js';
+
+// Hosts sinteticos para los dobles de fetch; los casos SSRF inyectan su lookup.
+vi.mock('node:dns/promises', () => ({
+  lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+}));
 
 interface FakeAttachment {
   name: string;
@@ -310,5 +315,105 @@ describe('serializacion Anthropic', () => {
 
   it('mantiene string cuando solo hay texto', () => {
     expect(toAnthropicContent({ role: 'user', content: 'hola' })).toBe('hola');
+  });
+});
+
+describe('collectImageParts: proteccion SSRF', () => {
+  it('no descarga adjuntos con IP literal privada, metadata ni esquemas locales', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return okResponse(PNG_BYTES);
+    }) as unknown as typeof fetch;
+    const message = fakeMessage([
+      { name: 'loop.png', contentType: 'image/png', size: 10, url: 'https://127.0.0.1/privado.png' },
+      { name: 'meta.png', contentType: 'image/png', size: 10, url: 'https://169.254.169.254/latest/meta-data.png' },
+      { name: 'file.png', contentType: 'image/png', size: 10, url: 'file:///etc/passwd' },
+      { name: 'data.png', contentType: 'image/png', size: 10, url: 'data:image/png;base64,AAAA' },
+      { name: 'http.png', contentType: 'image/png', size: 10, url: 'http://cdn.test/a.png' },
+      { name: 'puerto.png', contentType: 'image/png', size: 10, url: 'https://cdn.test:8080/a.png' },
+    ]);
+    const result = await collectImageParts(message, { fetchImpl });
+
+    expect(calls).toBe(0);
+    expect(result.parts).toEqual([]);
+  });
+
+  it('bloquea hosts que resuelven a una IP privada', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return okResponse(PNG_BYTES);
+    }) as unknown as typeof fetch;
+    const lookup = async () => [{ address: '192.168.1.20', family: 4 }];
+    const message = fakeMessage([
+      { name: 'interno.png', contentType: 'image/png', size: 10, url: 'https://interno.example/foto.png' },
+    ]);
+    const result = await collectImageParts(message, { fetchImpl, lookup });
+
+    expect(calls).toBe(0);
+    expect(result.parts).toEqual([]);
+    expect(result.notes.join(' ')).toContain('resuelve');
+  });
+
+  it('no sigue redirecciones hacia metadata y solo pide el primer salto', async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://169.254.169.254/latest/meta-data/' },
+      });
+    }) as unknown as typeof fetch;
+    const message = fakeMessage([
+      { name: 'redirige.png', contentType: 'image/png', size: 10, url: 'https://cdn.test/redirige.png' },
+    ]);
+    const result = await collectImageParts(message, { fetchImpl });
+
+    expect(urls).toEqual(['https://cdn.test/redirige.png']);
+    expect(result.parts).toEqual([]);
+    expect(result.notes.join(' ')).toContain('no permitida');
+  });
+
+  it('sigue redirecciones publicas y descarga la imagen final', async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith('/viejo.png')) {
+        return new Response(null, {
+          status: 301,
+          headers: { location: 'https://cdn.test/nuevo.png' },
+        });
+      }
+      return okResponse(PNG_BYTES);
+    }) as unknown as typeof fetch;
+    const message = fakeMessage([
+      { name: 'viejo.png', contentType: 'image/png', size: 10, url: 'https://cdn.test/viejo.png' },
+    ]);
+    const result = await collectImageParts(message, { fetchImpl });
+
+    expect(urls).toEqual(['https://cdn.test/viejo.png', 'https://cdn.test/nuevo.png']);
+    expect(result.parts).toHaveLength(1);
+    expect(result.parts[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+  });
+
+  it('falla cerrado si el DNS no resuelve el adjunto', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return okResponse(PNG_BYTES);
+    }) as unknown as typeof fetch;
+    const lookup = async () => {
+      throw new Error('ENOTFOUND');
+    };
+    const message = fakeMessage([
+      { name: 'raro.png', contentType: 'image/png', size: 10, url: 'https://raro.example/a.png' },
+    ]);
+    const result = await collectImageParts(message, { fetchImpl, lookup });
+
+    expect(calls).toBe(0);
+    expect(result.parts).toEqual([]);
+    expect(result.notes.join(' ')).toContain('resolver');
   });
 });

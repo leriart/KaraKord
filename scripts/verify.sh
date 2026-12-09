@@ -16,6 +16,7 @@ npm test
 echo "== build =="
 npm run build
 node --check dashboard/app.js
+node --check dashboard/theme.js
 echo "== audit =="
 npm audit --audit-level=high
 echo "== smoke (gateway falso, sin Discord real) =="

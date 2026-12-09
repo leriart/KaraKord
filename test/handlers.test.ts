@@ -631,7 +631,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
       id: 'm-new-participant',
       authorId: 'u-sam',
       authorName: 'Sam',
-      content: 'Tocó ponerle al rol Neistrosa o algo así.',
+      content: 'Tocó ponerle al rol Nebulosa o algo así.',
     });
     await handleMessageCreate(fake.message, deps);
     expect(fake.sent).toHaveLength(1);
@@ -766,6 +766,79 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(env.social.getProfile('user-1', 'guild-1')?.dmConsent).toBe(false);
   });
 
+  it('no guarda el mensaje que revoca la memoria y borra los datos previos del ámbito', async () => {
+    const { deps } = await buildDeps(['no deberia'], {}, {
+      decision: { action: 'silent', reason: 'prueba', score: 0.1 },
+    });
+    env.settings.update({ humanity: { relationship: { extraction: true } } });
+    env.memory.ensureUser('user-1', 'Alex', 'Alex');
+    env.memory.recordMessage({
+      id: 'old-user',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'me llamo Alex y me gustan los gatos',
+      createdAt: Date.now() - 60_000,
+    });
+    await env.memory.saveFacts('user-1', extractFacts('me llamo Alex'), {
+      scope: 'guild',
+      channelId: 'channel-1',
+      subjectName: 'Alex',
+    });
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      interests: ['gatos'],
+      memoryConsent: true,
+    });
+    env.social.upsertRelationship({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      warmth: 0.9,
+      familiarity: 0.8,
+      trust: 0.7,
+      interactions: 5,
+    });
+
+    const fake = createFakeMessage({
+      id: 'm-forget',
+      content: 'No guardes nada de mí, olvida lo que sabes.',
+    });
+    await handleMessageCreate(fake.message, deps);
+
+    expect(env.memory.recentMessages('channel-1').some((entry) => entry.userId === 'user-1')).toBe(false);
+    expect(env.memory.listFacts({ userId: 'user-1' })).toHaveLength(0);
+    const profile = env.social.getProfile('user-1', 'guild-1');
+    expect(profile?.memoryConsent).toBe(false);
+    expect(profile?.interests).toEqual([]);
+    expect(env.social.getRelationship('user-1', 'guild-1')).toBeNull();
+  });
+
+  it('no vuelve a guardar mensajes ni hechos después de un opt-out', async () => {
+    const { deps } = await buildDeps(['no deberia'], {}, {
+      decision: { action: 'silent', reason: 'prueba', score: 0.1 },
+    });
+    env.settings.update({ humanity: { relationship: { extraction: true } } });
+    const first = createFakeMessage({
+      id: 'm-optout',
+      content: 'No me recuerdes, por favor.',
+    });
+    await handleMessageCreate(first.message, deps);
+
+    const second = createFakeMessage({
+      id: 'm-after-optout',
+      content: 'Me llamo Alex y me gustan los gatos.',
+    });
+    await handleMessageCreate(second.message, deps);
+
+    expect(env.memory.recentMessages('channel-1')).toHaveLength(0);
+    expect(env.memory.listFacts({ userId: 'user-1' })).toHaveLength(0);
+    expect(env.social.getProfile('user-1', 'guild-1')?.memoryConsent).toBe(false);
+    expect(env.social.getRelationship('user-1', 'guild-1')).toBeNull();
+  });
+
   it('registra feedback cuando el autor continúa después de una respuesta del bot', async () => {
     const { deps } = await buildDeps(['no deberia'], {}, {
       decision: { action: 'silent', reason: 'prueba', score: 0.1 },
@@ -856,6 +929,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     const { deps } = await buildDeps(['no deberia'], {}, {
       decision: { action: 'silent', reason: 'accion directa', score: 0.1 },
     });
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
     const fake = createFakeMessage({ id: 'm-forward', content: 'reenvía esto a #general' });
     await handleMessageCreate(fake.message, deps);
     expect(fake.forwarded).toEqual([{ channelId: 'channel-1', messageId: 'm-forward' }]);
@@ -866,7 +940,10 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     const { deps } = await buildDeps(['no deberia'], {}, {
       decision: { action: 'silent', reason: 'accion directa', score: 0.1 },
     });
-    env.settings.update({ humanity: { actions: { invites: true } } });
+    env.settings.update({
+      access: { ownerUsers: ['user-1'] },
+      humanity: { actions: { invites: true } },
+    });
     const fake = createFakeMessage({ id: 'm-invite', content: 'crea una invitación' });
     await handleMessageCreate(fake.message, deps);
     expect(fake.invites).toHaveLength(1);
@@ -877,7 +954,10 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     const { deps } = await buildDeps(['no deberia'], {}, {
       decision: { action: 'silent', reason: 'accion directa', score: 0.1 },
     });
-    env.settings.update({ humanity: { actions: { pins: true } } });
+    env.settings.update({
+      access: { ownerUsers: ['user-1'] },
+      humanity: { actions: { pins: true } },
+    });
     const fake = createFakeMessage({ id: 'm-pin', content: 'fija este mensaje' });
     await handleMessageCreate(fake.message, deps);
     expect(fake.pins).toEqual(['m-pin']);
@@ -888,6 +968,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     const { deps } = await buildDeps(['no deberia'], {}, {
       decision: { action: 'silent', reason: 'accion directa', score: 0.1 },
     });
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
     const fake = createFakeMessage({
       id: 'm-poll-direct',
       content: 'encuesta: ¿qué jugamos? | Minecraft | Terraria',
@@ -898,5 +979,46 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
       | undefined;
     expect(poll?.question?.text).toBe('¿qué jugamos?');
     expect(poll?.answers?.map((answer) => answer.text)).toEqual(['Minecraft', 'Terraria']);
+  });
+
+  it('un miembro normal no puede reenviar, fijar, invitar ni crear encuestas', async () => {
+    const { deps } = await buildDeps(['no deberia'], {}, {
+      decision: { action: 'silent', reason: 'accion directa', score: 0.1 },
+    });
+    env.settings.update({
+      humanity: { actions: { invites: true, pins: true, polls: true, forwards: true } },
+    });
+    const fake = createFakeMessage({ id: 'm-forward-viewer', content: 'reenvía esto a #general' });
+    await handleMessageCreate(fake.message, deps);
+    const invite = createFakeMessage({ id: 'm-invite-viewer', content: 'crea una invitación' });
+    await handleMessageCreate(invite.message, deps);
+    const pin = createFakeMessage({ id: 'm-pin-viewer', content: 'fija este mensaje' });
+    await handleMessageCreate(pin.message, deps);
+    const poll = createFakeMessage({
+      id: 'm-poll-viewer',
+      content: 'encuesta: ¿qué jugamos? | Minecraft | Terraria',
+    });
+    await handleMessageCreate(poll.message, deps);
+
+    expect(fake.forwarded).toHaveLength(0);
+    expect(invite.invites).toHaveLength(0);
+    expect(pin.pins).toHaveLength(0);
+    expect(poll.sent[0]?.options.poll).toBeUndefined();
+    expect(poll.sent[0]?.content).toContain('permisos');
+    expect(
+      env.memory.listAudit(20).filter((entry) => entry.action === 'action.denied'),
+    ).toHaveLength(4);
+  });
+
+  it('no ejecuta acciones en un canal apagado aunque quien pida sea owner', async () => {
+    const { deps } = await buildDeps(['no deberia'], {}, {
+      decision: { action: 'silent', reason: 'accion directa', score: 0.1 },
+    });
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
+    env.memory.setChannelPolicy('channel-1', 'off');
+    const fake = createFakeMessage({ id: 'm-forward-off', content: 'reenvía esto a #general' });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.forwarded).toHaveLength(0);
+    expect(fake.sent).toHaveLength(0);
   });
 });

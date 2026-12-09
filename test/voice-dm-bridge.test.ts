@@ -4,6 +4,7 @@ import {
   DM_SUMMARY_MAX_CHARS,
   expectsDirectMessage,
   shouldAcknowledgeDmInVoice,
+  shouldBridgeDirectMessage,
   summarizeDirectMessage,
 } from '../src/voice/dmBridge.js';
 
@@ -125,6 +126,20 @@ describe('summarizeDirectMessage', () => {
     expect(minutes.startsWith('[hace 1 min]')).toBe(true);
     expect(hours.startsWith('[hace 2 h]')).toBe(true);
     expect(days.startsWith('[hace 3 d]')).toBe(true);
+  });
+});
+
+describe('shouldBridgeDirectMessage', () => {
+  it('acepta un MD esperado aunque el owner no lo haya autorizado explícitamente', () => {
+    expect(shouldBridgeDirectMessage({ expected: true, authorizedByOwner: false })).toBe(true);
+  });
+
+  it('acepta un MD de alguien autorizado por el owner aunque no se esperara', () => {
+    expect(shouldBridgeDirectMessage({ expected: false, authorizedByOwner: true })).toBe(true);
+  });
+
+  it('no incorpora a la llamada un MD no esperado ni autorizado', () => {
+    expect(shouldBridgeDirectMessage({ expected: false, authorizedByOwner: false })).toBe(false);
   });
 });
 

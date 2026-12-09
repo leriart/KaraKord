@@ -1,5 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#111827"/>
-  <path d="M18 42V22h6v8l9-8h8L30 32l12 10h-9l-9-8v8z" fill="#a78bfa"/>
-  <circle cx="46" cy="22" r="4" fill="#f472b6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="KaraKord">
+  <defs>
+    <linearGradient id="fondo" x1="8" y1="4" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#123c52"/>
+    </linearGradient>
+    <linearGradient id="brillo" x1="22" y1="14" x2="44" y2="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#bae6fd"/>
+      <stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="18" fill="url(#fondo)"/>
+  <path d="M32 12c1.8 9.2 6.8 14.2 16 16-9.2 1.8-14.2 6.8-16 16-1.8-9.2-6.8-14.2-16-16 9.2-1.8 14.2-6.8 16-16Z" fill="url(#brillo)"/>
+  <circle cx="46.5" cy="17.5" r="3.5" fill="#f472b6"/>
 </svg>

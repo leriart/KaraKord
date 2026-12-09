@@ -1,18 +1,24 @@
 <!doctype html>
-<html lang="es" data-tema="claro">
+<html lang="es" data-tema="claro" data-acento="azul">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fbf9fd" />
     <title>KaraKord · Panel</title>
-    <link rel="icon" href="/favicon.svg" />
-    <meta name="description" content="Panel de control de KaraKord" />
-    <link rel="stylesheet" href="/styles.css?v=11" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="description" content="Panel de control de KaraKord: servidores, memoria, voz y seguridad." />
+    <link rel="stylesheet" href="/styles.css?v=12" />
+    <script src="/theme.js?v=12"></script>
   </head>
   <body>
+    <a class="skip-link" href="#main">Saltar al contenido</a>
     <div id="app" class="app">
-      <div class="loading">Cargando KaraKord…</div>
+      <main id="main" class="loading" tabindex="-1" aria-busy="true">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Cargando KaraKord…</span>
+      </main>
     </div>
-    <script type="module" src="/app.js?v=11"></script>
+    <script type="module" src="/app.js?v=12"></script>
   </body>
 </html>

@@ -95,7 +95,7 @@ export const envSchema = z.object({
   KARAKORD_CHIME_COOLDOWN_MS: intFromEnv(600_000),
   KARAKORD_REACT_COOLDOWN_MS: intFromEnv(120_000),
   KARAKORD_QUIET_HOURS: z.string().default(''),
-  KARAKORD_TIMEZONE: z.string().default('America/Mexico_City'),
+  KARAKORD_TIMEZONE: z.string().default('UTC'),
   KARAKORD_MAX_RESPONSE_CHARS: intFromEnv(1_900, 100),
   KARAKORD_HISTORY_WINDOW: intFromEnv(12, 0),
   KARAKORD_TENOR_API_KEY: z.string().optional(),

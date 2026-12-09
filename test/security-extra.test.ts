@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SecretStore, decrypt, encrypt } from '../src/security/secrets.js';
 import { base32Decode, base32Encode, generateTotpSecret, hotp, totp, verifyTotp } from '../src/security/totp.js';
 import { checkAccess, isAdmin, isDmAllowed, isGuildAllowed } from '../src/security/access.js';
+import { HumanStateService } from '../src/human/state.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 
 let env: TestEnv;
@@ -117,5 +118,73 @@ describe('identidad configurable', () => {
     const audit = env.memory.listAudit(1)[0];
     expect(JSON.stringify(audit)).not.toContain('sk-no-debe-aparecer');
     expect(JSON.stringify(audit)).not.toContain('tampoco');
+  });
+});
+
+describe('borrado de perfil social', () => {
+  it('deleteProfile limpia eventos, iniciativa, aprobaciones DM y estado humano', () => {
+    env = createTestEnv();
+    const social = env.social;
+    const count = (sql: string, ...params: unknown[]): number =>
+      (env.db.prepare(sql).get(...params) as { count: number }).count;
+
+    social.upsertProfile({ userId: 'u1', guildId: 'g1', notes: 'privado' });
+    social.recordEvent('evento-actor', { guildId: 'g1', actorId: 'u1' });
+    social.recordEvent('evento-target', { guildId: 'g1', targetId: 'u1' });
+    social.recordEvent('evento-otro', { guildId: 'g1', actorId: 'u2' });
+    social.logInitiative({ kind: 'follow_up', userId: 'u1', guildId: 'g1' });
+    env.memory.createDmApproval({
+      targetUserId: 'u1',
+      sourceGuildId: 'g1',
+      content: 'hola',
+    });
+    const human = new HumanStateService(env.db);
+    human.rememberMoment({ userId: 'u1', guildId: 'g1', text: 'un momento' });
+    human.noteThought({ userId: 'u1', guildId: 'g1', text: 'una idea' });
+    human.setFocus('c1', 'g1', {
+      topic: 'charla',
+      participants: [{ userId: 'u1' }, { userId: 'u2' }],
+    });
+
+    expect(social.deleteProfile('u1')).toBe(true);
+    expect(
+      count('SELECT COUNT(*) AS count FROM social_events WHERE actor_id = ? OR target_id = ?', 'u1', 'u1'),
+    ).toBe(0);
+    expect(count('SELECT COUNT(*) AS count FROM social_events')).toBe(1);
+    expect(
+      count('SELECT COUNT(*) AS count FROM initiative_log WHERE user_id = ?', 'u1'),
+    ).toBe(0);
+    expect(
+      count('SELECT COUNT(*) AS count FROM dm_approvals WHERE target_user_id = ?', 'u1'),
+    ).toBe(0);
+    expect(
+      count('SELECT COUNT(*) AS count FROM human_memories WHERE user_id = ?', 'u1'),
+    ).toBe(0);
+    expect(
+      count('SELECT COUNT(*) AS count FROM human_thoughts WHERE user_id = ?', 'u1'),
+    ).toBe(0);
+    expect(human.getFocus('c1')?.participants.map((entry) => entry.userId)).toEqual(['u2']);
+  });
+
+  it('deleteProfile con guildId solo borra ese servidor', () => {
+    env = createTestEnv();
+    const social = env.social;
+    const count = (sql: string, ...params: unknown[]): number =>
+      (env.db.prepare(sql).get(...params) as { count: number }).count;
+
+    social.upsertProfile({ userId: 'u1', guildId: 'g1' });
+    social.upsertProfile({ userId: 'u1', guildId: 'g2' });
+    social.recordEvent('evento-g1', { guildId: 'g1', actorId: 'u1' });
+    social.recordEvent('evento-g2', { guildId: 'g2', actorId: 'u1' });
+
+    expect(social.deleteProfile('u1', 'g1')).toBe(true);
+    expect(social.getProfile('u1', 'g1')).toBeNull();
+    expect(social.getProfile('u1', 'g2')).not.toBeNull();
+    expect(
+      count("SELECT COUNT(*) AS count FROM social_events WHERE guild_id = 'g1'"),
+    ).toBe(0);
+    expect(
+      count("SELECT COUNT(*) AS count FROM social_events WHERE guild_id = 'g2'"),
+    ).toBe(1);
   });
 });

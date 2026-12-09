@@ -11,14 +11,62 @@ export class TimeoutError extends Error {
   }
 }
 
-export function withTimeout<T>(promise: Promise<T>, ms: number, label = 'operacion'): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TimeoutError(label, ms)), ms);
+export class AbortError extends Error {
+  constructor(label = 'operacion') {
+    super(`${label} cancelada`);
+    this.name = 'AbortError';
+  }
+}
+
+export interface WithTimeoutOptions {
+  /** Corta la espera cuando la senal se dispara; no cancela la promesa original. */
+  signal?: AbortSignal;
+  /** Se invoca al vencer el plazo, antes de rechazar con `TimeoutError`. */
+  onTimeout?: () => void;
+}
+
+function abortReason(signal: AbortSignal | undefined, label: string): Error {
+  const reason: unknown = signal?.reason;
+  return reason instanceof Error ? reason : new AbortError(label);
+}
+
+export function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label = 'operacion',
+  options: WithTimeoutOptions = {},
+): Promise<T> {
+  if (options.signal?.aborted) {
+    return Promise.reject(abortReason(options.signal, label));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    function finish(callback: () => void): void {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      callback();
+    }
+
+    function onAbort(): void {
+      finish(() => reject(abortReason(options.signal, label)));
+    }
+
+    timer = setTimeout(() => {
+      finish(() => {
+        options.onTimeout?.();
+        reject(new TimeoutError(label, ms));
+      });
+    }, ms);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error: unknown) => finish(() => reject(error)),
+    );
   });
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer) clearTimeout(timer);
-  }) as Promise<T>;
 }
 
 export interface RetryOptions {
@@ -78,24 +126,33 @@ export class KeyedQueue {
 
 export class Semaphore {
   private active = 0;
+  private readonly limit: number;
   private readonly waiters: Array<() => void> = [];
 
-  constructor(private readonly limit: number) {}
+  constructor(limit: number) {
+    this.limit = Math.max(1, Math.floor(limit));
+  }
 
   async acquire(): Promise<() => void> {
     if (this.active < this.limit) {
       this.active += 1;
     } else {
+      // `release()` transfiere el permiso directamente al waiter. Así el
+      // contador no baja antes de que el waiter despierte y un `acquire()`
+      // nuevo no puede colarse en esa ventana (carrera de sobre-suscripción).
       await new Promise<void>((resolve) => this.waiters.push(resolve));
-      this.active += 1;
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.active -= 1;
       const next = this.waiters.shift();
-      if (next) next();
+      if (next) {
+        // El permiso sigue ocupado, solo cambia de dueño.
+        next();
+      } else {
+        this.active = Math.max(0, this.active - 1);
+      }
     };
   }
 

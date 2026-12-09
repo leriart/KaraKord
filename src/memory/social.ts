@@ -511,6 +511,9 @@ export class SocialMemory {
   /**
    * Borra el perfil y sus datos asociados. Sin `guildId` elimina todo lo del
    * usuario en todos los ámbitos; con `guildId` limita el borrado a ese guild.
+   *
+   * `human_reflections` es un resumen por guild/día sin `user_id`: no se puede
+   * filtrar por persona sin borrar contenido de terceros, así que se conserva.
    */
   deleteProfile(userId: string, guildId?: string): boolean {
     const id = requiredId(userId, 'userId');
@@ -533,14 +536,75 @@ export class SocialMemory {
           id,
           scope,
         );
+        this.stmt(
+          "DELETE FROM social_events WHERE (actor_id = ? OR target_id = ?) AND ifnull(guild_id, '') = ?",
+        ).run(id, id, scope);
+        this.stmt(
+          "DELETE FROM initiative_log WHERE user_id = ? AND ifnull(guild_id, '') = ?",
+        ).run(id, scope);
+        this.stmt(
+          "DELETE FROM dm_approvals WHERE target_user_id = ? AND ifnull(source_guild_id, '') = ?",
+        ).run(id, scope);
+        this.stmt(
+          "DELETE FROM human_memories WHERE user_id = ? AND ifnull(guild_id, '') = ?",
+        ).run(id, scope);
+        this.stmt(
+          "DELETE FROM human_thoughts WHERE user_id = ? AND ifnull(guild_id, '') = ?",
+        ).run(id, scope);
       } else {
         this.stmt('DELETE FROM commitments WHERE user_id = ?').run(id);
         this.stmt('DELETE FROM interaction_feedback WHERE user_id = ?').run(id);
         this.stmt('DELETE FROM inside_jokes WHERE user_id = ?').run(id);
         this.stmt('DELETE FROM relationship_state WHERE user_id = ?').run(id);
+        this.stmt('DELETE FROM social_events WHERE actor_id = ? OR target_id = ?').run(id, id);
+        this.stmt('DELETE FROM initiative_log WHERE user_id = ?').run(id);
+        this.stmt('DELETE FROM dm_approvals WHERE target_user_id = ?').run(id);
+        this.stmt('DELETE FROM human_memories WHERE user_id = ?').run(id);
+        this.stmt('DELETE FROM human_thoughts WHERE user_id = ?').run(id);
       }
+      this.scrubHumanFocus(id, guildId);
       return profile.changes > 0;
     });
+  }
+
+  /**
+   * Quita al usuario de los focos conversacionales de `human_state` para no
+   * dejar su id en el contexto de un canal después de borrar su memoria.
+   */
+  private scrubHumanFocus(userId: string, guildId?: string): void {
+    const rows = this.stmt("SELECT key, payload FROM human_state WHERE key LIKE 'focus:%'").all() as
+      Array<{ key: string; payload: string }>;
+    if (rows.length === 0) return;
+    const update = this.stmt('UPDATE human_state SET payload = ?, updated_at = ? WHERE key = ?');
+    const now = Date.now();
+    for (const row of rows) {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(row.payload);
+      } catch {
+        continue;
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) continue;
+      const state = payload as { guildId?: unknown; participants?: unknown };
+      if (
+        guildId !== undefined &&
+        (typeof state.guildId === 'string' ? state.guildId : '') !== guildId
+      ) {
+        continue;
+      }
+      if (!Array.isArray(state.participants)) continue;
+      const participants = state.participants.filter(
+        (entry) =>
+          !(
+            entry !== null &&
+            typeof entry === 'object' &&
+            (entry as { userId?: unknown }).userId === userId
+          ),
+      );
+      if (participants.length === state.participants.length) continue;
+      state.participants = participants;
+      update.run(JSON.stringify(state), now, row.key);
+    }
   }
 
   /** Consentimiento explícito para DMs. Sin perfil, el valor por defecto es no. */

@@ -5,27 +5,27 @@ import { mentionsBotName } from '../src/voice/stt.js';
 describe('mentionsOtherPerson', () => {
   it('detecta un pedido dirigido a otra persona del VC', () => {
     expect(
-      mentionsOtherPerson('eh Néstor, te puedes salir de la llamada', ['Néstor', 'Lerit']),
+      mentionsOtherPerson('eh Río, te puedes salir de la llamada', ['Río', 'Sam']),
     ).toBe(true);
   });
 
   it('no se activa cuando el pedido es para el bot', () => {
-    expect(mentionsOtherPerson('Kara, te puedes salir de la llamada', ['Néstor'])).toBe(false);
+    expect(mentionsOtherPerson('Kara, te puedes salir de la llamada', ['Río'])).toBe(false);
   });
 
   it('no se activa por una mención casual sin pedido', () => {
-    expect(mentionsOtherPerson('Néstor es un crack', ['Néstor'])).toBe(false);
+    expect(mentionsOtherPerson('Río es un crack', ['Río'])).toBe(false);
   });
 
   it('tolera acentos y mayúsculas', () => {
-    expect(mentionsOtherPerson('NESTOR, SALTE DE LA LLAMADA', ['Néstor'])).toBe(true);
+    expect(mentionsOtherPerson('RIO, SALTE DE LA LLAMADA', ['Río'])).toBe(true);
   });
 });
 
 describe('mentionsOtherName', () => {
   it('detecta el nombre de otra persona al inicio de una pregunta', () => {
-    expect(mentionsOtherName('Néstor, ¿te vas?', ['Néstor'])).toBe(true);
-    expect(mentionsOtherName('¿Qué opinas?', ['Néstor'])).toBe(false);
+    expect(mentionsOtherName('Río, ¿te vas?', ['Río'])).toBe(true);
+    expect(mentionsOtherName('¿Qué opinas?', ['Río'])).toBe(false);
   });
 });
 
@@ -36,7 +36,7 @@ describe('mentionsBotName con variantes del STT', () => {
   });
 
   it('no confunde una mención casual a otra persona', () => {
-    expect(mentionsBotName('Hola Néstor', { botName: 'KaraKord' })).toBe(false);
+    expect(mentionsBotName('Hola Río', { botName: 'KaraKord' })).toBe(false);
   });
 });
 

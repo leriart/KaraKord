@@ -13,6 +13,10 @@ const state = {
   guildsLoaded: false,
 };
 let guildsLoading = null;
+let flashTimer = null;
+let sidebarResizeHandler = null;
+let paletteController = null;
+let chromeBound = false;
 
 const TABS = [
   ['overview', 'Resumen'],
@@ -29,6 +33,7 @@ const TABS = [
   ['capabilities', 'Capacidades'],
   ['voice', 'Voz'],
   ['security', 'Seguridad'],
+  ['system', 'Sistema'],
   ['logs', 'Logs'],
   ['playground', 'Playground'],
   ['audit', 'Auditoría'],
@@ -39,16 +44,16 @@ const TAB_GROUPS = [
   ['Operación', ['overview', 'servers', 'channels', 'dms']],
   ['Contenido', ['gallery']],
   ['Comportamiento', ['settings', 'humanity', 'voice', 'access']],
-  ['Sistema', ['connections', 'models', 'capabilities', 'memory', 'security']],
+  ['Sistema', ['connections', 'models', 'capabilities', 'memory', 'security', 'system']],
   ['Avanzado', ['logs', 'playground', 'audit', 'users']],
 ];
 
 const SCOPED_TABS = new Set(['overview', 'servers', 'channels', 'memory', 'voice', 'access']);
 
 const TAB_ICONS = {
-  overview: '◈', servers: '▣', connections: '⇄', models: '◈', settings: '◐', humanity: '◉', gallery: '❖',
-  access: '⛨', dms: '✉', channels: '☰', memory: '◫', capabilities: '⧉', voice: '◍', security: '⌘',
-  logs: '▤', playground: '⌕', audit: '▥', users: '☷',
+  overview: 'overview', servers: 'servers', connections: 'connections', models: 'models', settings: 'settings', humanity: 'humanity', gallery: 'gallery',
+  access: 'access', dms: 'dms', channels: 'channels', memory: 'memory', capabilities: 'capabilities', voice: 'voice', security: 'security', system: 'system',
+  logs: 'logs', playground: 'playground', audit: 'audit', users: 'users',
 };
 
 const TAB_META = {
@@ -66,11 +71,188 @@ const TAB_META = {
   capabilities: ['Capacidades', 'Herramientas, propuestas y ejecuciones.'],
   voice: ['Voz', 'TTS, STT y llamadas.'],
   security: ['Seguridad', 'Contraseña, 2FA y sesiones.'],
+  system: ['Sistema', 'Versión en ejecución, proceso, base de datos y copias de seguridad.'],
   logs: ['Logs', 'Eventos del proceso y errores.'],
   playground: ['Playground', 'Prueba la IA sin tocar Discord.'],
   audit: ['Auditoría', 'Quién cambió qué y cuándo.'],
   users: ['Usuarios', 'Cuentas del dashboard.'],
 };
+
+// ---------------------------------------------------------------- apariencia
+
+const THEME_MODES = [
+  ['auto', 'Automático', 'auto'],
+  ['claro', 'Claro', 'sun'],
+  ['oscuro', 'Oscuro', 'moon'],
+];
+
+const FALLBACK_ACCENTS = [
+  { id: 'azul', label: 'Azul cian', swatch: '#38bdf8', swatchDark: '#7dd3fc' },
+  { id: 'violeta', label: 'Violeta', swatch: '#8b5cf6', swatchDark: '#cfbcff' },
+  { id: 'verde', label: 'Verde esmeralda', swatch: '#10b981', swatchDark: '#6ee7b7' },
+  { id: 'ambar', label: 'Ámbar', swatch: '#d97706', swatchDark: '#fcd34d' },
+  { id: 'rosa', label: 'Rosa', swatch: '#db2777', swatchDark: '#ffb1c8' },
+];
+
+const SHORTCUT_LABEL = /Mac|iPhone|iPad|iPod/i.test(navigator.platform ?? '') ? '⌘ K' : 'Ctrl K';
+
+let fallbackTheme = null;
+
+function createFallbackTheme() {
+  const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+  const modes = THEME_MODES.map(([id]) => id);
+  const accents = FALLBACK_ACCENTS.map((entry) => entry.id);
+  const read = (key, allowed, fallback) => {
+    try {
+      const value = window.localStorage.getItem(key);
+      return allowed.includes(value) ? value : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const write = (key, value) => {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      /* sin almacenamiento */
+    }
+  };
+  let mode = read('karakord.theme', modes, 'auto');
+  let accent = read('karakord.accent', accents, 'azul');
+  const resolve = () => (mode === 'auto' ? (media?.matches ? 'oscuro' : 'claro') : mode);
+  const apply = (emit = true) => {
+    const root = document.documentElement;
+    const resolved = resolve();
+    root.dataset.tema = resolved;
+    root.dataset.temaModo = mode;
+    root.dataset.acento = accent;
+    root.style.colorScheme = resolved === 'oscuro' ? 'dark' : 'light';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', resolved === 'oscuro' ? '#111318' : '#fbf9fd');
+    if (emit) {
+      window.dispatchEvent(new CustomEvent('karakord:theme', { detail: { mode, accent, resolved } }));
+    }
+  };
+  media?.addEventListener?.('change', () => {
+    if (mode === 'auto') apply();
+  });
+  const setMode = (next) => {
+    if (!modes.includes(next)) return mode;
+    mode = next;
+    write('karakord.theme', mode);
+    apply();
+    return mode;
+  };
+  const setAccent = (next) => {
+    if (!accents.includes(next)) return accent;
+    accent = next;
+    write('karakord.accent', accent);
+    apply();
+    return accent;
+  };
+  apply(false);
+  return {
+    getMode: () => mode,
+    setMode,
+    getAccent: () => accent,
+    setAccent,
+    cycleAccent: () => setAccent(accents[(accents.indexOf(accent) + 1) % accents.length]),
+    palettes: FALLBACK_ACCENTS,
+  };
+}
+
+function themeApi() {
+  const api = window.KaraTheme;
+  if (api && typeof api.getMode === 'function' && typeof api.setMode === 'function') return api;
+  if (!fallbackTheme) fallbackTheme = createFallbackTheme();
+  return fallbackTheme;
+}
+
+function themeModeLabel(mode) {
+  return THEME_MODES.find(([id]) => id === mode)?.[1] ?? 'Automático';
+}
+
+function themeModeIcon(mode) {
+  return THEME_MODES.find(([id]) => id === mode)?.[2] ?? 'auto';
+}
+
+function accentLabel(id) {
+  const palettes = themeApi().palettes?.length ? themeApi().palettes : FALLBACK_ACCENTS;
+  return palettes.find((entry) => entry.id === id)?.label ?? id;
+}
+
+function accentPalettes() {
+  const palettes = themeApi().palettes;
+  return Array.isArray(palettes) && palettes.length ? palettes : FALLBACK_ACCENTS;
+}
+
+function cycleThemeMode() {
+  const order = ['auto', 'claro', 'oscuro'];
+  const mode = themeApi().getMode();
+  return themeApi().setMode(order[(order.indexOf(mode) + 1) % order.length]);
+}
+
+// ---------------------------------------------------------------- iconografía
+
+const ICON_PATHS = {
+  spark: '<path d="M12 2.5c1.1 5.1 4.4 8.4 9.5 9.5-5.1 1.1-8.4 4.4-9.5 9.5-1.1-5.1-4.4-8.4-9.5-9.5 5.1-1.1 8.4-4.4 9.5-9.5Z"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18h1.4a2.3 2.3 0 0 0 0-4.6h-1a1.7 1.7 0 0 1 0-3.4H17A4 4 0 0 0 21 9a6.6 6.6 0 0 0-9-6Z"/><circle cx="7.6" cy="10.2" r="1" fill="currentColor" stroke="none"/><circle cx="10.4" cy="6.9" r="1" fill="currentColor" stroke="none"/><circle cx="14.6" cy="7.1" r="1" fill="currentColor" stroke="none"/>',
+  auto: '<circle cx="12" cy="12" r="8.2"/><path d="M12 3.8a8.2 8.2 0 0 1 0 16.4Z" fill="currentColor" stroke="none"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M2 12h2.2M19.8 12H22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M19.1 4.9l-1.6 1.6M6.5 17.5l-1.6 1.6"/>',
+  moon: '<path d="M20.4 14.1A8.4 8.4 0 0 1 9.9 3.6 8.5 8.5 0 1 0 20.4 14.1Z"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  users: '<circle cx="9" cy="8" r="3.4"/><path d="M2.6 20a6.4 6.4 0 0 1 12.8 0M16 5.2a3.4 3.4 0 0 1 0 6M17.6 14.6A6 6 0 0 1 21.4 20"/>',
+  logout: '<path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M16 17l5-5-5-5M21 12H9"/>',
+  security: '<path d="M12 3 5 6v5c0 4.6 3 8.3 7 10 4-1.7 7-5.4 7-10V6l-7-3Z"/><path d="m9.4 11.6 1.8 1.8 3.5-3.7"/>',
+  shield: '<path d="M12 3 5 6v5c0 4.6 3 8.3 7 10 4-1.7 7-5.4 7-10V6l-7-3Z"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l2 2M18 5l2 2"/>',
+  eye: '<path d="M2.2 12S5.7 6 12 6s9.8 6 9.8 6-3.5 6-9.8 6-9.8-6-9.8-6Z"/><circle cx="12" cy="12" r="2.6"/>',
+  'eye-off': '<path d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0 1 12 6c6.3 0 9.8 6 9.8 6a17 17 0 0 1-2.4 3.1M6.3 7.4C3.8 9.2 2.2 12 2.2 12S5.7 18 12 18a9.8 9.8 0 0 0 3.6-.7M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  check: '<path d="m5 12.5 4.2 4.2L19 6.5"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  alert: '<path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v5M12 17.2v.1"/>',
+  'arrow-right': '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  overview: '<rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/>',
+  servers: '<rect x="3" y="4" width="18" height="6.5" rx="2.2"/><rect x="3" y="13.5" width="18" height="6.5" rx="2.2"/><path d="M7 7.2h.1M7 16.8h.1M11 7.2h4M11 16.8h4"/>',
+  connections: '<path d="M8 7h11l-3.2-3.2M16 17H5l3.2 3.2"/>',
+  models: '<rect x="7" y="7" width="10" height="10" rx="2.4"/><path d="M9.5 2.5V5M14.5 2.5V5M9.5 19v2.5M14.5 19v2.5M2.5 9.5H5M2.5 14.5H5M19 9.5h2.5M19 14.5h2.5"/>',
+  settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>',
+  humanity: '<path d="M20.8 5.7a5 5 0 0 0-7.1 0L12 7.4l-1.7-1.7a5 5 0 1 0-7.1 7.1L12 21l8.8-8.2a5 5 0 0 0 0-7.1Z"/>',
+  gallery: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-4.6-4.6L7 20"/>',
+  access: '<rect x="3.5" y="10" width="17" height="10.5" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3"/><path d="M12 14.5v1.8"/>',
+  dms: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4.5 7.5 7.5 5.6 7.5-5.6"/>',
+  channels: '<path d="M9.5 3 7 21M17 3l-2.5 18M4 9h17M3 15h17"/>',
+  memory: '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6M4 11.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
+  capabilities: '<path d="M13 2.5 4.5 14H10l-1 7.5L18.5 10H13l1-7.5Z"/>',
+  voice: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/>',
+  logs: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
+  playground: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+  audit: '<path d="M6 3h12a1 1 0 0 1 1 1v17l-3-2-2 2-2-2-2 2-3-2V4a1 1 0 0 1 1-1Z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  system: '<rect x="3" y="4" width="18" height="12.5" rx="2.4"/><path d="M8 20.5h8M12 16.5v4M7 8h4M7 11h7"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  download: '<path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
+};
+
+function icon(name, extraClass = '') {
+  const paths = ICON_PATHS[name] ?? ICON_PATHS.spark;
+  return `<svg class="icon${extraClass ? ` ${extraClass}` : ''}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+}
+
+function visibleTabs() {
+  return TABS
+    .filter(([id]) => id !== 'users' || state.user?.role === 'owner')
+    .map(([id, label]) => ({
+      id,
+      label,
+      icon: TAB_ICONS[id] ?? 'spark',
+      group: TAB_GROUPS.find(([, ids]) => ids.includes(id))?.[0] ?? 'Panel',
+    }));
+}
 
 function esc(value) {
   return String(value ?? '')
@@ -92,6 +274,20 @@ function fmtUptime(seconds) {
   if (s < 3600) return Math.round(s / 60) + ' min';
   if (s < 86400) return (s / 3600).toFixed(1) + ' h';
   return (s / 86400).toFixed(1) + ' d';
+}
+
+function fmtBytes(value) {
+  const bytes = Number(value ?? 0);
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let size = bytes / 1024;
+  let unit = units[0];
+  for (let index = 1; index < units.length && size >= 1024; index += 1) {
+    size /= 1024;
+    unit = units[index];
+  }
+  return `${size >= 10 ? size.toFixed(0) : size.toFixed(1)} ${unit}`;
 }
 
 function fmtTime(ms) {
@@ -128,10 +324,13 @@ function serverOptions() {
 function flash(message, kind = 'ok') {
   const box = document.getElementById('flash');
   if (!box) return;
-  box.innerHTML = `<div class="notice ${kind}">${esc(message)}</div>`;
-  setTimeout(() => {
+  if (flashTimer) clearTimeout(flashTimer);
+  const tone = kind === 'error' ? 'error' : kind === 'warn' ? 'warn' : 'ok';
+  const glyph = tone === 'ok' ? 'check' : 'alert';
+  box.innerHTML = `<div class="notice ${tone} snackbar" role="${tone === 'error' ? 'alert' : 'status'}">${icon(glyph)}<span>${esc(message)}</span></div>`;
+  flashTimer = setTimeout(() => {
     if (box) box.innerHTML = '';
-  }, 5000);
+  }, 5200);
 }
 
 async function api(path, options = {}) {
@@ -165,92 +364,567 @@ function setPath(target, path, value) {
 
 function renderLogin(error) {
   clearInterval(state.timer);
+  state.timer = null;
+  closeChromeOverlays();
+  document.body.classList.remove('drawer-open', 'modal-open');
+  document.title = 'KaraKord · Acceso';
+  const mode = themeApi().getMode();
+  const accent = themeApi().getAccent();
+  const accents = accentPalettes();
   app.innerHTML = `
-    <div class="login-wrap">
-      <form class="login" data-form="login">
-        <h1><span class="brand-dot">●</span> KaraKord</h1>
-        <p>Control de la persona digital en Discord.</p>
-        ${error ? `<div class="notice error" style="margin-bottom:14px">${esc(error)}</div>` : ''}
-        <div class="stack">
-          <label class="field"><span>Usuario</span><input name="username" value="owner" autocomplete="username" required /></label>
-          <label class="field"><span>Contraseña</span><input name="password" type="password" autocomplete="current-password" required /></label>
-          <label class="field"><span>Código 2FA (si está activo)</span><input name="code" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="123456" /></label>
-          <button class="btn primary" type="submit">Entrar</button>
+    <main id="main" class="login-wrap" tabindex="-1">
+      <div class="login-atmosphere" aria-hidden="true"></div>
+      <div class="login-shell">
+        <div class="login-top">
+          <span class="login-secure">${icon('shield')} Acceso privado</span>
+          <button class="icon-btn" type="button" data-theme-toggle aria-label="Cambiar tema (${esc(themeModeLabel(mode))})" title="Cambiar tema">${icon(themeModeIcon(mode))}</button>
         </div>
-      </form>
+        <section class="login-card" aria-labelledby="login-title">
+          <div class="login-brand">
+            <span class="logo-badge">${icon('spark')}</span>
+            <div class="brand-text"><strong>KaraKord</strong><small>Consola de control</small></div>
+          </div>
+          <h1 id="login-title">Bienvenido de nuevo</h1>
+          <p class="login-lead">Supervisa la persona digital, sus servidores, su memoria y su seguridad desde un único lugar.</p>
+          ${error ? `<div class="notice error login-error" role="alert">${icon('alert')}<span>${esc(error)}</span></div>` : ''}
+          <form class="login-form" data-form="login">
+            <label class="field">
+              <span>Usuario</span>
+              <input name="username" value="owner" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus required />
+            </label>
+            <label class="field">
+              <span>Contraseña</span>
+              <span class="input-with-action">
+                <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+                <button class="input-action" type="button" data-action="toggle-password" data-target="login-password" aria-label="Mostrar contraseña" aria-pressed="false">${icon('eye')}</button>
+              </span>
+            </label>
+            <label class="field">
+              <span>Código 2FA <em class="field-optional">opcional</em></span>
+              <input name="code" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="one-time-code" placeholder="123 456" />
+              <small class="field-hint">Solo si tu cuenta tiene activado el segundo factor.</small>
+            </label>
+            <button class="btn primary login-submit" type="submit">Entrar ${icon('arrow-right')}</button>
+          </form>
+          <div class="login-foot">
+            <span class="status-pill"><span class="dot good"></span>Sesión cifrada</span>
+            <span class="login-accent-label">Color</span>
+            <div class="login-accents" role="group" aria-label="Color de acento">
+              ${accents.map((entry) => `<button type="button" class="accent-dot-btn ${entry.id === accent ? 'active' : ''}" data-accent-set="${esc(entry.id)}" aria-label="Acento ${esc(entry.label)}" aria-pressed="${entry.id === accent}"><span class="swatch swatch-${esc(entry.id)}"></span></button>`).join('')}
+            </div>
+          </div>
+        </section>
+        <p class="login-legal">KaraKord · Los accesos y los cambios quedan auditados.</p>
+      </div>
+    </main>`;
+  const username = app.querySelector('input[name="username"]');
+  if (username) requestAnimationFrame(() => { if (document.body.contains(username)) username.focus({ preventScroll: true }); });
+  syncAppearanceControls();
+}
+
+function appearanceMenuMarkup() {
+  const mode = themeApi().getMode();
+  const accent = themeApi().getAccent();
+  const accents = accentPalettes();
+  return `
+    <div class="menu-popover appearance-menu" id="appearance-menu" role="dialog" aria-label="Apariencia" hidden>
+      <div class="menu-heading">
+        <div><strong>Apariencia</strong><small>Ajusta el tema y el acento</small></div>
+        <button class="icon-btn small" type="button" data-popover-close aria-label="Cerrar apariencia">${icon('x')}</button>
+      </div>
+      <div class="menu-section">
+        <span class="menu-label">Tema</span>
+        <div class="segmented" role="group" aria-label="Tema de la interfaz">
+          ${THEME_MODES.map(([id, label, glyph]) => `<button type="button" class="${mode === id ? 'active' : ''}" data-theme-mode="${id}" aria-pressed="${mode === id}">${icon(glyph)}<span>${label}</span></button>`).join('')}
+        </div>
+        <p class="menu-hint">«Automático» sigue la preferencia del sistema.</p>
+      </div>
+      <div class="menu-section">
+        <span class="menu-label">Color de acento</span>
+        <div class="accent-grid" role="group" aria-label="Color de acento">
+          ${accents.map((entry) => `<button type="button" class="accent-option ${accent === entry.id ? 'active' : ''}" data-accent-set="${esc(entry.id)}" aria-pressed="${accent === entry.id}"><span class="swatch swatch-${esc(entry.id)}" aria-hidden="true"></span><span class="accent-name">${esc(entry.label)}</span>${accent === entry.id ? icon('check', 'accent-check') : ''}</button>`).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
+function userMenuMarkup() {
+  const initial = (state.user?.username ?? '?').slice(0, 1).toUpperCase();
+  return `
+    <div class="menu-popover user-menu" id="user-menu" role="dialog" aria-label="Cuenta y sesión" hidden>
+      <div class="user-card">
+        <span class="avatar avatar-lg">${esc(initial)}</span>
+        <div class="user-card-text"><strong>${esc(state.user?.username ?? '')}</strong><small>${esc(state.user?.role ?? '')}</small></div>
+        <span class="badge good">activo</span>
+      </div>
+      <div class="menu-status"><span class="dot good"></span><span>Sesión activa</span><span class="menu-status-note">CSRF protegido</span></div>
+      <div class="menu-separator" role="presentation"></div>
+      <button class="menu-item" type="button" data-tab="security">${icon('security')}<span class="menu-item-text"><strong>Seguridad</strong><small>Sesiones, contraseña y 2FA</small></span>${icon('arrow-right', 'menu-arrow')}</button>
+      <button class="menu-item" type="button" data-action="logout">${icon('logout')}<span class="menu-item-text"><strong>Cerrar sesión</strong><small>Salir de este dispositivo</small></span></button>
+    </div>`;
+}
+
+function paletteMarkup() {
+  return `
+    <div class="palette" id="command-palette" hidden>
+      <div class="palette-scrim" data-palette-close aria-hidden="true"></div>
+      <div class="palette-dialog" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+        <h2 class="sr-only" id="palette-title">Búsqueda rápida</h2>
+        <div class="palette-search-row">
+          ${icon('search')}
+          <input id="palette-input" type="search" role="combobox" aria-expanded="false" aria-controls="palette-list" aria-autocomplete="list" placeholder="Buscar secciones y acciones…" autocomplete="off" spellcheck="false" />
+          <button class="icon-btn small" type="button" data-palette-close aria-label="Cerrar búsqueda">${icon('x')}</button>
+        </div>
+        <div class="palette-list" id="palette-list" role="listbox" aria-labelledby="palette-title"></div>
+        <div class="palette-foot">
+          <span><kbd>↑</kbd><kbd>↓</kbd> navegar</span>
+          <span><kbd>Enter</kbd> abrir</span>
+          <span><kbd>Esc</kbd> cerrar</span>
+        </div>
+      </div>
     </div>`;
 }
 
 function renderShell() {
-  const tabs = TABS.filter(([id]) => id !== 'users' || state.user?.role === 'owner');
+  const tabs = visibleTabs();
   const meta = TAB_META[state.tab] ?? ['Panel', ''];
+  document.title = `KaraKord · ${meta[0]}`;
+  if (state.user && location.hash.slice(1) !== state.tab) {
+    history.replaceState(null, '', `#${state.tab}`);
+  }
   const initial = (state.user?.username ?? '?').slice(0, 1).toUpperCase();
+  const group = TAB_GROUPS.find(([, ids]) => ids.includes(state.tab))?.[0] ?? 'Panel';
+  const mode = themeApi().getMode();
+  const accent = themeApi().getAccent();
   app.innerHTML = `
     <div class="shell">
-      <aside class="sidebar">
+      <aside class="sidebar" id="sidebar" aria-label="Navegación principal">
         <div class="brand">
-          <span class="logo-badge">◈</span>
-          <div><strong>KaraKord</strong><small>Panel de control</small></div>
+          <span class="logo-badge">${icon('spark')}</span>
+          <div class="brand-text"><strong>KaraKord</strong><small>Panel de control</small></div>
+          <button class="icon-btn small sidebar-close" type="button" data-drawer-close aria-label="Cerrar menú">${icon('x')}</button>
         </div>
-        <nav class="tabs">
+        <nav class="tabs" aria-label="Secciones del panel">
           ${TAB_GROUPS.map(([grupo, ids]) => {
-            const visibles = tabs.filter(([id]) => ids.includes(id));
+            const visibles = tabs.filter((tab) => ids.includes(tab.id));
             if (visibles.length === 0) return '';
-            return `<div class="nav-grupo">${grupo}</div>` + visibles
-              .map(([id, label]) => `<button data-tab="${id}" class="${state.tab === id ? 'active' : ''}"><span class="ico">${TAB_ICONS[id] ?? '·'}</span>${label}</button>`)
+            return `<div class="nav-grupo" role="presentation">${grupo}</div>` + visibles
+              .map((tab) => {
+                const active = state.tab === tab.id;
+                return `<button type="button" data-tab="${tab.id}" class="${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''}><span class="ico">${icon(tab.icon)}</span><span class="nav-label">${esc(tab.label)}</span></button>`;
+              })
               .join('');
           }).join('')}
         </nav>
         <div class="sidebar-foot">
-          <div class="who"><span class="avatar">${esc(initial)}</span><div><strong>${esc(state.user?.username ?? '')}</strong><small>${esc(state.user?.role ?? '')}</small></div></div>
-          <button class="btn small ghost" data-action="logout">Salir</button>
+          <div class="who">
+            <span class="avatar">${esc(initial)}</span>
+            <div class="who-text"><strong>${esc(state.user?.username ?? '')}</strong><small>${esc(state.user?.role ?? '')}</small></div>
+          </div>
+          <button class="btn ghost small sidebar-logout" type="button" data-action="logout">${icon('logout')} Salir</button>
         </div>
       </aside>
       <div class="content">
-        <header class="top">
-          <button class="btn-menu" data-action="menu" aria-label="Abrir menú">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-          </button>
-          <div><h2>${esc(meta[0])}</h2><p class="hint">${esc(meta[1])}</p></div>
+        <header class="top" role="banner">
+          <button class="icon-btn btn-menu" type="button" data-action="menu" aria-label="Abrir menú de navegación" aria-controls="sidebar" aria-expanded="false">${icon('menu')}</button>
+          <div class="top-title">
+            <span class="eyebrow">${esc(group)}</span>
+            <h1 id="page-title">${esc(meta[0])}</h1>
+            <p class="hint">${esc(meta[1])}</p>
+          </div>
           <div class="top-tools">
-            ${SCOPED_TABS.has(state.tab) ? `<label class="server-filter"><span>Servidor</span><select id="server-filter" data-server-filter>${serverOptions()}</select></label>` : ''}
-            <span class="status-pill"><span class="dot good"></span>Sesión activa</span>
+            <div class="top-search-group">
+              <button class="search-trigger" type="button" data-action="palette-open" aria-label="Buscar secciones y acciones" aria-keyshortcuts="Control+K Meta+K">${icon('search')}<span class="search-label">Buscar…</span><kbd class="kbd">${SHORTCUT_LABEL}</kbd></button>
+              ${SCOPED_TABS.has(state.tab) ? `<label class="server-filter"><span>Servidor</span><select id="server-filter" data-server-filter aria-label="Filtrar por servidor">${serverOptions()}</select></label>` : ''}
+            </div>
+            <div class="top-actions">
+              <span class="status-pill session-pill" role="status"><span class="dot good"></span><span>Sesión activa</span></span>
+              <button class="icon-btn theme-cycle" type="button" data-theme-toggle aria-label="Cambiar tema (${esc(themeModeLabel(mode))})" title="Tema: ${esc(themeModeLabel(mode))}">${icon(themeModeIcon(mode))}</button>
+              <div class="menu-anchor">
+                <button class="icon-btn appearance-button" type="button" data-action="appearance-menu" data-appearance-button aria-haspopup="dialog" aria-expanded="false" aria-controls="appearance-menu" aria-label="Apariencia: ${esc(themeModeLabel(mode))}, acento ${esc(accentLabel(accent))}" title="Apariencia">
+                  ${icon('palette')}<span class="accent-indicator" aria-hidden="true"></span>
+                </button>
+                ${appearanceMenuMarkup()}
+              </div>
+              <div class="menu-anchor">
+                <button class="avatar-btn" type="button" data-action="user-menu" aria-haspopup="dialog" aria-expanded="false" aria-controls="user-menu" aria-label="Cuenta de ${esc(state.user?.username ?? 'usuario')}"><span class="avatar">${esc(initial)}</span></button>
+                ${userMenuMarkup()}
+              </div>
+            </div>
           </div>
         </header>
-        <div id="flash"></div>
-        <main id="main"><div class="panel"><div class="empty">Cargando…</div></div></main>
+        <div id="flash" class="snackbar-host" aria-live="polite" aria-atomic="true"></div>
+        <main id="main" tabindex="-1">
+          <div class="panel">
+            <div class="skeleton-grid" aria-hidden="true">
+              <div class="skeleton skeleton-kpi"></div><div class="skeleton skeleton-kpi"></div><div class="skeleton skeleton-kpi"></div><div class="skeleton skeleton-kpi"></div>
+              <div class="skeleton skeleton-line wide"></div><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line"></div>
+            </div>
+            <p class="sr-only">Cargando sección</p>
+          </div>
+        </main>
       </div>
     </div>
-    <div class="sidebar-overlay" data-action="menu-close" hidden></div>`;
+    <div class="sidebar-overlay" data-action="menu-close" hidden></div>
+    ${paletteMarkup()}`;
   wireShellMenu();
+  wireShellChrome();
+  syncAppearanceControls();
+  requestAnimationFrame(() => {
+    const activeTab = document.querySelector('.tabs [aria-current="page"]');
+    activeTab?.scrollIntoView({ block: 'nearest' });
+  });
   void loadServerFilter();
 }
 
 /**
- * Menú lateral en móvil. El overlay tapa el contenido (capa 40) y, mientras
- * está abierto, el panel sube a la capa 45 para quedar por encima.
+ * Menú lateral en móvil. El overlay tapa el contenido y el drawer sube un
+ * nivel por encima; el layout usa los tokens de capa del design system.
  */
 function wireShellMenu() {
   const sidebar = document.querySelector('.sidebar');
   const overlay = document.querySelector('.sidebar-overlay');
   if (!sidebar || !overlay) return;
-  const close = () => {
-    sidebar.classList.remove('abierto');
-    sidebar.style.removeProperty('z-index');
-    overlay.hidden = true;
+  const menuButtons = () => document.querySelectorAll('[data-action="menu"]');
+  const open = () => {
+    closeMenuPopovers();
+    sidebar.classList.add('abierto');
+    overlay.hidden = false;
+    menuButtons().forEach((button) => button.setAttribute('aria-expanded', 'true'));
+    document.body.classList.add('drawer-open');
+    const first = sidebar.querySelector('[data-tab]');
+    requestAnimationFrame(() => { if (sidebar.classList.contains('abierto')) first?.focus({ preventScroll: true }); });
   };
-  document.querySelectorAll('[data-action="menu"]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      sidebar.classList.add('abierto');
-      sidebar.style.setProperty('z-index', '45');
-      overlay.hidden = false;
+  menuButtons().forEach((button) => button.addEventListener('click', open));
+  overlay.addEventListener('click', () => closeSidebar({ restoreFocus: true }));
+  sidebar.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => closeSidebar()));
+  sidebar.querySelectorAll('[data-drawer-close]').forEach((button) => button.addEventListener('click', () => closeSidebar({ restoreFocus: true })));
+  if (sidebarResizeHandler) window.removeEventListener('resize', sidebarResizeHandler);
+  sidebarResizeHandler = () => {
+    if (window.innerWidth > 900) closeSidebar();
+  };
+  window.addEventListener('resize', sidebarResizeHandler);
+}
+
+function wireShellChrome() {
+  const pairs = [
+    ['[data-action="appearance-menu"]', 'appearance-menu'],
+    ['[data-action="user-menu"]', 'user-menu'],
+  ];
+  pairs.forEach(([selector, id]) => {
+    const button = document.querySelector(selector);
+    const menu = document.getElementById(id);
+    if (!button || !menu) return;
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const willOpen = menu.hidden;
+      closeMenuPopovers(menu);
+      menu.hidden = !willOpen;
+      button.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) {
+        const first = menu.querySelector('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+        requestAnimationFrame(() => first?.focus({ preventScroll: true }));
+      }
+    });
+    menu.querySelectorAll('[data-popover-close]').forEach((closeButton) => {
+      closeButton.addEventListener('click', () => {
+        menu.hidden = true;
+        button.setAttribute('aria-expanded', 'false');
+        button.focus({ preventScroll: true });
+      });
     });
   });
-  overlay.addEventListener('click', close);
-  sidebar.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', close));
-  window.addEventListener('resize', () => {
-    if (window.innerWidth > 900) close();
+  wireCommandPalette();
+}
+
+function closeMenuPopovers(except = null) {
+  document.querySelectorAll('.menu-popover').forEach((menu) => {
+    if (menu !== except) menu.hidden = true;
   });
+  document.querySelectorAll('[aria-haspopup="dialog"][aria-expanded="true"]').forEach((button) => {
+    if (except && button.getAttribute('aria-controls') === except.id) return;
+    button.setAttribute('aria-expanded', 'false');
+  });
+}
+
+function closeSidebar(options = {}) {
+  const sidebar = document.querySelector('.sidebar');
+  const overlay = document.querySelector('.sidebar-overlay');
+  if (!sidebar) return;
+  const wasOpen = sidebar.classList.contains('abierto');
+  sidebar.classList.remove('abierto');
+  sidebar.style.removeProperty('z-index');
+  if (overlay) overlay.hidden = true;
+  document.body.classList.remove('drawer-open');
+  document.querySelectorAll('[data-action="menu"]').forEach((button) => button.setAttribute('aria-expanded', 'false'));
+  if (wasOpen && options.restoreFocus) document.querySelector('[data-action="menu"]')?.focus({ preventScroll: true });
+}
+
+function closeChromeOverlays() {
+  closeMenuPopovers();
+  if (paletteController) paletteController.close(false);
+  closeSidebar();
+}
+
+function syncAppearanceControls() {
+  const api = themeApi();
+  const mode = api.getMode();
+  const accent = api.getAccent();
+  document.querySelectorAll('[data-theme-mode]').forEach((button) => {
+    const active = button.dataset.themeMode === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  document.querySelectorAll('[data-accent-set]').forEach((button) => {
+    const active = button.dataset.accentSet === accent;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
+    button.innerHTML = icon(themeModeIcon(mode));
+    button.setAttribute('aria-label', `Cambiar tema (${themeModeLabel(mode)})`);
+    button.setAttribute('title', `Tema: ${themeModeLabel(mode)}`);
+  });
+  document.querySelectorAll('[data-appearance-button]').forEach((button) => {
+    button.setAttribute('aria-label', `Apariencia: ${themeModeLabel(mode)}, acento ${accentLabel(accent)}`);
+  });
+}
+
+function openCommandPalette() {
+  paletteController?.open();
+}
+
+function closeCommandPalette(restore = true) {
+  paletteController?.close(restore);
+}
+
+function wireCommandPalette() {
+  const root = document.getElementById('command-palette');
+  const input = root?.querySelector('#palette-input');
+  const list = root?.querySelector('#palette-list');
+  const dialog = root?.querySelector('.palette-dialog');
+  if (!root || !input || !list || !dialog) {
+    paletteController = null;
+    return;
+  }
+  const tabs = visibleTabs();
+  let results = tabs;
+  let index = 0;
+  let lastFocus = null;
+
+  const normalize = (value) => String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  const render = () => {
+    const term = normalize(input.value.trim());
+    const score = (tab) => {
+      if (!term) return 0;
+      const label = normalize(tab.label);
+      const id = normalize(tab.id);
+      const group = normalize(tab.group);
+      if (label === term) return 0;
+      if (label.startsWith(term)) return 1;
+      if (label.includes(term)) return 2;
+      if (id.includes(term)) return 3;
+      if (group.includes(term)) return 4;
+      return 5;
+    };
+    results = tabs
+      .filter((tab) => !term || normalize(`${tab.label} ${tab.group} ${tab.id}`).includes(term))
+      .sort((a, b) => score(a) - score(b));
+    if (index >= results.length) index = Math.max(0, results.length - 1);
+    list.innerHTML = results.map((tab, position) => `
+      <button class="palette-item ${position === index ? 'is-active' : ''}" type="button" role="option" id="palette-opt-${tab.id}" aria-selected="${position === index}" data-tab="${tab.id}">
+        <span class="palette-item-icon">${icon(tab.icon)}</span>
+        <span class="palette-item-text"><strong>${esc(tab.label)}</strong><small>${esc(tab.group)}</small></span>
+        <span class="palette-item-hint">${position === index ? '↵' : ''}</span>
+      </button>`).join('') || `<div class="palette-empty">${icon('search')}<p>Sin resultados para «${esc(input.value.trim())}»</p></div>`;
+    const active = results[index];
+    if (active) input.setAttribute('aria-activedescendant', `palette-opt-${active.id}`);
+    else input.removeAttribute('aria-activedescendant');
+  };
+
+  const open = () => {
+    lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeMenuPopovers();
+    closeSidebar();
+    input.value = '';
+    index = 0;
+    render();
+    root.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    document.body.classList.add('modal-open');
+    requestAnimationFrame(() => {
+      if (root.hidden) return;
+      input.focus({ preventScroll: true });
+    });
+  };
+
+  const close = (restore = true) => {
+    if (root.hidden) return;
+    root.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    document.body.classList.remove('modal-open');
+    if (restore && lastFocus instanceof HTMLElement && document.contains(lastFocus)) {
+      lastFocus.focus({ preventScroll: true });
+    }
+  };
+
+  const choose = (tab) => {
+    if (!tab) return;
+    close(false);
+    setTab(tab.id);
+  };
+
+  input.addEventListener('input', () => {
+    index = 0;
+    render();
+  });
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (results.length) {
+        index = (index + 1) % results.length;
+        render();
+      }
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (results.length) {
+        index = (index - 1 + results.length) % results.length;
+        render();
+      }
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      choose(results[index]);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  });
+
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return;
+    const focusables = [...root.querySelectorAll('button:not([disabled]), input, [href], [tabindex]:not([tabindex="-1"])')]
+      .filter((node) => !node.hidden && node.offsetParent !== null);
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+
+  list.addEventListener('pointerover', (event) => {
+    const item = event.target.closest('.palette-item');
+    if (!item) return;
+    const next = results.findIndex((tab) => tab.id === item.dataset.tab);
+    if (next >= 0 && next !== index) {
+      index = next;
+      render();
+    }
+  });
+
+  root.querySelectorAll('[data-palette-close]').forEach((button) => {
+    button.addEventListener('click', () => close());
+  });
+
+  document.querySelectorAll('[data-action="palette-open"]').forEach((button) => {
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      open();
+    });
+  });
+
+  paletteController = {
+    open,
+    close,
+    isOpen: () => !root.hidden,
+  };
+}
+
+function bindGlobalChrome() {
+  if (chromeBound) return;
+  chromeBound = true;
+
+  document.addEventListener('keydown', (event) => {
+    const key = (event.key ?? '').toLowerCase();
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && key === 'k') {
+      if (!document.getElementById('command-palette')) return;
+      event.preventDefault();
+      if (paletteController?.isOpen()) closeCommandPalette();
+      else openCommandPalette();
+      return;
+    }
+    if (event.key !== 'Escape') return;
+    const lightbox = document.querySelector('.lightbox');
+    if (lightbox) {
+      lightbox.remove();
+      return;
+    }
+    if (paletteController?.isOpen()) {
+      closeCommandPalette();
+      return;
+    }
+    if (document.querySelector('.menu-popover:not([hidden])')) {
+      closeMenuPopovers();
+      return;
+    }
+    if (document.querySelector('.sidebar.abierto')) closeSidebar({ restoreFocus: true });
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('.menu-anchor')) closeMenuPopovers();
+  });
+
+  document.addEventListener('click', (event) => {
+    const themeToggle = event.target.closest('[data-theme-toggle]');
+    if (themeToggle) {
+      cycleThemeMode();
+      syncAppearanceControls();
+      return;
+    }
+    const modeButton = event.target.closest('[data-theme-mode]');
+    if (modeButton) {
+      themeApi().setMode(modeButton.dataset.themeMode);
+      syncAppearanceControls();
+      return;
+    }
+    const accentButton = event.target.closest('[data-accent-set]');
+    if (accentButton) {
+      themeApi().setAccent(accentButton.dataset.accentSet);
+      syncAppearanceControls();
+      return;
+    }
+    const passwordButton = event.target.closest('[data-action="toggle-password"]');
+    if (passwordButton) {
+      const input = document.getElementById(passwordButton.dataset.target);
+      if (input) {
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        passwordButton.setAttribute('aria-pressed', String(show));
+        passwordButton.setAttribute('aria-label', show ? 'Ocultar contraseña' : 'Mostrar contraseña');
+        passwordButton.innerHTML = icon(show ? 'eye-off' : 'eye');
+        input.focus({ preventScroll: true });
+      }
+      event.preventDefault();
+    }
+  });
+
+  window.addEventListener('karakord:theme', () => syncAppearanceControls());
 }
 
 async function ensureServerList() {
@@ -280,7 +954,13 @@ async function loadServerFilter() {
 }
 
 function setTab(tab) {
+  if (!TAB_META[tab]) tab = 'overview';
+  closeChromeOverlays();
   state.tab = tab;
+  document.title = `KaraKord · ${TAB_META[tab][0]}`;
+  if (location.hash.slice(1) !== tab) {
+    history.replaceState(null, '', `#${tab}`);
+  }
   clearInterval(state.timer);
   state.timer = null;
   renderShell();
@@ -306,6 +986,7 @@ async function loadTab() {
       case 'capabilities': await renderCapabilities(main); break;
       case 'voice': await renderVoice(main); break;
       case 'security': await renderSecurity(main); break;
+      case 'system': await renderSystem(main); break;
       case 'logs': await renderLogs(main); break;
       case 'playground': renderPlayground(main); break;
       case 'audit': await renderAudit(main); break;
@@ -1196,10 +1877,11 @@ async function renderAccess(main) {
   ]);
   const s = data.settings;
   const a = s.access;
+  const isOwner = state.user?.role === 'owner';
   main.innerHTML = `
     <div class="panel">
       <h2>Acceso y whitelists</h2>
-      <p class="hint">Solo los servidores y usuarios autorizados pueden interactuar. Los usuarios de la whitelist de DM pueden recibir y enviar mensajes con el bot por privado; los owners/admins siempre pueden. Un guild fuera de la whitelist se ignora por completo.</p>
+      <p class="hint">Solo los servidores y usuarios autorizados pueden interactuar. Los usuarios de la whitelist de DM pueden recibir y enviar mensajes con el bot por privado; los owners/admins siempre pueden. Un guild fuera de la whitelist se ignora por completo.${isOwner ? '' : ' Solo el owner puede editar la lista de owners/admin.'}</p>
       <form data-form="access" class="stack">
         <div class="grid two">
           <label class="field"><span>Política de servidores</span>
@@ -1217,8 +1899,8 @@ async function renderAccess(main) {
           </label>
           <label class="field" style="grid-column:1/-1"><span>Servidores permitidos (IDs, uno por línea)</span><textarea data-path="access.guildWhitelist" data-kind="lines">${esc((a.guildWhitelist ?? []).join('\n'))}</textarea></label>
           <label class="field" style="grid-column:1/-1"><span>Usuarios permitidos por DM (IDs, uno por línea)</span><textarea data-path="access.dmWhitelist" data-kind="lines">${esc((a.dmWhitelist ?? []).join('\n'))}</textarea></label>
-          <label class="field"><span>Administradores de Discord (IDs, uno por línea)</span><textarea data-path="access.adminUsers" data-kind="lines">${esc((a.adminUsers ?? []).join('\n'))}</textarea></label>
-          <label class="field"><span>Owners de Discord (IDs, uno por línea)</span><textarea data-path="access.ownerUsers" data-kind="lines">${esc((a.ownerUsers ?? []).join('\n'))}</textarea></label>
+          ${isOwner ? `<label class="field"><span>Administradores de Discord (IDs, uno por línea)</span><textarea data-path="access.adminUsers" data-kind="lines">${esc((a.adminUsers ?? []).join('\n'))}</textarea></label>
+          <label class="field"><span>Owners de Discord (IDs, uno por línea)</span><textarea data-path="access.ownerUsers" data-kind="lines">${esc((a.ownerUsers ?? []).join('\n'))}</textarea></label>` : ''}
         </div>
         <div class="row"><button class="btn primary" type="submit">Guardar acceso</button></div>
       </form>
@@ -1235,7 +1917,7 @@ async function renderAccess(main) {
       <table>
         <thead><tr><th>Usuario</th><th>ID</th><th></th></tr></thead>
         <tbody>
-          ${(usersData.users ?? []).slice(0, 100).map((user) => `<tr><td>${esc(user.username)}</td><td class="mono">${esc(user.id)}</td><td class="actions"><button class="btn small" data-action="add-dm-user" data-id="${esc(user.id)}">+ DM</button><button class="btn small" data-action="add-admin-user" data-id="${esc(user.id)}">+ Admin</button></td></tr>`).join('') || '<tr><td colspan="3" class="empty">Sin usuarios todavía</td></tr>'}
+          ${(usersData.users ?? []).slice(0, 100).map((user) => `<tr><td>${esc(user.username)}</td><td class="mono">${esc(user.id)}</td><td class="actions"><button class="btn small" data-action="add-dm-user" data-id="${esc(user.id)}">+ DM</button>${isOwner ? `<button class="btn small" data-action="add-admin-user" data-id="${esc(user.id)}">+ Admin</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="3" class="empty">Sin usuarios todavía</td></tr>'}
         </tbody>
       </table>
     </div>`;
@@ -1257,7 +1939,7 @@ async function renderDms(main) {
       <h2>Mensajes directos</h2>
       <p class="hint">Supervisión de solo lectura. Política actual: <strong>${esc(data.dmPolicy ?? '—')}</strong>. Puedes autorizar a una persona o quitarle el permiso sin salir de aquí.</p>
       <form data-form="dm-allow" class="inline" style="margin-bottom:12px">
-        <label class="field"><span>Autorizar MD por ID de usuario</span><input name="userId" inputmode="numeric" pattern="\d{10,25}" placeholder="930199690027364462" required /></label>
+        <label class="field"><span>Autorizar MD por ID de usuario</span><input name="userId" inputmode="numeric" pattern="\d{10,25}" placeholder="ID de usuario de Discord" required /></label>
         <button class="btn small primary" type="submit">Permitir MD</button>
       </form>
       ${unapproved.length ? `<div class="notice warn">Hay ${unapproved.length} conversación(es) con personas que ya no tienen permiso de DM. Revisa que nada raro haya pasado.</div>` : ''}
@@ -1398,6 +2080,65 @@ async function renderSecurity(main) {
     </div>`;
 }
 
+async function renderSystem(main) {
+  const data = await api('/api/system');
+  const stats = data.stats ?? {};
+  const backups = Array.isArray(data.backups) ? data.backups : [];
+  const isOwner = state.user?.role === 'owner';
+  const backupKeep = Number(data.backupKeep ?? 0);
+  main.innerHTML = `
+    <div class="panel system-panel">
+      <div class="system-head">
+        <div class="system-head-text">
+          <h2>Sistema</h2>
+          <p class="hint">Versión en ejecución, estado del proceso y copias de seguridad de la base de datos. Las rutas absolutas del servidor nunca se muestran.</p>
+        </div>
+        <div class="system-actions">
+          ${isOwner
+            ? `<button class="btn primary" type="button" data-action="system-backup">${icon('plus')} Crear backup</button>`
+            : `<span class="badge">${icon('shield')} Solo lectura</span>`}
+        </div>
+      </div>
+      <div class="grid cards system-cards">
+        <div class="card"><div class="label">Versión</div><div class="value">v${esc(data.version ?? '—')}</div><div class="sub">build en ejecución</div></div>
+        <div class="card"><div class="label">Uptime</div><div class="value">${fmtUptime(data.uptimeSeconds)}</div><div class="sub">desde el último arranque</div></div>
+        <div class="card"><div class="label">Node</div><div class="value mono system-value">${esc(data.node ?? '—')}</div><div class="sub">runtime del proceso</div></div>
+        <div class="card"><div class="label">Base de datos</div><div class="value">${Number(stats.messages ?? 0).toLocaleString()}</div><div class="sub">${Number(stats.facts ?? 0)} hechos · ${Number(stats.episodes ?? 0)} resúmenes</div></div>
+        <div class="card"><div class="label">Copias</div><div class="value">${backups.length}</div><div class="sub">retención de ${backupKeep} copia${backupKeep === 1 ? '' : 's'}</div></div>
+      </div>
+      <div class="system-meta">
+        <span class="chip system-path">${icon('folder')}<span class="mono">${esc(data.backupDir ?? '—')}</span></span>
+        <span class="chip">${icon('users')} ${Number(stats.users ?? 0).toLocaleString()} personas</span>
+        <span class="chip">${icon('channels')} ${Number(stats.channels ?? 0).toLocaleString()} canales</span>
+        <span class="chip">${icon('memory')} ${Number(stats.replies ?? 0).toLocaleString()} respuestas</span>
+        ${isOwner ? '' : '<span class="hint system-note">Solo el owner puede crear, descargar o borrar copias de seguridad.</span>'}
+      </div>
+    </div>
+    <div class="panel system-panel">
+      <div class="system-head">
+        <div class="system-head-text">
+          <h2>Copias de seguridad</h2>
+          <p class="hint">Copias consistentes de SQLite. La retención se aplica automáticamente al crear una nueva.</p>
+        </div>
+        <span class="badge ${backups.length ? 'good' : ''}">${backups.length} copia${backups.length === 1 ? '' : 's'}</span>
+      </div>
+      <div class="table-scroll system-table">
+        <table>
+          <thead><tr><th>Archivo</th><th>Tamaño</th><th>Creada</th>${isOwner ? '<th>Acciones</th>' : ''}</tr></thead>
+          <tbody>
+            ${backups.map((backup) => `
+              <tr>
+                <td><span class="backup-name">${icon('memory')}<span class="mono">${esc(backup.name)}</span></span></td>
+                <td class="backup-size">${fmtBytes(backup.bytes)}</td>
+                <td class="backup-date">${fmtTime(backup.createdAt)}</td>
+                ${isOwner ? `<td><div class="backup-actions"><a class="btn small" href="/api/system/backups/${encodeURIComponent(backup.name)}" download="${esc(backup.name)}">${icon('download')} Descargar</a><button class="btn small danger" type="button" data-action="system-delete" data-id="${esc(backup.name)}">${icon('trash')} Borrar</button></div></td>` : ''}
+              </tr>`).join('') || `<tr><td colspan="${isOwner ? 5 : 4}" class="empty">Todavía no hay copias de seguridad.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
 async function renderChannels(main) {
   await ensureServerList();
   const data = await api('/api/channels' + serverQuery({ limit: 1_000 }));
@@ -1531,7 +2272,7 @@ async function renderCapabilities(main) {
               <td class="mono">${esc(proposal.capabilityId)}<div class="hint">${esc(proposal.manifest.description)}</div></td>
               <td>${esc(proposal.proposedBy ?? '—')}</td>
               <td>${esc(proposal.manifest.risk)}</td>
-              <td class="mono">${esc((proposal.manifest.permissions ?? []).join(', ') || '—')}</td>
+              <td class="mono">${esc((proposal.manifest.permissions ?? []).join(', ') || '—')}${proposal.code ? `<details class="code-preview"><summary>Ver código antes de aprobar</summary><pre>${esc(proposal.code)}</pre></details>` : ''}</td>
               <td class="actions">
                 <button class="btn small primary" data-action="cap-approve" data-id="${esc(proposal.id)}" ${canReview ? '' : 'disabled'}>Aprobar</button>
                 <button class="btn small danger" data-action="cap-reject" data-id="${esc(proposal.id)}" ${canReview ? '' : 'disabled'}>Rechazar</button>
@@ -1913,6 +2654,32 @@ app.addEventListener('click', async (event) => {
       await loadTab();
       return;
     }
+    if (action === 'system-backup') {
+      const original = button.innerHTML;
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      button.innerHTML = `${icon('memory')} Creando…`;
+      try {
+        await api('/api/system/backup', { method: 'POST', body: {} });
+        flash('Copia de seguridad creada.');
+        await loadTab();
+      } catch (error) {
+        if (document.contains(button)) {
+          button.disabled = false;
+          button.removeAttribute('aria-busy');
+          button.innerHTML = original;
+        }
+        throw error;
+      }
+      return;
+    }
+    if (action === 'system-delete') {
+      if (!confirm('¿Borrar esta copia de seguridad? Esta acción no se puede deshacer.')) return;
+      await api(`/api/system/backups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      flash('Copia de seguridad borrada.');
+      await loadTab();
+      return;
+    }
     if (action === 'session-revoke') {
       await api(`/api/security/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
       flash('Sesión revocada.');
@@ -2174,6 +2941,8 @@ async function boot() {
     const data = await api('/api/me');
     state.user = data.user;
     state.csrf = data.csrf;
+    const hash = location.hash.slice(1);
+    if (TAB_META[hash]) state.tab = hash;
     renderShell();
     await loadTab();
   } catch {
@@ -2181,4 +2950,12 @@ async function boot() {
   }
 }
 
+window.addEventListener('hashchange', () => {
+  if (!state.user) return;
+  const tab = location.hash.slice(1);
+  if (TAB_META[tab] && tab !== state.tab) setTab(tab);
+});
+
+if (!window.KaraTheme) themeApi();
+bindGlobalChrome();
 void boot();

@@ -95,7 +95,7 @@ describe('identidad configurable', () => {
     const settings = env.settings.get();
     const messages = buildDiscordMessages({
       authorId: 'u1',
-      authorName: 'Lerit',
+      authorName: 'Alex',
       content: 'hola',
       channelId: 'c1',
       channelName: 'general',

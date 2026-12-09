@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { createDashboard, type DashboardServer } from '../src/dashboard/server.js';
 import { SecretStore } from '../src/security/secrets.js';
@@ -9,6 +12,8 @@ import { CostService } from '../src/observability/cost.js';
 import { Metrics } from '../src/observability/metrics.js';
 import { logger } from '../src/logger.js';
 import { extractFacts } from '../src/memory/facts.js';
+import { HumanStateService } from '../src/human/state.js';
+import { JobsRepo } from '../src/scheduler/jobs.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 import { FakeBrain } from './helpers/fakeBrain.js';
 
@@ -677,5 +682,723 @@ describe('dashboard', () => {
       identity: { name: 'Nova' },
       access: { guildPolicy: 'whitelist', guilds: 1, admins: 1 },
     });
+  });
+});
+
+describe('dashboard: estáticos y cabeceras de seguridad', () => {
+  function fixturePublicDir(files: Record<string, string>): { root: string; publicDir: string } {
+    const root = mkdtempSync(join(tmpdir(), 'karakord-public-'));
+    const publicDir = join(root, 'public');
+    mkdirSync(publicDir);
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(join(publicDir, name), content);
+    }
+    return { root, publicDir };
+  }
+
+  it('sirve /theme.js como JavaScript sin caché', async () => {
+    const fixture = fixturePublicDir({
+      'index.html': '<!doctype html><html><body>KaraKord</body></html>',
+      'theme.js': 'export const tema = "claro";\n',
+    });
+    try {
+      await setup({ DASHBOARD_PUBLIC_DIR: fixture.publicDir });
+      const response = await app.inject({ method: 'GET', url: '/theme.js' });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toContain('text/javascript');
+      expect(response.headers['content-type']).toContain('charset=utf-8');
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.body).toContain('export const tema');
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('no sirve archivos fuera de publicDir aunque se intente path traversal', async () => {
+    const fixture = fixturePublicDir({
+      'index.html': '<!doctype html><html><body>KaraKord</body></html>',
+      'theme.js': 'export {};\n',
+    });
+    writeFileSync(join(fixture.root, 'secreto.txt'), 'SECRETO-FUERA-DE-PUBLICDIR');
+    try {
+      await setup({ DASHBOARD_PUBLIC_DIR: fixture.publicDir });
+      const attempts = [
+        '/../secreto.txt',
+        '/..%2Fsecreto.txt',
+        '/theme.js/../../secreto.txt',
+        '/theme.js%2F..%2F..%2Fsecreto.txt',
+      ];
+      for (const url of attempts) {
+        const response = await app.inject({ method: 'GET', url });
+        expect(response.statusCode, url).toBe(404);
+        expect(response.body, url).not.toContain('SECRETO-FUERA-DE-PUBLICDIR');
+      }
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('aplica CSP, nosniff, frame-ancestors, COOP y CORP en / y /api/me', async () => {
+    await setup();
+    const owner = await login();
+    const responses = [
+      await app.inject({ method: 'GET', url: '/' }),
+      await app.inject({ method: 'GET', url: '/api/me' }),
+      await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: owner.cookie } }),
+    ];
+    for (const response of responses) {
+      expect(response.statusCode).toBeLessThan(500);
+      const csp = response.headers['content-security-policy'];
+      expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).toContain("style-src 'self' 'unsafe-inline'");
+      expect(csp).toContain("object-src 'none'");
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).toContain("form-action 'self'");
+      expect(response.headers['x-content-type-options']).toBe('nosniff');
+      expect(response.headers['x-frame-options']).toBe('DENY');
+      expect(response.headers['cross-origin-opener-policy']).toBe('same-origin');
+      expect(response.headers['cross-origin-resource-policy']).toBe('same-origin');
+      expect(response.headers['x-permitted-cross-domain-policies']).toBe('none');
+      expect(response.headers['x-dns-prefetch-control']).toBe('off');
+      expect(response.headers['permissions-policy']).toContain('camera=()');
+      expect(response.headers['permissions-policy']).toContain('microphone=()');
+      expect(response.headers['permissions-policy']).toContain('interest-cohort=()');
+      expect(response.headers['strict-transport-security']).toBeUndefined();
+    }
+  });
+
+  it('no anuncia HSTS en HTTP local aunque llegue x-forwarded-proto falsificado', async () => {
+    await setup();
+    const spoofed = await app.inject({
+      method: 'GET',
+      url: '/health',
+      headers: { 'x-forwarded-proto': 'https' },
+    });
+    expect(spoofed.headers['strict-transport-security']).toBeUndefined();
+  });
+
+  it('anuncia HSTS por HTTPS detrás de un proxy de confianza', async () => {
+    await setup({ DASHBOARD_TRUST_PROXY: 'true' });
+    const proxied = await app.inject({
+      method: 'GET',
+      url: '/health',
+      headers: { 'x-forwarded-proto': 'https' },
+    });
+    expect(proxied.headers['strict-transport-security']).toBe(
+      'max-age=31536000; includeSubDomains',
+    );
+    const plain = await app.inject({ method: 'GET', url: '/health' });
+    expect(plain.headers['strict-transport-security']).toBeUndefined();
+  });
+
+  it('anuncia HSTS cuando secureCookie está activo y el proxy confirma HTTPS', async () => {
+    await setup({ DASHBOARD_SECURE_COOKIE: 'true', DASHBOARD_TRUST_PROXY: 'true' });
+    const secure = await app.inject({
+      method: 'GET',
+      url: '/health',
+      headers: { 'x-forwarded-proto': 'https' },
+    });
+    expect(secure.headers['strict-transport-security']).toBe(
+      'max-age=31536000; includeSubDomains',
+    );
+  });
+
+  it('mantiene el dashboard sin caché y cachea el favicon un día', async () => {
+    await setup();
+    for (const url of ['/', '/index.html', '/app.js', '/styles.css']) {
+      const response = await app.inject({ method: 'GET', url });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['cache-control']).toBe('no-store');
+    }
+    const favicon = await app.inject({ method: 'GET', url: '/favicon.svg' });
+    expect(favicon.statusCode).toBe(200);
+    expect(favicon.headers['cache-control']).toBe('public, max-age=86400');
+  });
+
+  it('el 404 no filtra rutas internas', async () => {
+    await setup();
+    const page = await app.inject({ method: 'GET', url: '/ruta-inexistente' });
+    expect(page.statusCode).toBe(404);
+    expect(page.body).toBe('No encontrado');
+    expect(page.body).not.toContain(process.cwd());
+    expect(page.headers['content-security-policy']).toContain("default-src 'self'");
+    const api = await app.inject({ method: 'GET', url: '/api/ruta-inexistente' });
+    expect(api.statusCode).toBe(404);
+    expect(api.json()).toEqual({ error: 'Ruta no encontrada' });
+  });
+});
+
+describe('dashboard: sistema y backups', () => {
+  interface Backup {
+    name: string;
+    bytes: number;
+    createdAt: number;
+  }
+
+  async function createRole(
+    owner: Login,
+    username: string,
+    role: 'viewer' | 'admin',
+  ): Promise<Login> {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      headers: authHeaders(owner),
+      payload: { username, password: 'role-password-123', role },
+    });
+    expect(created.statusCode).toBe(201);
+    return login(username, 'role-password-123');
+  }
+
+  it('expone /api/system a un viewer autenticado sin filtrar rutas absolutas', async () => {
+    await setup();
+    const anonymous = await app.inject({ method: 'GET', url: '/api/system' });
+    expect(anonymous.statusCode).toBe(401);
+
+    const owner = await login();
+    const viewer = await createRole(owner, 'viewer-sistema', 'viewer');
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/system',
+      headers: { cookie: viewer.cookie },
+    });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      version: string;
+      uptimeSeconds: number;
+      node: string;
+      stats: Record<string, number>;
+      backupDir: string;
+      backupKeep: number;
+      backups: Backup[];
+    };
+    expect(body.version).toBe('test');
+    expect(body.node).toBe(process.version);
+    expect(body.uptimeSeconds).toBeGreaterThanOrEqual(0);
+    expect(body.stats).toMatchObject({
+      messages: expect.any(Number),
+      facts: expect.any(Number),
+      users: expect.any(Number),
+    });
+    expect(body.backupKeep).toBe(7);
+    expect(body.backups).toEqual([]);
+    expect(body.backupDir).toBe('backups');
+    expect(body.backupDir).not.toContain(env.dir);
+    expect(body.backupDir).not.toMatch(/^\//);
+  });
+
+  it('crea, lista, descarga y borra un backup como owner', async () => {
+    await setup();
+    const owner = await login();
+    const empty = await app.inject({
+      method: 'GET',
+      url: '/api/system',
+      headers: { cookie: owner.cookie },
+    });
+    expect(empty.json()).toMatchObject({ backups: [] });
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/system/backup',
+      headers: authHeaders(owner),
+    });
+    expect(created.statusCode).toBe(201);
+    const backup = created.json() as Backup;
+    expect(backup.name).toMatch(/^karakord-[0-9TZ-]+\.db$/);
+    expect(backup.bytes).toBeGreaterThan(0);
+    expect(backup.createdAt).toBeGreaterThan(0);
+    expect(existsSync(join(env.config.backupDir, backup.name))).toBe(true);
+
+    // Archivos que no cumplen el patrón no aparecen en el listado.
+    writeFileSync(join(env.config.backupDir, 'nota.txt'), 'x');
+    writeFileSync(join(env.config.backupDir, 'karakord-invalido.db'), 'x');
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/system',
+      headers: { cookie: owner.cookie },
+    });
+    expect(listed.json()).toMatchObject({ backups: [backup] });
+    expect(
+      env.memory.listAudit(20).find((entry) => entry.action === 'dashboard.backup.create')?.target,
+    ).toBe(backup.name);
+
+    const downloaded = await app.inject({
+      method: 'GET',
+      url: `/api/system/backups/${backup.name}`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(downloaded.statusCode).toBe(200);
+    expect(downloaded.headers['content-type']).toBe('application/octet-stream');
+    expect(downloaded.headers['content-disposition']).toBe(
+      `attachment; filename="${backup.name}"`,
+    );
+    expect(downloaded.headers['cache-control']).toBe('no-store');
+    expect(downloaded.rawPayload.length).toBe(backup.bytes);
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/system/backups/${backup.name}`,
+      headers: authHeaders(owner),
+    });
+    expect(deleted.statusCode).toBe(200);
+    expect(existsSync(join(env.config.backupDir, backup.name))).toBe(false);
+    expect(
+      env.memory
+        .listAudit(20)
+        .some(
+          (entry) =>
+            entry.action === 'dashboard.backup.delete' && entry.target === backup.name,
+        ),
+    ).toBe(true);
+    const after = await app.inject({
+      method: 'GET',
+      url: '/api/system',
+      headers: { cookie: owner.cookie },
+    });
+    expect(after.json()).toMatchObject({ backups: [] });
+  });
+
+  it('reserva la gestión de backups al owner', async () => {
+    await setup();
+    const owner = await login();
+    const admin = await createRole(owner, 'admin-backups', 'admin');
+    const viewer = await createRole(owner, 'viewer-backups', 'viewer');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/system/backup',
+      headers: authHeaders(owner),
+    });
+    expect(created.statusCode).toBe(201);
+    const backup = created.json() as Backup;
+
+    for (const user of [admin, viewer]) {
+      const create = await app.inject({
+        method: 'POST',
+        url: '/api/system/backup',
+        headers: authHeaders(user),
+      });
+      expect(create.statusCode).toBe(403);
+      const download = await app.inject({
+        method: 'GET',
+        url: `/api/system/backups/${backup.name}`,
+        headers: { cookie: user.cookie },
+      });
+      expect(download.statusCode).toBe(403);
+      const remove = await app.inject({
+        method: 'DELETE',
+        url: `/api/system/backups/${backup.name}`,
+        headers: authHeaders(user),
+      });
+      expect(remove.statusCode).toBe(403);
+    }
+    expect(existsSync(join(env.config.backupDir, backup.name))).toBe(true);
+  });
+
+  it('exige CSRF para crear y borrar backups', async () => {
+    await setup();
+    const owner = await login();
+    const create = await app.inject({
+      method: 'POST',
+      url: '/api/system/backup',
+      headers: { cookie: owner.cookie },
+    });
+    expect(create.statusCode).toBe(403);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/system/backup',
+      headers: authHeaders(owner),
+    });
+    const backup = created.json() as Backup;
+    const remove = await app.inject({
+      method: 'DELETE',
+      url: `/api/system/backups/${backup.name}`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(remove.statusCode).toBe(403);
+    expect(existsSync(join(env.config.backupDir, backup.name))).toBe(true);
+  });
+
+  it('rechaza nombres inválidos y path traversal en descarga y borrado', async () => {
+    await setup();
+    const owner = await login();
+    mkdirSync(env.config.backupDir, { recursive: true });
+    // Mismo nombre pero fuera de backupDir: no debe ser accesible.
+    const outside = join(env.dir, 'karakord-2026-01-01T00-00-00-000Z.db');
+    writeFileSync(outside, 'SECRETO-FUERA-DE-BACKUPDIR');
+
+    const invalidNames = [
+      'karakord-invalido.db',
+      'karakord-2026-01-01T00-00-00-000Z.db',
+      '..%2Fkarakord-2026-01-01T00-00-00-000Z.db',
+      '%2E%2E%2Fkarakord-2026-01-01T00-00-00-000Z.db',
+      'karakord-2026-01-01T00-00-00-000Z.db%00',
+    ];
+    for (const name of invalidNames) {
+      const download = await app.inject({
+        method: 'GET',
+        url: `/api/system/backups/${name}`,
+        headers: { cookie: owner.cookie },
+      });
+      expect(download.statusCode, name).toBe(404);
+      expect(download.body, name).not.toContain('SECRETO-FUERA-DE-BACKUPDIR');
+      const remove = await app.inject({
+        method: 'DELETE',
+        url: `/api/system/backups/${name}`,
+        headers: authHeaders(owner),
+      });
+      expect(remove.statusCode, name).toBe(404);
+    }
+    expect(existsSync(outside)).toBe(true);
+  });
+});
+
+describe('dashboard: permisos de owners y borrado de usuarios', () => {
+  async function createRole(
+    owner: Login,
+    username: string,
+    role: 'viewer' | 'admin',
+  ): Promise<Login> {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      headers: authHeaders(owner),
+      payload: { username, password: 'role-password-123', role },
+    });
+    expect(created.statusCode).toBe(201);
+    return login(username, 'role-password-123');
+  }
+
+  it('un admin no puede tocar ownerUsers/adminUsers ni autopromoverse', async () => {
+    await setup();
+    const owner = await login();
+    const admin = await createRole(owner, 'admin-privilegios', 'admin');
+    const viewer = await createRole(owner, 'viewer-privilegios', 'viewer');
+    const original = env.settings.get().access;
+
+    for (const field of ['ownerUsers', 'adminUsers'] as const) {
+      const denied = await app.inject({
+        method: 'PUT',
+        url: '/api/settings',
+        headers: authHeaders(admin),
+        payload: { access: { [field]: ['999999999999999999'] } },
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json()).toMatchObject({
+        error: 'Permisos insuficientes',
+      });
+    }
+
+    // La lista privilegiada no cambió y el intento quedó auditado.
+    expect(env.settings.get().access.ownerUsers).toEqual(original.ownerUsers);
+    expect(env.settings.get().access.adminUsers).toEqual(original.adminUsers);
+    const deniedAudit = env.memory
+      .listAudit(50)
+      .filter((entry) => entry.action === 'settings.access.denied');
+    expect(deniedAudit).toHaveLength(2);
+    expect(deniedAudit.every((entry) => entry.actor === 'admin-privilegios')).toBe(true);
+
+    // Los ajustes operativos siguen disponibles para un admin.
+    const allowed = await app.inject({
+      method: 'PUT',
+      url: '/api/settings',
+      headers: authHeaders(admin),
+      payload: { participation: { contextualReplies: false } },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(env.settings.get().participation.contextualReplies).toBe(false);
+
+    // Un viewer no llega ni a la ruta de admin.
+    for (const field of ['ownerUsers', 'adminUsers'] as const) {
+      const denied = await app.inject({
+        method: 'PUT',
+        url: '/api/settings',
+        headers: authHeaders(viewer),
+        payload: { access: { [field]: ['999999999999999999'] } },
+      });
+      expect(denied.statusCode).toBe(403);
+    }
+
+    // El owner sí puede y el cambio queda auditado con el delta exacto.
+    const promoted = await app.inject({
+      method: 'PUT',
+      url: '/api/settings',
+      headers: authHeaders(owner),
+      payload: {
+        access: {
+          ownerUsers: ['111111111111111111'],
+          adminUsers: ['222222222222222222'],
+        },
+      },
+    });
+    expect(promoted.statusCode).toBe(200);
+    expect(env.settings.get().access.ownerUsers).toEqual(['111111111111111111']);
+    expect(env.settings.get().access.adminUsers).toEqual(['222222222222222222']);
+    const accessAudit = env.memory
+      .listAudit(50)
+      .find((entry) => entry.action === 'settings.access.update');
+    expect(accessAudit?.detail).toMatchObject({
+      ownerUsers: { added: ['111111111111111111'], removed: [] },
+      adminUsers: { added: ['222222222222222222'], removed: [] },
+    });
+  });
+
+  it('solo el owner crea usuarios y cambia roles del dashboard', async () => {
+    await setup();
+    const owner = await login();
+    const admin = await createRole(owner, 'admin-usuarios', 'admin');
+    const viewer = await createRole(owner, 'viewer-usuarios', 'viewer');
+    const ownerId = (owner.response.json() as { user: { id: string } }).user.id;
+
+    for (const user of [admin, viewer]) {
+      const list = await app.inject({
+        method: 'GET',
+        url: '/api/users',
+        headers: { cookie: user.cookie },
+      });
+      expect(list.statusCode).toBe(403);
+
+      const createOwner = await app.inject({
+        method: 'POST',
+        url: '/api/users',
+        headers: authHeaders(user),
+        payload: {
+          username: 'owner-colado',
+          password: 'owner-password-123',
+          role: 'owner',
+        },
+      });
+      expect(createOwner.statusCode).toBe(403);
+
+      const disableOwner = await app.inject({
+        method: 'PATCH',
+        url: `/api/users/${ownerId}`,
+        headers: authHeaders(user),
+        payload: { disabled: true },
+      });
+      expect(disableOwner.statusCode).toBe(403);
+    }
+
+    expect(
+      env.db
+        .prepare("SELECT COUNT(*) AS count FROM dashboard_users WHERE username = 'owner-colado'")
+        .get(),
+    ).toMatchObject({ count: 0 });
+
+    const createdOwner = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      headers: authHeaders(owner),
+      payload: {
+        username: 'owner-segundo',
+        password: 'owner-password-123',
+        role: 'owner',
+      },
+    });
+    expect(createdOwner.statusCode).toBe(201);
+    expect(createdOwner.json()).toMatchObject({
+      user: { username: 'owner-segundo', role: 'owner' },
+    });
+
+    const createdAdmin = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      headers: authHeaders(owner),
+      payload: {
+        username: 'admin-segundo',
+        password: 'admin-password-123',
+        role: 'admin',
+      },
+    });
+    expect(createdAdmin.statusCode).toBe(201);
+    expect(createdAdmin.json()).toMatchObject({
+      user: { username: 'admin-segundo', role: 'admin' },
+    });
+  });
+
+  it('borra mensajes, hechos, relaciones y datos sociales desde la API', async () => {
+    await setup();
+    const owner = await login();
+    const admin = await createRole(owner, 'admin-borrado', 'admin');
+    const viewer = await createRole(owner, 'viewer-borrado', 'viewer');
+
+    env.memory.ensureUser('u1', 'Alex');
+    env.memory.ensureUser('u2', 'Bea');
+    env.memory.ensureChannel('c1', 'g1');
+    env.memory.recordMessage({
+      id: 'm1',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'me llamo Alex',
+    });
+    env.memory.recordMessage({
+      id: 'm2',
+      channelId: 'c1',
+      guildId: 'g1',
+      userId: 'u2',
+      authorName: 'Bea',
+      role: 'user',
+      content: 'hola Alex',
+      replyToId: 'm1',
+    });
+    await env.memory.saveFacts('u1', extractFacts('me llamo Alex'), {
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    await env.memory.saveFacts('u2', extractFacts('me gusta la pizza'), {
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    env.memory.upsertRelation('u1', 'u2', 'amistad');
+    env.memory.upsertRelation('u2', 'u1', 'amistad');
+    env.social.upsertProfile({ userId: 'u1', guildId: 'g1', notes: 'privado de Alex' });
+    env.social.upsertProfile({ userId: 'u2', guildId: 'g1', notes: 'privado de Bea' });
+    env.social.upsertRelationship({ userId: 'u1', guildId: 'g1', warmth: 0.9 });
+    env.social.addCommitment({ userId: 'u1', guildId: 'g1', description: 'llamar a Alex' });
+    env.social.recordFeedback({ userId: 'u1', guildId: 'g1', outcome: 'reply' });
+    env.social.upsertJoke({ userId: 'u1', guildId: 'g1', text: 'chiste interno de Alex' });
+    env.social.recordEvent('evento-u1', { guildId: 'g1', actorId: 'u1', targetId: 'u2' });
+    env.social.logInitiative({ kind: 'follow_up', userId: 'u1', guildId: 'g1' });
+    env.memory.createDmApproval({
+      targetUserId: 'u1',
+      sourceGuildId: 'g1',
+      content: 'mensaje pendiente para Alex',
+    });
+    const human = new HumanStateService(env.db);
+    human.rememberMoment({ userId: 'u1', guildId: 'g1', channelId: 'c1', text: 'un momento' });
+    human.noteThought({ userId: 'u1', guildId: 'g1', channelId: 'c1', text: 'una idea' });
+    human.setFocus('c1', 'g1', {
+      topic: 'charla',
+      participants: [{ userId: 'u1' }, { userId: 'u2' }],
+    });
+    const jobs = new JobsRepo(env.db);
+    const userJob = jobs.add({
+      type: 'reminder',
+      runAt: Date.now() + 60_000,
+      payload: { userId: 'u1', text: 'recordatorio de Alex' },
+    });
+    const otherJob = jobs.add({
+      type: 'reminder',
+      runAt: Date.now() + 60_000,
+      payload: { userId: 'u2', text: 'recordatorio de Bea' },
+    });
+    env.memory.audit({ actor: 'tester', action: 'test.persist', target: 'global' });
+    env.settings.update({
+      access: {
+        dmWhitelist: ['u1', 'u2'],
+        adminUsers: ['u1'],
+        ownerUsers: ['u1'],
+      },
+    });
+
+    for (const user of [admin, viewer]) {
+      const denied = await app.inject({
+        method: 'DELETE',
+        url: '/api/memory/users/u1',
+        headers: authHeaders(user),
+      });
+      expect(denied.statusCode).toBe(403);
+    }
+    const noCsrf = await app.inject({
+      method: 'DELETE',
+      url: '/api/memory/users/u1',
+      headers: { cookie: owner.cookie },
+    });
+    expect(noCsrf.statusCode).toBe(403);
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: '/api/memory/users/u1',
+      headers: authHeaders(owner),
+    });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json()).toMatchObject({
+      ok: true,
+      messages: 1,
+      facts: expect.any(Number),
+      relations: 2,
+      profiles: 1,
+      commitments: 1,
+      feedback: 1,
+      jokes: 1,
+      humanMemories: 1,
+      humanThoughts: 1,
+      initiative: 1,
+      dmApprovals: 1,
+      socialEvents: 1,
+      jobs: 1,
+    });
+
+    const scalar = (sql: string, ...params: unknown[]): number =>
+      (env.db.prepare(sql).get(...params) as { count: number }).count;
+    expect(scalar('SELECT COUNT(*) AS count FROM messages WHERE user_id = ?', 'u1')).toBe(0);
+    expect(scalar('SELECT COUNT(*) AS count FROM facts WHERE subject_id = ?', 'u1')).toBe(0);
+    expect(
+      scalar(
+        'SELECT COUNT(*) AS count FROM relations WHERE from_user_id = ? OR to_user_id = ?',
+        'u1',
+        'u1',
+      ),
+    ).toBe(0);
+    expect(scalar('SELECT COUNT(*) AS count FROM users WHERE id = ?', 'u1')).toBe(0);
+    expect(scalar('SELECT COUNT(*) AS count FROM user_profiles WHERE user_id = ?', 'u1')).toBe(0);
+    expect(
+      scalar('SELECT COUNT(*) AS count FROM relationship_state WHERE user_id = ?', 'u1'),
+    ).toBe(0);
+    expect(scalar('SELECT COUNT(*) AS count FROM commitments WHERE user_id = ?', 'u1')).toBe(0);
+    expect(
+      scalar('SELECT COUNT(*) AS count FROM interaction_feedback WHERE user_id = ?', 'u1'),
+    ).toBe(0);
+    expect(scalar('SELECT COUNT(*) AS count FROM inside_jokes WHERE user_id = ?', 'u1')).toBe(0);
+    expect(scalar('SELECT COUNT(*) AS count FROM human_memories WHERE user_id = ?', 'u1')).toBe(0);
+    expect(scalar('SELECT COUNT(*) AS count FROM human_thoughts WHERE user_id = ?', 'u1')).toBe(0);
+    expect(scalar('SELECT COUNT(*) AS count FROM initiative_log WHERE user_id = ?', 'u1')).toBe(0);
+    expect(
+      scalar('SELECT COUNT(*) AS count FROM dm_approvals WHERE target_user_id = ?', 'u1'),
+    ).toBe(0);
+    expect(
+      scalar(
+        'SELECT COUNT(*) AS count FROM social_events WHERE actor_id = ? OR target_id = ?',
+        'u1',
+        'u1',
+      ),
+    ).toBe(0);
+
+    // Los datos de terceros siguen ahí y la referencia al mensaje borrado se limpia.
+    expect(env.memory.getUser('u2')).not.toBeNull();
+    expect(env.social.getProfile('u2', 'g1')).not.toBeNull();
+    expect(env.memory.listFacts({ userId: 'u2' })).toHaveLength(1);
+    expect(
+      (env.db.prepare('SELECT reply_to_id FROM messages WHERE id = ?').get('m2') as {
+        reply_to_id: string | null;
+      }).reply_to_id,
+    ).toBeNull();
+    expect(jobs.get(otherJob.id)).not.toBeNull();
+    expect(jobs.get(userJob.id)).toBeNull();
+    expect(human.getFocus('c1')?.participants.map((entry) => entry.userId)).toEqual(['u2']);
+
+    // Tampoco queda en las listas de acceso del bot.
+    expect(env.settings.get().access.dmWhitelist).toEqual(['u2']);
+    expect(env.settings.get().access.adminUsers).toEqual([]);
+    expect(env.settings.get().access.ownerUsers).toEqual([]);
+
+    // La auditoría global se conserva y registra el borrado.
+    const audit = env.memory.listAudit(100);
+    expect(audit.some((entry) => entry.action === 'test.persist')).toBe(true);
+    expect(
+      audit.some(
+        (entry) => entry.action === 'memory.user.delete' && entry.target === 'u1',
+      ),
+    ).toBe(true);
+    expect(
+      audit.some(
+        (entry) =>
+          entry.action === 'memory.user.access_cleanup' && entry.target === 'u1',
+      ),
+    ).toBe(true);
   });
 });

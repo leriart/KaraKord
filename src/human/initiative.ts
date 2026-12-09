@@ -294,6 +294,12 @@ export interface InitiativeServiceOptions {
   config?: Partial<InitiativeConfig>;
   now?: () => Date;
   isQuiet?: InitiativeIsQuiet;
+  /**
+   * Autorización de acceso para abrir un MD con esa persona. El llamador debe
+   * conectar aquí la política real (`dmPolicy`, whitelist, admin/owner). Si no
+   * se inyecta se mantiene el comportamiento histórico (solo consentimiento).
+   */
+  canDm?: (userId: string) => boolean;
   logger?: Pick<Logger, 'debug' | 'warn'>;
 }
 
@@ -613,6 +619,37 @@ export class InitiativeService {
         continue;
       }
 
+      // Defensa en profundidad: la política puede cambiar entre plan() y run().
+      // Un DM no autorizado se registra como omitido (visible para el owner)
+      // pero nunca se envía ni cuenta como iniciativa enviada.
+      if (candidate.delivery === 'dm' && !this.canSendDmTo(candidate.userId)) {
+        const reason = 'DM bloqueado por la política de acceso (dmPolicy)';
+        skipped.push({ candidate, reason });
+        await this.appendLog({
+          id: newId('initiative'),
+          dedupeKey: candidate.dedupeKey,
+          kind: candidate.kind,
+          userId: candidate.userId,
+          channelId: candidate.channelId,
+          guildId: candidate.guildId,
+          reason: `${candidate.reason} · ${reason}`,
+          status: 'skipped',
+          payload: {
+            candidateId: candidate.id,
+            score: candidate.score,
+            delivery: 'dm',
+            cost: candidate.cost,
+            blocked: 'dm_policy',
+          },
+          createdAt: now.getTime(),
+        });
+        this.options.logger?.warn(
+          { kind: candidate.kind, userId: candidate.userId },
+          'Initiative: DM no enviado por política de acceso',
+        );
+        continue;
+      }
+
       const generated = await this.generateText(candidate);
       const text =
         candidate.delivery === 'channel'
@@ -641,7 +678,8 @@ export class InitiativeService {
           if (
             candidate.delivery === 'channel' &&
             this.config.dmEnabled &&
-            (candidate.profile ?? candidate.context?.profile)?.dmConsent === true
+            (candidate.profile ?? candidate.context?.profile)?.dmConsent === true &&
+            this.canSendDmTo(candidate.userId)
           ) {
             result = await this.options.send.sendDm(message);
             deliveredVia = 'dm';
@@ -769,7 +807,11 @@ export class InitiativeService {
       let delivery: InitiativeDestination;
       if (channelId) {
         delivery = 'channel';
-      } else if (context.config.dmEnabled && profile.dmConsent) {
+      } else if (
+        context.config.dmEnabled &&
+        profile.dmConsent &&
+        this.canSendDmTo(profile.userId)
+      ) {
         delivery = 'dm';
       } else {
         continue;
@@ -845,7 +887,11 @@ export class InitiativeService {
       let delivery: InitiativeDestination;
       if (preferredChannel) {
         delivery = 'channel';
-      } else if (context.config.dmEnabled && profile.dmConsent) {
+      } else if (
+        context.config.dmEnabled &&
+        profile.dmConsent &&
+        this.canSendDmTo(profile.userId)
+      ) {
         delivery = 'dm';
       } else {
         continue;
@@ -903,7 +949,8 @@ export class InitiativeService {
       if (
         !profile?.proactiveConsent ||
         !profile.dmConsent ||
-        !context.config.dmEnabled
+        !context.config.dmEnabled ||
+        !this.canSendDmTo(profile.userId)
       ) {
         continue;
       }
@@ -1197,6 +1244,24 @@ export class InitiativeService {
         'Initiative: no se pudo evaluar el horario silencioso; no se envia',
       );
       return true;
+    }
+  }
+
+  /**
+   * La política de DM es un permiso aparte del consentimiento del perfil: un
+   * usuario puede haber aceptado DMs y aun así estar fuera de la whitelist o
+   * con la política apagada. Ante cualquier fallo se falla en cerrado.
+   */
+  private canSendDmTo(userId: string | undefined): boolean {
+    if (!userId) return false;
+    try {
+      return this.options.canDm ? this.options.canDm(userId) : true;
+    } catch (error) {
+      this.options.logger?.warn(
+        { err: error, userId },
+        'Initiative: fallo al evaluar la política de DM; no se envia',
+      );
+      return false;
     }
   }
 

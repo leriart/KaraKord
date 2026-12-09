@@ -14,7 +14,7 @@ describe('memoria personal entre contextos', () => {
     const now = Date.now();
     env.memory.ensureChannel('dm-1', undefined, undefined);
     env.memory.ensureChannel('chan-2', 'guild-2', 'general');
-    env.memory.upsertGuild('guild-2', 'Casa de Matt');
+    env.memory.upsertGuild('guild-2', 'Casa de Alex');
 
     env.memory.recordMessage({
       id: 'dm-user',
@@ -77,7 +77,7 @@ describe('memoria personal entre contextos', () => {
 
     expect(context).toContain('Toby');
     expect(context).toContain('Project Zomboid');
-    expect(context).toContain('Casa de Matt');
+    expect(context).toContain('Casa de Alex');
     expect(context).toContain('cumpleaños');
     expect(context).toContain('Prefiere que le digan Alex');
     expect(context).not.toContain('secreto privado');
@@ -90,6 +90,6 @@ describe('memoria personal entre contextos', () => {
     });
     expect(restricted).toContain('Toby');
     expect(restricted).not.toContain('Project Zomboid');
-    expect(restricted).not.toContain('Casa de Matt');
+    expect(restricted).not.toContain('Casa de Alex');
   });
 });

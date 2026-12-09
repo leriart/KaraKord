@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Message } from 'discord.js';
 import type { SttService } from '../voice/stt.js';
+import { fetchPublicResource, type LinkLookup } from './links.js';
 
 const run = promisify(execFile);
 
@@ -12,6 +13,8 @@ export interface ReferenceDeps {
   stt?: SttService;
   ffmpeg?: string;
   fetchImpl?: typeof fetch;
+  /** Resolver DNS inyectable; por defecto usa dns.lookup con todas las IPs. */
+  lookup?: LinkLookup;
 }
 
 /** Convierte un mensaje citado en contexto legible, transcribiendo audios si hay STT. */
@@ -74,9 +77,18 @@ export async function transcribeAttachment(
   if (!deps.stt?.enabled) return undefined;
   let dir: string | undefined;
   try {
-    const response = await (deps.fetchImpl ?? fetch)(url, { signal: AbortSignal.timeout(20_000) });
-    if (!response.ok) return undefined;
-    const buffer = Buffer.from(await response.arrayBuffer());
+    // El audio citado tambien pasa por la politica SSRF: HTTPS, DNS publico,
+    // redirecciones revalidadas, timeout y limite de bytes.
+    const loaded = await fetchPublicResource(url, {
+      fetchImpl: deps.fetchImpl,
+      lookup: deps.lookup,
+      timeoutMs: 20_000,
+      maxBytes: 20 * 1024 * 1024,
+      protocols: ['https:'],
+      headers: { accept: 'audio/*' },
+    });
+    if (!loaded.ok || !loaded.body) return undefined;
+    const buffer = Buffer.from(loaded.body);
     if (buffer.length > 20 * 1024 * 1024) return undefined;
 
     dir = await mkdtemp(join(tmpdir(), 'karakord-ref-'));

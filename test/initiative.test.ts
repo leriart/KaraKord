@@ -198,6 +198,7 @@ function createHarness(
   config: Partial<InitiativeConfig> = {},
   now: Date = NOW,
   isQuiet?: InitiativeIsQuiet,
+  canDm?: (userId: string) => boolean,
 ) {
   const data = new FakeData();
   const send = new FakeSend();
@@ -208,6 +209,7 @@ function createHarness(
     text,
     now: () => now,
     ...(isQuiet ? { isQuiet } : {}),
+    ...(canDm ? { canDm } : {}),
     config: defaultInitiativeConfig({
       timezone: 'UTC',
       dmEnabled: true,
@@ -266,6 +268,73 @@ describe('InitiativeService: consentimiento y límites', () => {
 
     expect(result.sent).toHaveLength(0);
     expect(h.send.dm).toHaveLength(0);
+  });
+
+  it('no manda DMs si la política de acceso los bloquea', async () => {
+    const h = createHarness(
+      { checkIns: true, maxPerDay: 3, maxPerUserPerDay: 5 },
+      NOW,
+      undefined,
+      () => false,
+    );
+    h.data.profiles = [makeProfile({ dmConsent: true, proactiveConsent: true })];
+    h.data.relationships = [
+      makeRelationship({ warmth: 0.9, lastInteractionAt: NOW.getTime() - 10 * DAY }),
+    ];
+
+    const plan = await h.service.plan();
+    const result = await h.service.run();
+
+    expect(plan).toHaveLength(0);
+    expect(result.sent).toHaveLength(0);
+    expect(h.send.dm).toHaveLength(0);
+    expect(h.data.logs.filter((entry) => entry.status === 'sent')).toHaveLength(0);
+  });
+
+  it('no cae a DM si el canal falla y la política bloquea los DMs', async () => {
+    const h = createHarness(
+      { maxPerDay: 5, maxPerUserPerDay: 5 },
+      NOW,
+      undefined,
+      () => false,
+    );
+    h.data.profiles = [
+      makeProfile({ userId: 'u-dm', dmConsent: true, proactiveConsent: false }),
+    ];
+    h.data.commitments = [
+      makeCommitment({ id: 'c-dm', userId: 'u-dm', channelId: 'canal-borrado' }),
+    ];
+    h.send.failChannel = true;
+
+    const result = await h.service.run();
+
+    expect(result.sent).toHaveLength(0);
+    expect(result.failed).toHaveLength(1);
+    expect(h.send.dm).toHaveLength(0);
+    expect(h.data.logs.filter((entry) => entry.status === 'sent')).toHaveLength(0);
+  });
+
+  it('registra como omitido un DM bloqueado entre plan y envío, con motivo visible', async () => {
+    let calls = 0;
+    const h = createHarness(
+      { checkIns: true, maxPerDay: 3, maxPerUserPerDay: 5 },
+      NOW,
+      undefined,
+      () => calls++ < 1,
+    );
+    h.data.profiles = [makeProfile({ dmConsent: true, proactiveConsent: true })];
+    h.data.relationships = [
+      makeRelationship({ warmth: 0.9, lastInteractionAt: NOW.getTime() - 10 * DAY }),
+    ];
+
+    const result = await h.service.run();
+
+    expect(result.sent).toHaveLength(0);
+    expect(result.skipped[0]?.reason).toContain('dmPolicy');
+    expect(h.send.dm).toHaveLength(0);
+    const skipped = h.data.logs.find((entry) => entry.status === 'skipped');
+    expect(skipped?.reason).toContain('política de acceso');
+    expect(skipped?.payload?.blocked).toBe('dm_policy');
   });
 
   it('respeta las quiet hours configuradas', async () => {

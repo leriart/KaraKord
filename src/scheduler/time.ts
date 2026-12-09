@@ -1,8 +1,9 @@
 /**
  * Parseo de fechas humanas en espanol. Devuelve epoch ms.
  *
- * Soporta: "en 10 minutos", "en 2 horas", "mañana a las 9", "hoy a las 18:30",
- * "a las 9", "el lunes a las 8", "12/12 09:00", ISO y "YYYY-MM-DD HH:MM".
+ * Soporta: "en 10 minutos", "en 2 horas", "mañana a las 9", "pasado mañana a
+ * las 9", "hoy a las 18:30", "a las 9", "el lunes a las 8", "12/12 09:00",
+ * ISO y "YYYY-MM-DD HH:MM".
  */
 
 export interface ParsedWhen {
@@ -148,9 +149,8 @@ export function parseWhen(
   ).exec(text);
   if (mananaPart) {
     const hour = partHour(mananaPart[1]);
-    const base = new Date(now.getTime() + 86_400_000);
-    const parts = zonedParts(base, timezone);
-    const at = zonedTimeToUtc(parts.year, parts.month, parts.day, hour, 0, timezone);
+    const date = localDateAfter(now, 1, timezone);
+    const at = zonedTimeToUtc(date.year, date.month, date.day, hour, 0, timezone);
     return { at, description: `mañana por la ${mananaPart[1]}` };
   }
 
@@ -173,11 +173,19 @@ export function parseWhen(
     return { at, description: `hoy a las ${formatTime(time.hour, time.minute)}` };
   }
 
+  const dayAfterTomorrow = /^(?:pasado\s+mañana|pasado\s+manana)(?:\s+a\s+las\s+)?(?:\s*(\d{1,2})(?::(\d{2}))?)?$/.exec(text);
+  if (dayAfterTomorrow) {
+    const time = parseTime(dayAfterTomorrow[1], dayAfterTomorrow[2]) ?? { hour: 9, minute: 0 };
+    const date = localDateAfter(now, 2, timezone);
+    const at = zonedTimeToUtc(date.year, date.month, date.day, time.hour, time.minute, timezone);
+    return { at, description: `pasado mañana a las ${formatTime(time.hour, time.minute)}` };
+  }
+
   const tomorrow = /^(?:mañana|manana)(?:\s+a\s+las\s+)?(?:\s*(\d{1,2})(?::(\d{2}))?)?$/.exec(text);
   if (tomorrow) {
     const time = parseTime(tomorrow[1], tomorrow[2]) ?? { hour: 9, minute: 0 };
-    const parts = zonedParts(new Date(now.getTime() + 24 * 3_600_000), timezone);
-    const at = zonedTimeToUtc(parts.year, parts.month, parts.day, time.hour, time.minute, timezone);
+    const date = localDateAfter(now, 1, timezone);
+    const at = zonedTimeToUtc(date.year, date.month, date.day, time.hour, time.minute, timezone);
     return { at, description: `mañana a las ${formatTime(time.hour, time.minute)}` };
   }
 
@@ -186,19 +194,15 @@ export function parseWhen(
     const target = WEEKDAYS[weekday[1] ?? ''];
     const time = parseTime(weekday[2], weekday[3]) ?? { hour: 9, minute: 0 };
     if (target === undefined) throw new TimeParseError('Dia de la semana invalido');
-    const parts = zonedParts(now, timezone);
     const current = weekdayInZone(now, timezone);
     let delta = (target - current + 7) % 7;
     if (delta === 0) delta = 7;
-    const base = new Date(now.getTime() + delta * 86_400_000);
-    const baseParts = zonedParts(base, timezone);
-    let at = zonedTimeToUtc(baseParts.year, baseParts.month, baseParts.day, time.hour, time.minute, timezone);
+    const date = localDateAfter(now, delta, timezone);
+    let at = zonedTimeToUtc(date.year, date.month, date.day, time.hour, time.minute, timezone);
     if (at <= now.getTime()) {
-      const next = new Date(at + 7 * 86_400_000);
-      const nextParts = zonedParts(next, timezone);
-      at = zonedTimeToUtc(nextParts.year, nextParts.month, nextParts.day, time.hour, time.minute, timezone);
+      const next = localDateAfter(now, delta + 7, timezone);
+      at = zonedTimeToUtc(next.year, next.month, next.day, time.hour, time.minute, timezone);
     }
-    void parts;
     return { at, description: `${weekday[1]} a las ${formatTime(time.hour, time.minute)}` };
   }
 
@@ -209,9 +213,8 @@ export function parseWhen(
     const parts = zonedParts(now, timezone);
     let at = zonedTimeToUtc(parts.year, parts.month, parts.day, time.hour, time.minute, timezone);
     if (at <= now.getTime()) {
-      const nextDay = new Date(now.getTime() + 86_400_000);
-      const nextParts = zonedParts(nextDay, timezone);
-      at = zonedTimeToUtc(nextParts.year, nextParts.month, nextParts.day, time.hour, time.minute, timezone);
+      const next = localDateAfter(now, 1, timezone);
+      at = zonedTimeToUtc(next.year, next.month, next.day, time.hour, time.minute, timezone);
     }
     return { at, description: `a las ${formatTime(time.hour, time.minute)}` };
   }
@@ -245,6 +248,25 @@ function parseTime(hourText?: string, minuteText?: string): { hour: number; minu
 
 function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/**
+ * Fecha de calendario local `days` días después de `now` en la zona.
+ * Se calcula sobre las partes locales (no sumando 24 h) para no saltarse ni
+ * repetir días cuando cambia el horario de verano.
+ */
+function localDateAfter(
+  now: Date,
+  days: number,
+  timeZone: string,
+): { year: number; month: number; day: number } {
+  const parts = zonedParts(now, timeZone);
+  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + days));
+  return {
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+  };
 }
 
 function formatTime(hour: number, minute: number): string {

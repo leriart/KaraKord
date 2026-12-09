@@ -42,7 +42,7 @@ describe('imagen en mensaje anterior', () => {
     role: 'user',
     content,
     userId,
-    authorName: 'Lerit',
+    authorName: 'Alex',
     createdAt: at,
   });
 
@@ -125,7 +125,7 @@ describe('preguntas pendientes', () => {
     const settings = env.settings.get();
     const messages = buildDiscordMessages({
       authorId: 'u1',
-      authorName: 'Lerit',
+      authorName: 'Alex',
       content: 'hola',
       channelId: 'c1',
       channelName: 'general',

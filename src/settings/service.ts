@@ -225,6 +225,24 @@ export const runtimeSettingsSchema = z.object({
 
 export type RuntimeSettings = z.infer<typeof runtimeSettingsSchema>;
 
+/**
+ * Campos de `access` que cambian quién manda en el bot. Solo un owner puede
+ * tocarlos: un admin con dashboard no debe poder nombrar owners/admins ni
+ * ascender a su propia cuenta de Discord.
+ */
+const PRIVILEGED_ACCESS_KEYS = ['ownerUsers', 'adminUsers'] as const;
+export type PrivilegedAccessKey = (typeof PRIVILEGED_ACCESS_KEYS)[number];
+
+export function privilegedAccessKeys(patch: unknown): PrivilegedAccessKey[] {
+  if (!isRecord(patch)) return [];
+  const access = patch.access;
+  if (!isRecord(access)) return [];
+  return PRIVILEGED_ACCESS_KEYS.filter(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(access, key) && access[key] !== undefined,
+  );
+}
+
 export function defaultSettings(config: AppConfig): RuntimeSettings {
   const quiet = parseQuiet(config.karakord.quietHours);
   const testing = config.env.NODE_ENV === 'test';

@@ -1,4 +1,5 @@
 import { truncate } from '../util/text.js';
+import { zonedParts, zonedTimeToUtc } from '../scheduler/time.js';
 
 /**
  * Extracción barata y conservadora de señales sociales del texto.
@@ -272,16 +273,6 @@ export function extractCommitments(
   ];
 }
 
-function localHour(now: number, timeZone: string): number {
-  return Number(
-    new Intl.DateTimeFormat('en-US', {
-      hour: 'numeric',
-      hour12: false,
-      timeZone,
-    }).format(new Date(now)),
-  );
-}
-
 /** Próxima vez que sean las h:min en esa zona (hoy o mañana). */
 function nextLocalTime(
   now: number,
@@ -290,11 +281,22 @@ function nextLocalTime(
   timeZone: string,
 ): number | undefined {
   try {
-    const currentHour = localHour(now, timeZone);
-    let delta = hour - currentHour;
-    if (delta < 0) delta += 24;
-    if (delta === 0) delta = 24;
-    return now + delta * 3_600_000 + minute * 60_000;
+    const parts = zonedParts(new Date(now), timeZone);
+    let at = zonedTimeToUtc(parts.year, parts.month, parts.day, hour, minute, timeZone);
+    if (at <= now) {
+      // Avanza un día de calendario local, no 24 h: en DST el día puede
+      // durar 23 o 25 horas y "mañana a las 9" debe seguir siendo a las 9.
+      const nextDay = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
+      at = zonedTimeToUtc(
+        nextDay.getUTCFullYear(),
+        nextDay.getUTCMonth() + 1,
+        nextDay.getUTCDate(),
+        hour,
+        minute,
+        timeZone,
+      );
+    }
+    return at;
   } catch {
     return undefined;
   }
@@ -344,8 +346,8 @@ export function estimateDueAt(
   if (/\b(?:hoy|más tarde|mas tarde)\b/i.test(text) && !/\bmañana\b/i.test(text)) {
     return now + 3 * 3_600_000;
   }
-  if (/\bmañana\b/i.test(text)) return now + 86_400_000;
   if (/\bpasado mañana\b/i.test(text)) return now + 2 * 86_400_000;
+  if (/\bmañana\b/i.test(text)) return now + 86_400_000;
 
   const weekday = new RegExp(`\\b(?:el |este |próximo |proximo )?(${WEEKDAY_PATTERN})\\b`, 'i').exec(text);
   if (weekday) {

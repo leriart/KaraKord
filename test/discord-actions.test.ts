@@ -1,6 +1,7 @@
 import { PermissionsBitField, StickerFormatType, type Message } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ACTION_COOLDOWN_MS,
   canCreateInvite,
   canManageMessages,
   canPin,
@@ -12,12 +13,15 @@ import {
   createInvite,
   createNativePoll,
   createThreadForReply,
+  evaluateActionPolicy,
   forwardMessage,
+  lastActorActionAt,
   pinMessage,
   safeDeleteMessage,
   safeEditMessage,
   sendInThread,
   sendSoloMedia,
+  stripActionDirectives,
   unpinMessage,
   type PollSendChannel,
 } from '../src/actions/discordActions.js';
@@ -36,6 +40,23 @@ function permissionChannel(granted: readonly bigint[]) {
 
 function mockCalls(fn: unknown): Array<Array<unknown>> {
   return (fn as { mock: { calls: Array<Array<unknown>> } }).mock.calls;
+}
+
+function policyMessage(options: { permissions?: readonly bigint[]; guild?: boolean } = {}): Message {
+  const granted = new Set(options.permissions ?? []);
+  const member = {
+    id: 'user-1',
+    permissions: { has: (flag: bigint) => granted.has(flag) },
+  };
+  return fakeMessage({
+    guild: options.guild === false ? null : { id: 'guild-1', members: { me: { id: 'bot-1' } } },
+    channel: {
+      permissionsFor: (who: unknown) =>
+        who === member ? { has: (flag: bigint) => granted.has(flag) } : null,
+    },
+    member,
+    author: { id: 'user-1' },
+  });
 }
 
 function fakeMessage(overrides: Record<string, unknown> = {}): Message {
@@ -424,5 +445,128 @@ describe('edicion y borrado seguros', () => {
     const message = fakeMessage();
     expect(await safeDeleteMessage(message)).toEqual({ ok: true, id: 'message-1' });
     expect(message.delete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('política de acciones sensibles', () => {
+  it('solo owner/admin o moderadores pueden publicar, reenviar o fijar', () => {
+    const owner = evaluateActionPolicy({
+      action: 'publish',
+      message: policyMessage(),
+      ownerUsers: ['user-1'],
+    });
+    const admin = evaluateActionPolicy({
+      action: 'publish',
+      message: policyMessage(),
+      adminUsers: ['user-1'],
+    });
+    const viewer = evaluateActionPolicy({
+      action: 'publish',
+      message: policyMessage(),
+    });
+    const moderator = evaluateActionPolicy({
+      action: 'publish',
+      message: policyMessage({ permissions: [PermissionsBitField.Flags.ManageMessages] }),
+    });
+
+    expect(owner.allowed).toBe(true);
+    expect(admin.allowed).toBe(true);
+    expect(viewer).toMatchObject({ allowed: false, reason: 'missing-permission' });
+    expect(moderator.allowed).toBe(true);
+  });
+
+  it('nunca permite acciones en un canal apagado, ni siquiera al owner', () => {
+    const decision = evaluateActionPolicy({
+      action: 'publish',
+      message: policyMessage(),
+      ownerUsers: ['user-1'],
+      channelPolicy: 'off',
+    });
+    expect(decision).toMatchObject({ allowed: false, reason: 'channel-off' });
+  });
+
+  it('invitaciones y encuestas exigen permiso y cooldown para no admins', () => {
+    const viewerInvite = evaluateActionPolicy({
+      action: 'invite',
+      message: policyMessage({ permissions: [PermissionsBitField.Flags.SendMessages] }),
+    });
+    const inviter = evaluateActionPolicy({
+      action: 'invite',
+      message: policyMessage({ permissions: [PermissionsBitField.Flags.CreateInstantInvite] }),
+    });
+    const poller = evaluateActionPolicy({
+      action: 'poll',
+      message: policyMessage({ permissions: [PermissionsBitField.Flags.SendMessages] }),
+    });
+    expect(viewerInvite).toMatchObject({ allowed: false, reason: 'missing-permission' });
+    expect(inviter.allowed).toBe(true);
+    expect(poller.allowed).toBe(true);
+
+    const now = 1_000_000;
+    const cooling = evaluateActionPolicy({
+      action: 'invite',
+      message: policyMessage({ permissions: [PermissionsBitField.Flags.CreateInstantInvite] }),
+      lastActionAt: now - 5_000,
+      now,
+    });
+    expect(cooling).toMatchObject({ allowed: false, reason: 'cooldown' });
+    const ready = evaluateActionPolicy({
+      action: 'invite',
+      message: policyMessage({ permissions: [PermissionsBitField.Flags.CreateInstantInvite] }),
+      lastActionAt: now - ACTION_COOLDOWN_MS - 1,
+      now,
+    });
+    expect(ready.allowed).toBe(true);
+  });
+
+  it('los hilos requieren permiso de hilos y el owner queda exento', () => {
+    expect(
+      evaluateActionPolicy({
+        action: 'thread',
+        message: policyMessage({ permissions: [PermissionsBitField.Flags.SendMessages] }),
+      }),
+    ).toMatchObject({ allowed: false, reason: 'missing-permission' });
+    expect(
+      evaluateActionPolicy({
+        action: 'thread',
+        message: policyMessage({ permissions: [PermissionsBitField.Flags.CreatePublicThreads] }),
+      }).allowed,
+    ).toBe(true);
+    expect(
+      evaluateActionPolicy({
+        action: 'thread',
+        message: policyMessage(),
+        ownerUsers: ['user-1'],
+      }).allowed,
+    ).toBe(true);
+  });
+
+  it('solo acepta acciones en servidores, no en MD', () => {
+    expect(
+      evaluateActionPolicy({
+        action: 'publish',
+        message: policyMessage({ guild: false }),
+        ownerUsers: ['user-1'],
+      }),
+    ).toMatchObject({ allowed: false, reason: 'dm' });
+  });
+
+  it('lee el último uso auditado por actor y canal', () => {
+    const entries = [
+      { action: 'invite.create', detail: { userId: 'user-1', channelId: 'channel-1' }, createdAt: 100 },
+      { action: 'invite.create', detail: { userId: 'user-1', channelId: 'channel-1' }, createdAt: 200 },
+      { action: 'invite.create', detail: { userId: 'user-2', channelId: 'channel-1' }, createdAt: 300 },
+      { action: 'invite.create', detail: { userId: 'user-1', channelId: 'channel-2' }, createdAt: 400 },
+    ];
+    expect(lastActorActionAt(entries, 'invite.create', 'user-1', 'channel-1')).toBe(200);
+    expect(lastActorActionAt(entries, 'poll.create', 'user-1', 'channel-1')).toBeUndefined();
+  });
+
+  it('quita directivas internas del historial sin tocar el texto normal', () => {
+    const clean = stripActionDirectives(
+      'Hola.\n[[send:#general|publica esto]]\n[[pin]]\n[[forward:#otro]]\n[[send_voice_note text="secreto" userId="123"]]\nSeguimos.',
+    );
+    expect(clean).toBe('Hola.\n\nSeguimos.');
+    expect(stripActionDirectives('texto normal')).toBe('texto normal');
   });
 });

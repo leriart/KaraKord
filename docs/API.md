@@ -47,13 +47,15 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
 | `GET /api/audit?limit=` | auditoría (admin) |
 | `GET /api/security/sessions` | sesiones propias + allowlist/trust proxy |
 | `GET /api/metrics` | snapshot JSON (admin) |
+| `GET /api/system` | versión, uptime, Node, stats de DB y backups (sin rutas absolutas) |
+| `GET /api/system/backups/:name` | descarga de una copia (owner) |
 | `GET /api/users` | usuarios dashboard (owner) |
 
 ## Mutaciones (auth + CSRF)
 
 | Método | Ruta | Rol |
 | --- | --- | --- |
-| PUT | `/api/settings` | admin |
+| PUT | `/api/settings` | admin (owners/admins solo owner) |
 | POST | `/api/settings/reset` | owner |
 | PUT | `/api/connections` | admin |
 | POST | `/api/connections/test/ai` | admin |
@@ -64,6 +66,8 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
 | PUT | `/api/channels/:id` `{policy}` | admin |
 | DELETE | `/api/memory/facts/:id` | admin |
 | DELETE | `/api/memory/users/:id` | owner |
+| POST | `/api/system/backup` | owner |
+| DELETE | `/api/system/backups/:name` | owner |
 | POST | `/api/capabilities/proposals` | admin |
 | POST | `/api/capabilities/proposals/:id/approve` | admin/owner (dangerous: owner) |
 | POST | `/api/capabilities/proposals/:id/reject` | admin |

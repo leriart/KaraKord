@@ -158,8 +158,25 @@ El panel incluye:
 - **Memoria:** hechos, personas, episodios, notas y búsqueda.
 - **Voz:** TTS, STT, llamadas y música.
 - **Seguridad, logs, auditoría y playground.**
+- **Sistema:** versión, runtime, estadísticas de la base y copias de seguridad desde el panel.
+
+La interfaz usa un sistema de diseño **Material 3** con:
+
+- Tema claro, oscuro y automático según el sistema, con preferencia persistida.
+- Paletas de acento seleccionables (cian, violeta, esmeralda, ámbar y rosa).
+- Command palette con `Ctrl/Cmd + K`, navegación por teclado, foco visible y `prefers-reduced-motion`.
+- Diseño responsive para móvil, escritorio, 4K y 8K, con capas de UI coherentes.
+- Cabeceras CSP, COOP/CORP, cookies `HttpOnly`/`SameSite=Strict`, CSRF, 2FA y rate limiting.
 
 El dashboard escucha en `127.0.0.1:8787` por defecto. No lo expongas a Internet sin TLS y proxy inverso.
+
+Para revisar la interfaz sin token de Discord ni base de producción:
+
+```bash
+npm run dashboard:preview
+```
+
+Las convenciones para agentes y colaboradores están en [`AGENTS.md`](AGENTS.md) y [`docs/agents/`](docs/agents/).
 
 ## Inicio rápido
 
@@ -296,6 +313,7 @@ src/
 | `npm test` | Suite de pruebas. |
 | `npm run typecheck` | TypeScript estricto sin emitir. |
 | `npm run smoke` | Prueba de humo. |
+| `npm run dashboard:preview` | Dashboard local con datos falsos, sin Discord ni base real. |
 | `npm run doctor` | Diagnóstico de configuración. |
 | `npm run backup` | Backup de la base. |
 | `npm run import:memories` | Importa memorias externas. |
@@ -306,7 +324,7 @@ src/
 ## Calidad y pruebas
 
 - TypeScript estricto, ESM y Node 22.
-- Más de 650 pruebas con vitest: dashboard, memoria, agente, participación, visión, medios, voz, presencia y seguridad.
+- Más de 800 pruebas con vitest: dashboard, memoria, agente, participación, visión, medios, voz, presencia y seguridad.
 - Evaluación de recall con umbral mínimo.
 - Scripts de carga y soak para latencia y memoria.
 
@@ -337,7 +355,7 @@ Comprueba el puerto, el host, la contraseña y que el proceso siga vivo.
 
 ## Contribuir
 
-Lee [CONTRIBUTING.md](CONTRIBUTING.md). Los cambios deben incluir pruebas y no pueden introducir tokens, datos de servidores ni configuraciones personales.
+Lee [CONTRIBUTING.md](CONTRIBUTING.md) y [AGENTS.md](AGENTS.md). Los cambios deben incluir pruebas y no pueden introducir tokens, datos de servidores ni configuraciones personales.
 
 ## Licencia
 

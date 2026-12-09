@@ -3,6 +3,10 @@ import { z } from 'zod';
 export const permissions = [
   'network:local',
   'network:external',
+  'filesystem:read',
+  'filesystem:write',
+  'env:read',
+  'process:spawn',
   'exec:amp',
   'exec:shell',
   'discord:read',
@@ -11,6 +15,27 @@ export const permissions = [
   'memory:write',
   'secrets:read',
 ] as const;
+
+/**
+ * Clasificacion de permisos por categoria de acceso. Sirve para auditar y
+ * explicar que concede cada manifiesto, no para autorizarlo: la autorizacion
+ * efectiva vive en la allowlist del registro.
+ */
+export const permissionCategories = {
+  'network:local': 'network',
+  'network:external': 'network',
+  'filesystem:read': 'filesystem',
+  'filesystem:write': 'filesystem',
+  'env:read': 'env',
+  'process:spawn': 'process',
+  'exec:amp': 'process',
+  'exec:shell': 'process',
+  'discord:read': 'discord',
+  'discord:write': 'discord',
+  'memory:read': 'memory',
+  'memory:write': 'memory',
+  'secrets:read': 'secrets',
+} as const;
 
 export const ioFieldSchema = z.object({
   type: z.enum(['string', 'number', 'boolean', 'array', 'object']),
@@ -39,6 +64,7 @@ export const capabilityManifestSchema = z.object({
 
 export type CapabilityManifest = z.infer<typeof capabilityManifestSchema>;
 export type CapabilityPermission = (typeof permissions)[number];
+export type CapabilityPermissionCategory = (typeof permissionCategories)[CapabilityPermission];
 export type CapabilityStatus = 'proposed' | 'enabled' | 'disabled' | 'rejected';
 
 export interface CapabilityRecord {

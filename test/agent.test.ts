@@ -1001,7 +1001,7 @@ describe('agente autónomo', () => {
     const voice = fakeVoice();
     const { agent } = build(
       sent,
-      '{"thought":"entro donde está Lerit","actions":[{"tool":"voice_join","args":{}}]}',
+      '{"thought":"entro donde está Alex","actions":[{"tool":"voice_join","args":{}}]}',
       undefined,
       { voice: voice as unknown as VoiceManager },
     );

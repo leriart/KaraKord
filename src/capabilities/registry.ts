@@ -5,15 +5,31 @@ import type { Metrics } from '../observability/metrics.js';
 import { newId } from '../util/ids.js';
 import {
   parseManifest,
+  permissionCategories,
   validateInput,
   validateOutput,
   type CapabilityManifest,
+  type CapabilityPermission,
   type CapabilityRecord,
   type CapabilityStatus,
 } from './manifest.js';
 import { runSandboxed } from './sandbox.js';
 
 export type ActorRole = 'owner' | 'admin' | 'viewer' | 'bot' | 'system';
+
+export interface CapabilityRegistryOptions {
+  /**
+   * Permisos que el registro autoriza a declarar a capacidades de sandbox.
+   * Por defecto no se autoriza ninguno: el sandbox solo ejecuta computo puro.
+   * Un permiso autorizado aqui sigue sin conceder acceso fisico por si mismo;
+   * documenta que el operador acepta el riesgo y que existe un adaptador que
+   * lo aplica fuera del sandbox.
+   */
+  sandboxPermissions?: readonly CapabilityPermission[];
+}
+
+/** El sandbox base no concede permisos de red, filesystem, env ni procesos. */
+export const DEFAULT_SANDBOX_PERMISSIONS: readonly CapabilityPermission[] = Object.freeze([]);
 
 export interface CapabilityContext {
   actor: string;
@@ -77,13 +93,34 @@ interface VersionRow {
 
 export class CapabilityRegistry {
   private readonly builtins = new Map<string, BuiltinCapability>();
+  private readonly sandboxPermissions: ReadonlySet<CapabilityPermission>;
 
   constructor(
     private readonly db: Db,
     private readonly memory: MemoryStore,
     private readonly logger: Logger,
     private readonly metrics?: Metrics,
-  ) {}
+    options: CapabilityRegistryOptions = {},
+  ) {
+    this.sandboxPermissions = new Set(options.sandboxPermissions ?? DEFAULT_SANDBOX_PERMISSIONS);
+  }
+
+  /**
+   * Verifica que una capacidad de sandbox no declare permisos fuera de la
+   * allowlist del registro. Los builtins son de confianza y no pasan por aqui.
+   */
+  private assertSandboxPermissions(manifest: CapabilityManifest): void {
+    if (manifest.runtime !== 'sandbox') return;
+    const denied = manifest.permissions.filter((permission) => !this.sandboxPermissions.has(permission));
+    if (denied.length === 0) return;
+    const categories = [...new Set(denied.map((permission) => permissionCategories[permission]))];
+    const allowed = [...this.sandboxPermissions];
+    throw new Error(
+      `Permisos no autorizados para "${manifest.id}": ${denied.join(', ')} ` +
+        `(categorias: ${categories.join(', ')}). ` +
+        `El registro solo autoriza: ${allowed.length > 0 ? allowed.join(', ') : 'ninguno'}`,
+    );
+  }
 
   /** Capacidades de confianza que vienen con el bot. */
   registerBuiltin(capability: BuiltinCapability): void {
@@ -143,6 +180,7 @@ export class CapabilityRegistry {
     if (!proposal) throw new Error('Propuesta no encontrada');
     if (proposal.status !== 'proposed') throw new Error('La propuesta ya fue revisada');
     const manifest = proposal.manifest;
+    this.assertSandboxPermissions(manifest);
     if (manifest.risk === 'dangerous' && actor.role !== 'owner' && actor.role !== 'system') {
       throw new Error('Solo el owner puede aprobar capacidades peligrosas');
     }
@@ -226,6 +264,7 @@ export class CapabilityRegistry {
     requireAdmin(actor);
     const record = this.get(id);
     if (!record) throw new Error('Capacidad no encontrada');
+    if (enabled) this.assertSandboxPermissions(record.manifest);
     if (record.manifest.risk === 'dangerous' && actor.role !== 'owner' && actor.role !== 'system') {
       throw new Error('Solo el owner puede tocar capacidades peligrosas');
     }
@@ -255,6 +294,7 @@ export class CapabilityRegistry {
       return this.get(id) as CapabilityRecord;
     }
     const manifest = parseManifest(JSON.parse(previous.manifest) as unknown);
+    this.assertSandboxPermissions(manifest);
     const now = Date.now();
     this.db.transaction(() => {
       this.db
@@ -302,6 +342,7 @@ export class CapabilityRegistry {
     let error: string | undefined;
 
     try {
+      this.assertSandboxPermissions(record.manifest);
       input = validateInput(record.manifest, rawInput);
       if (record.manifest.runtime === 'builtin') {
         const builtin = this.builtins.get(id);

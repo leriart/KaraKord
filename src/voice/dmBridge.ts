@@ -47,6 +47,23 @@ export interface DmAckInput {
   quietMs?: number;
 }
 
+export interface DmBridgePolicyInput {
+  /** La persona avisó en voz/texto que mandaría un privado. */
+  expected: boolean;
+  /** El owner autorizó a esa persona (dmPolicy, whitelist o admin/owner). */
+  authorizedByOwner: boolean;
+}
+
+/**
+ * Política del puente MD→VC: un MD solo entra a la llamada si el puente lo
+ * esperaba (la persona avisó) o si el owner autorizó explícitamente a ese
+ * usuario. Cualquier otro MD sigue su curso normal y no se incorpora a la
+ * llamada, para no exponer contenido privado delante de otras personas.
+ */
+export function shouldBridgeDirectMessage(input: DmBridgePolicyInput): boolean {
+  return input.expected === true || input.authorizedByOwner === true;
+}
+
 /**
  * Normaliza para comparar: minúsculas, sin acentos y con espacios simples.
  * Así "ENVÍO", "envio" y "Envió" caen en el mismo patrón.

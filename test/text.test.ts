@@ -64,17 +64,17 @@ describe('texto', () => {
 
   it('no repite el nombre del autor si el mensaje anterior ya lo usó', () => {
     expect(
-      humanizeReplyText('Lerit, te dejo el audio.', {
-        authorName: 'Lerit',
-        previousBotText: 'Listo, Lerit. Ya lo mandé.',
+      humanizeReplyText('Alex, te dejo el audio.', {
+        authorName: 'Alex',
+        previousBotText: 'Listo, Alex. Ya lo mandé.',
       }),
     ).toBe('te dejo el audio.');
     expect(
-      humanizeReplyText('Lerit, ¿cómo estás?', {
-        authorName: 'Lerit',
+      humanizeReplyText('Alex, ¿cómo estás?', {
+        authorName: 'Alex',
         previousBotText: 'Buenos días a todos.',
       }),
-    ).toBe('Lerit, ¿cómo estás?');
+    ).toBe('Alex, ¿cómo estás?');
   });
 
   it('quita explicaciones de silencio, incluso mezcladas con una respuesta', () => {

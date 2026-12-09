@@ -20,6 +20,7 @@ export interface HealthSnapshot {
 
 export class HealthService {
   private lastAlertAt = 0;
+  private cached?: { at: number; snapshot: HealthSnapshot };
 
   constructor(
     private readonly brain: Brain,
@@ -30,12 +31,17 @@ export class HealthService {
     private readonly options: {
       webhook?: string;
       alertCooldownMs?: number;
+      cacheTtlMs?: number;
       fetchImpl?: typeof fetch;
       version?: string;
     } = {},
   ) {}
 
-  async check(): Promise<HealthSnapshot> {
+  async check(force = false): Promise<HealthSnapshot> {
+    const cacheTtl = Math.max(0, this.options.cacheTtlMs ?? 30_000);
+    if (!force && this.cached && Date.now() - this.cached.at < cacheTtl) {
+      return this.cached.snapshot;
+    }
     const checks: HealthCheck[] = [];
     const started = Date.now();
 
@@ -83,6 +89,7 @@ export class HealthService {
       this.metrics.counter('karakord_health_failures_total');
       await this.alert(snapshot);
     }
+    this.cached = { at: Date.now(), snapshot };
     return snapshot;
   }
 

@@ -1,5 +1,6 @@
 import type { Message } from 'discord.js';
 import type { ChatContentPart } from '../brain/types.js';
+import { fetchPublicResource, type LinkLookup } from './links.js';
 
 export const SUPPORTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 export const MAX_IMAGES = 4;
@@ -11,6 +12,8 @@ export const DEFAULT_TIMEOUT_MS = 8_000;
 export interface CollectImagePartsOptions {
   /** Inyectable para tests; por defecto usa fetch global. */
   fetchImpl?: typeof fetch;
+  /** Resolver DNS inyectable; por defecto usa dns.lookup con todas las IPs. */
+  lookup?: LinkLookup;
   timeoutMs?: number;
   maxImages?: number;
   maxBytes?: number;
@@ -114,19 +117,30 @@ export async function collectImageParts(
     }
     const mimeType = normalizeMime(attachment.contentType);
     try {
-      const response = await fetchImpl(attachment.url, {
-        signal: AbortSignal.timeout(timeoutMs),
+      const loaded = await fetchPublicResource(attachment.url, {
+        fetchImpl,
+        lookup: options.lookup,
+        timeoutMs,
+        maxBytes,
+        protocols: ['https:'],
+        headers: { accept: 'image/*' },
       });
-      if (!response.ok) {
-        notes.push(`${label}: descarga fallida (HTTP ${response.status}).`);
+      if (!loaded.ok) {
+        if (loaded.status >= 400) {
+          notes.push(`${label}: descarga fallida (HTTP ${loaded.status}).`);
+        } else if (loaded.error === 'respuesta demasiado grande') {
+          notes.push(`${label}: excede el limite de ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+        } else {
+          notes.push(`${label}: no se pudo descargar (${loaded.error ?? 'error'}).`);
+        }
         continue;
       }
-      const headerMime = normalizeMime(response.headers.get('content-type'));
+      const headerMime = normalizeMime(loaded.headers?.get('content-type'));
       if (headerMime && !isSupportedImage(headerMime)) {
         notes.push(`${label}: tipo de contenido no soportado (${headerMime}).`);
         continue;
       }
-      const buffer = await response.arrayBuffer();
+      const buffer = Buffer.from(loaded.body ?? new Uint8Array());
       if (buffer.byteLength === 0) {
         notes.push(`${label}: archivo vacio.`);
         continue;
@@ -140,7 +154,7 @@ export async function collectImageParts(
         break;
       }
       totalBytes += buffer.byteLength;
-      const data = Buffer.from(new Uint8Array(buffer)).toString('base64');
+      const data = buffer.toString('base64');
       parts.push({ type: 'image', mimeType, data });
     } catch (error) {
       notes.push(`${label}: no se pudo descargar (${errorLabel(error)}).`);

@@ -1,0 +1,198 @@
+# Agente de imágenes
+
+> Propósito: documentar la generación de imágenes, el worker local ComfyUI, la
+> entrega en Discord, la galería del dashboard y los límites por servidor.
+
+## Propósito
+
+KaraKord puede generar dibujos a pedido del owner y entregarlos en un canal o
+por MD. La generación es **asíncrona** (segundo plano), con proveedor remoto
+compatible o un ComfyUI local, y queda registrada en una galería con estado de
+entrega. El agente no dibuja por iniciativa propia.
+
+## Arquitectura
+
+```text
+draw_image (tool)
+  -> AgentService valida owner / autonomía / settings
+  -> ImageGenerationService.startJob()
+       |-- dedupe por similitud (20 min)
+       |-- cola con concurrencia local configurable
+       |-- proveedor remoto (chat completions con imagen)
+       |-- o ComfyUiClient (workflow local)
+       |-- guarda archivo en KARAKORD_IMAGE_OUTPUT_DIR
+       `-- state.json con registros
+  -> aviso al agente (agent.intent) cuando termina
+  -> send_image (tool) entrega el imageId
+  -> Dashboard /api/gallery muestra los registros
+```
+
+## Archivos clave
+
+| Archivo | Responsabilidad |
+| --- | --- |
+| `src/actions/imageGeneration.ts` | Jobs, dedupe, proveedor remoto, estado, galería |
+| `src/actions/comfyui.ts` | Cliente mínimo de ComfyUI y workflows locales |
+| `src/actions/imagePrompt.ts` | Composición de prompt con referencias |
+| `src/actions/selfImage.ts` | Reconocimiento del avatar propio (dHash) |
+| `src/agent/service.ts` | `draw_image`, `send_image`, `forward_files`, gating |
+| `src/dashboard/server.ts` | `/api/gallery`, `/api/gallery/:id` |
+| `src/config.ts` | Variables `KARAKORD_IMAGE_*` |
+| `src/settings/service.ts` | `humanity.actions.imageGeneration`, `mediaBlockedGuilds` |
+
+## Configuración
+
+### Proveedor remoto
+
+```env
+KARAKORD_IMAGE_ENABLED=true
+KARAKORD_IMAGE_API_URL=https://<proveedor>/v1/chat/completions
+KARAKORD_IMAGE_API_KEY=<token>
+KARAKORD_IMAGE_MODEL=<modelo>
+KARAKORD_IMAGE_FALLBACK_MODELS=<modelo1>,<modelo2>
+KARAKORD_IMAGE_OUTPUT_DIR=./data/generated
+KARAKORD_IMAGE_MAX_CORRECTIONS=3
+KARAKORD_IMAGE_TIMEOUT_MS=120000
+```
+
+El endpoint debe devolver una URL de imagen (o `data:` base64) en el formato
+esperado por el cliente. El servicio prueba el modelo principal y luego los
+fallbacks.
+
+### ComfyUI local
+
+```env
+KARAKORD_IMAGE_LOCAL_ENABLED=true
+KARAKORD_IMAGE_LOCAL_URL=http://127.0.0.1:8188
+KARAKORD_IMAGE_LOCAL_ENGINE=flux2
+KARAKORD_IMAGE_LOCAL_ENGINE_WITH_REFS=flux2
+KARAKORD_IMAGE_LOCAL_WIDTH=896
+KARAKORD_IMAGE_LOCAL_HEIGHT=1152
+KARAKORD_IMAGE_LOCAL_CONCURRENCY=1
+KARAKORD_IMAGE_LOCAL_TIMEOUT_MS=480000
+```
+
+Los modelos y rutas exactas (`KARAKORD_IMAGE_LOCAL_*`) dependen de la instalación
+de ComfyUI. No hardcodees nombres de modelos en documentación de instalación:
+usa `.env` o el dashboard. El worker local no comparte credenciales con el
+proveedor remoto.
+
+### Identidad visual
+
+- `KARAKORD_IMAGE_STYLE_PROMPT`: estilo base.
+- `KARAKORD_IMAGE_NEGATIVE_PROMPT`: negativos.
+- `KARAKORD_IMAGE_STYLE_REFERENCES`: referencias de estilo separadas por coma.
+- `KARAKORD_IMAGE_SIGNATURE`: firma opcional.
+- `KARAKORD_IMAGE_VISION_PROMPTS`: usar un modelo con visión para componer el
+  prompt a partir de referencias.
+- `KARAKORD_IMAGE_FLUX2_REFERENCES`: permitir referencias en el motor local.
+
+## Flujos
+
+### Encargo
+
+1. El owner pide un dibujo en lenguaje natural; el modelo llama `draw_image` con
+   `prompt` y, opcionalmente, `referenceMessageId`, `correctionOf` o `caption`.
+2. `AgentService` verifica que sea owner, que no sea autónomo y que no sea un
+   pulso programado. Si no, devuelve error.
+3. `startJob()` normaliza el prompt (máx. 1.200 caracteres), busca un trabajo
+   parecido reciente en el mismo canal (ventana 20 min, similitud >= 0.35) y
+   reutiliza el existente si no se pidió “otra”.
+4. El trabajo se encola y se ejecuta en segundo plano. Se respeta la
+   concurrencia local (`KARAKORD_IMAGE_LOCAL_CONCURRENCY`).
+5. Al terminar, se guarda el archivo, se actualiza `state.json` y se avisa al
+   agente con `agent.intent` para que decida cuándo entregarlo.
+
+### Entrega
+
+1. El agente llama `send_image` con `imageId`, `channelId`/`recipientUserId` y
+   `caption` opcional.
+2. Se valida que el registro exista y que el destino sea accesible.
+3. Se aplica el candado anti-duplicado: si ya se entregó al mismo destino en la
+   última hora, no se reenvía.
+4. Se envía como adjunto con `allowedMentions` controlado y se marca
+   `deliveredAt`/`deliveredTo`.
+5. `forward_files` puede reenviar archivos de un mensaje ya publicado.
+
+### Correcciones
+
+- `correctionOf` referencia una imagen anterior; se permiten hasta
+  `KARAKORD_IMAGE_MAX_CORRECTIONS` correcciones por imagen.
+- Si se pide “otra”, “diferente” o “variante”, se evita el dedupe y se genera
+  una nueva.
+- No se corrige una imagen ya entregada sin una petición explícita.
+
+### Galería
+
+- `GET /api/gallery?limit=` lista registros (id, prompt, modelo, correcciones,
+  fecha, guild/canal, padre).
+- `GET /api/gallery/:id` sirve el archivo con `content-type` correcto y
+  `cache-control: private, max-age=3600`.
+- El dashboard muestra la galería y permite copiar el prompt.
+- Los archivos viven en `KARAKORD_IMAGE_OUTPUT_DIR`; `state.json` es la fuente
+  de metadatos.
+
+## Límites y seguridad
+
+- **Solo el owner puede encargar.** El agente no dibuja por iniciativa propia ni
+  en un pulso programado.
+- **No se publica una imagen en un servidor con `mediaBlockedGuilds`.** Esos
+  servidores solo permiten memes; stickers, GIFs y archivos quedan bloqueados.
+- **Validación de contenido mínimo:** se bloquean menores y escenas sin
+  consentimiento. El resto de la política depende del proveedor configurado.
+- **Referencias acotadas:** máximo de imágenes por pedido y peso controlado.
+- **Timeout y concurrencia:** un trabajo colgado no bloquea la cola para siempre.
+- **Sin logs de prompts de terceros:** el servicio evita registrar prompts
+  completos; usa IDs y longitudes.
+- **La galería es autenticada:** no es un endpoint público.
+
+## Invariantes
+
+- **Un `imageId` corresponde a un archivo real** en `outputDir`; si falta, la
+  entrega falla.
+- **No se entrega dos veces al mismo destino en una hora.**
+- **El job se crea antes de generar** y se actualiza a `done`/`error`; el agente
+  puede consultar su estado.
+- **La generación no bloquea la conversación.** `draw_image` devuelve un jobId.
+- **El dibujo no se anuncia como listo hasta que existe.**
+- **La entrega respeta el destinatario**: si es para otra persona, va por MD.
+
+## Comandos de verificación
+
+```bash
+npm run typecheck
+npx vitest run test/self-image.test.ts test/agent.test.ts test/media.test.ts
+npm run build
+```
+
+Para probar el dashboard de galería sin Discord:
+
+```bash
+npm run dashboard:preview
+# abrir http://127.0.0.1:8899 y entrar a Galería
+```
+
+La preview usa una base temporal y un cerebro falso; no genera imágenes reales
+salvo que configures un proveedor/ComfyUI.
+
+## Riesgos
+
+| Riesgo | Mitigación |
+| --- | --- |
+| Generar contenido no permitido | validación de menores/consentimiento y configuración del operador |
+| Fuga de imágenes privadas | entrega por destinatario, galería autenticada |
+| Coste/GPU descontrolado | dedupe, concurrencia, timeout y límites de corrección |
+| Archivo borrado o corrupto | `findImage` valida el registro y el archivo; error claro |
+| Duplicados | dedupe por prompt y candado de entrega |
+| Referencias enormes | límite de referencias y bytes |
+| Worker local caído | error del job, sin bloquear el resto del bot |
+
+## Convenciones
+
+- No agregues lógica de generación en el handler: usa
+  `ImageGenerationService`.
+- Los prompts de sistema/estilo van en config, no hardcodeados.
+- Toda imagen nueva debe registrarse en `state.json` con id, ruta, prompt,
+  modelo y fecha.
+- Los tests no llaman a un proveedor real; usan `fetchImpl` falso y archivos
+  temporales.

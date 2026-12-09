@@ -391,7 +391,7 @@ export function mentionsBotName(
 }
 
 /**
- * Tolera variantes fonéticas del STT ("KaraKord" → "neza", "neissa", "nesa").
+ * Tolera variantes fonéticas del STT ("KaraKord" → "karakor", "karacord", "karakort").
  * Exige la misma inicial y una distancia chica; no aplica a nombres cortos.
  */
 function fuzzyNameMatch(text: string, name: string): boolean {

@@ -36,6 +36,7 @@ import type { HumanStateService } from '../human/state.js';
 import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
+import { isDmAllowed } from '../security/access.js';
 import { dayKey, newId } from '../util/ids.js';
 import { detectConversationMood, formatMood } from '../util/mood.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
@@ -68,6 +69,7 @@ import { planVoiceFloor } from './turnTaking.js';
 import {
   expectsDirectMessage,
   shouldAcknowledgeDmInVoice,
+  shouldBridgeDirectMessage,
 } from './dmBridge.js';
 import type { TtsService } from './tts.js';
 import type { AgentToolPort } from '../agent/port.js';
@@ -615,6 +617,7 @@ export class VoiceManager {
     const at = input.at !== undefined && Number.isFinite(input.at) ? input.at : now;
     // Un MD viejo no es contexto de una llamada en curso.
     if (now - at > 10 * 60_000) return 0;
+    const access = this.deps.settings.get().access;
     let notified = 0;
     for (const session of this.sessions.values()) {
       if (session.destroyed) continue;
@@ -624,6 +627,18 @@ export class VoiceManager {
       if (this.deps.social && !this.deps.social.canRemember(input.userId, session.guildId)) {
         continue;
       }
+      const expected = (session.dmExpectations.get(input.userId) ?? 0) > now;
+      // Sin aviso previo, solo entra el MD de alguien que el owner autorizó
+      // (dmPolicy/whitelist/admin). El resto no se incorpora a la llamada.
+      const authorizedByOwner = isDmAllowed(access, input.userId);
+      if (!shouldBridgeDirectMessage({ expected, authorizedByOwner })) {
+        this.deps.logger.debug(
+          { guildId: session.guildId, userId: input.userId },
+          'MD no esperado ni autorizado; no se incorpora a la llamada',
+        );
+        continue;
+      }
+      if (expected) session.dmExpectations.delete(input.userId);
       session.timeline.recordDirectMessage({
         messageId: input.messageId ?? `dm_${input.userId}_${at}`,
         userId: input.userId,
@@ -637,12 +652,14 @@ export class VoiceManager {
           guildId: session.guildId,
           userId: input.userId,
           chars: input.content.length,
+          expected,
         },
         'MD puenteado a la llamada de voz',
       );
       notified += 1;
-      const expected = (session.dmExpectations.get(input.userId) ?? 0) > now;
-      if (expected) session.dmExpectations.delete(input.userId);
+      // Solo un MD esperado se anuncia en voz. Los autorizados sin aviso
+      // quedan como contexto de la llamada, sin leer contenido privado.
+      if (!expected) continue;
       void this.respondToDirectMessage(session, { ...input, expected }).catch((error: unknown) =>
         this.deps.logger.debug(
           { err: error, guildId: session.guildId, userId: input.userId },
@@ -698,7 +715,7 @@ export class VoiceManager {
       const humanSilence = session.timeline.silenceMs(at);
       const botSilence = session.timeline.botSilenceMs(at);
       ready = shouldAcknowledgeDmInVoice({
-        expected: true,
+        expected: input.expected,
         activeSpeakers: session.timeline.activeSpeakers(at).length,
         msSinceHumanSpeech: Number.isFinite(humanSilence)
           ? humanSilence
@@ -727,12 +744,17 @@ export class VoiceManager {
       maxDirectMessages: 4,
       maxChars: 1_600,
     });
+    const canQuoteContent = input.expected && humans <= 1;
     const prompt = [
       `Eres ${this.deps.settings.get().identity.name}, en una llamada de voz con ${humans} persona(s).`,
-      `${authorName} te acaba de escribir por privado: "${truncate(input.content, 600)}".`,
-      'Analiza el mensaje y decide si respondes en voz alta ahora y que dices. No digas solo "ya me llego": contesta algo concreto o comenta lo que te escribio.',
+      canQuoteContent
+        ? `${authorName} te acaba de escribir por privado: "${truncate(input.content, 600)}".`
+        : `${authorName} te acaba de escribir por privado.`,
+      canQuoteContent
+        ? 'Analiza el mensaje y decide si respondes en voz alta ahora y que dices. No digas solo "ya me llego": contesta algo concreto o comenta lo que te escribio.'
+        : 'No leas, resumas ni cites el contenido privado. Si decides hablar, haz solo un aviso breve y generico de que ya lo viste, y ofrece responder por privado.',
       humans > 1
-        ? 'Hay mas de una persona en la llamada: no leas el contenido privado ni datos sensibles. Puedes responder sin revelarlo o decir que lo ves por privado.'
+        ? 'Hay mas de una persona en la llamada: el contenido privado no se comparte en voz alta bajo ninguna circunstancia.'
         : 'Estan a solas: puedes responder con naturalidad a lo que te escribio.',
       input.expected ? 'La persona habia avisado que te lo mandaba por privado.' : '',
       panorama,
@@ -3659,7 +3681,7 @@ const REQUEST_TO_OTHER_RE =
 /**
  * true si el texto nombra a otra persona del VC cerca del inicio o dentro de un
  * pedido en segunda persona. Evita que el bot se apropie de instrucciones como
- * "Néstor, te puedes salir de la llamada".
+ * "Río, te puedes salir de la llamada".
  */
 export function mentionsOtherPerson(text: string, names: string[]): boolean {
   const normalized = normalizeVoiceText(text);

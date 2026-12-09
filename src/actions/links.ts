@@ -2,26 +2,32 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 
 /**
- * Lectura segura de enlaces.
+ * Lectura segura de enlaces y base de las descargas remotas del bot.
  *
  * Reglas:
- * - Solo http/https, sin credenciales en la URL y sin puertos no estandar.
+ * - Solo http/https, sin credenciales en la URL y sin puertos no estandar
+ *   (80/443; otros solo si la configuracion los declara).
  * - Se bloquean localhost, nombres internos y direcciones IP privadas,
  *   loopback, link-local, metadata de nube, multicast y rangos reservados.
  * - El DNS se resuelve antes del fetch y se valida cada direccion. Esto reduce
  *   el SSRF clasico, pero no elimina por completo el DNS rebinding: entre
  *   nuestra resolucion y la que hace fetch podria cambiar el registro. Para una
  *   defensa completa haria falta fijar el socket/`lookup` del cliente HTTP.
+ * - Las redirecciones se siguen a mano y cada `Location` se valida de nuevo.
  * - Limite de bytes y tiempo, tipos de contenido permitidos y sin ejecutar JS.
+ *
+ * `fetchPublicResource` es la primitiva compartida por enlaces, imagenes,
+ * stickers y transcripciones; no usar `fetch` directo para URLs externas.
  */
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_BYTES = 512 * 1024;
-const MAX_REDIRECTS = 3;
+const DEFAULT_MAX_REDIRECTS = 3;
 const EXCERPT_LIMIT = 1_000;
 const MAX_TITLE = 300;
 const MAX_DESCRIPTION = 500;
 const ALLOWED_CONTENT_TYPES = new Set(['text/html', 'text/plain']);
+const ALLOWED_PROTOCOLS: readonly string[] = ['http:', 'https:'];
 
 export interface ResolvedAddress {
   address: string;
@@ -46,6 +52,46 @@ export interface LinkPreviewOptions {
   lookup?: LinkLookup;
   timeoutMs?: number;
   maxBytes?: number;
+  /** Puertos adicionales permitidos ademas de 80/443 (configuracion explicita). */
+  allowedPorts?: readonly number[];
+}
+
+/** Politica de validacion de destinos de red. */
+export interface UrlPolicy {
+  /** Esquemas permitidos; por defecto http y https. */
+  protocols?: readonly string[];
+  /** Puertos adicionales permitidos ademas de 80/443. */
+  allowedPorts?: readonly number[];
+  /** Resolver DNS inyectable para pruebas o resolvers propios. */
+  lookup?: LinkLookup;
+}
+
+export interface UrlValidation {
+  ok: boolean;
+  addresses: readonly string[];
+  error?: string;
+}
+
+export interface SafeFetchOptions extends UrlPolicy {
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  maxBytes?: number;
+  maxRedirects?: number;
+  headers?: Record<string, string>;
+}
+
+export interface SafeFetchResult {
+  ok: boolean;
+  /** 0 cuando el fallo ocurrio antes de recibir una respuesta HTTP. */
+  status: number;
+  /** URL final tras redirecciones, o la que fallo. */
+  url: string;
+  redirected: boolean;
+  headers?: Headers;
+  contentType?: string;
+  contentTypeHeader?: string;
+  body?: Uint8Array;
+  error?: string;
 }
 
 export interface LinkPreview {
@@ -104,124 +150,134 @@ export async function fetchLinkPreview(
   const original = typeof input === 'string' ? input.trim() : '';
   if (!original) return { ok: false, url: original, error: 'url vacia' };
 
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const lookup = options.lookup ?? defaultLookup;
-  const timeoutMs = clampInteger(options.timeoutMs, 1, 60_000, DEFAULT_TIMEOUT_MS);
-  const maxBytes = clampInteger(options.maxBytes, 1, 5 * 1024 * 1024, DEFAULT_MAX_BYTES);
-
   let current: URL;
   try {
     current = new URL(original);
   } catch {
     return { ok: false, url: original, error: 'url invalida' };
   }
-  // Se conserva la forma original cuando no hay redirecciones; al redirigir se
-  // muestra la URL final ya normalizada.
-  let visibleUrl = original;
 
-  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
-    const validation = await validateTarget(current, lookup);
-    if (!validation.ok) {
-      return { ok: false, url: redactUrl(current), error: validation.error };
-    }
+  const loaded = await fetchPublicResource(current, {
+    fetchImpl: options.fetchImpl,
+    lookup: options.lookup,
+    timeoutMs: clampInteger(options.timeoutMs, 1, 60_000, DEFAULT_TIMEOUT_MS),
+    maxBytes: clampInteger(options.maxBytes, 1, 5 * 1024 * 1024, DEFAULT_MAX_BYTES),
+    ...(options.allowedPorts ? { allowedPorts: options.allowedPorts } : {}),
+    headers: {
+      accept: 'text/html, text/plain;q=0.9',
+      'user-agent': 'KaraKord link preview (safe reader)',
+    },
+  });
 
-    let loaded: LoadedPage;
-    try {
-      loaded = await requestPage(fetchImpl, current, timeoutMs, maxBytes);
-    } catch (error) {
-      if (error instanceof TimeoutFailure) {
-        return { ok: false, url: redactUrl(current), error: 'timeout' };
-      }
-      if (error instanceof BodyTooLargeFailure) {
-        return { ok: false, url: redactUrl(current), error: 'respuesta demasiado grande' };
-      }
-      return {
-        ok: false,
-        url: redactUrl(current),
-        error: `no se pudo leer el enlace: ${describeError(error)}`,
-      };
-    }
-
-    const { response, body, contentType, contentTypeHeader } = loaded;
-
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location');
-      if (!location) {
-        return { ok: false, url: redactUrl(current), error: 'redireccion sin destino' };
-      }
-      if (redirects === MAX_REDIRECTS) {
-        return { ok: false, url: redactUrl(current), error: 'demasiadas redirecciones' };
-      }
-      try {
-        current = new URL(location, current);
-        visibleUrl = current.toString();
-      } catch {
-        return { ok: false, url: redactUrl(current), error: 'redireccion invalida' };
-      }
-      // La siguiente vuelta valida de nuevo esquema, host, DNS y puerto.
-      continue;
-    }
-
-    if (!response.ok) {
-      return { ok: false, url: redactUrl(current), error: `estado http ${response.status}` };
-    }
-    if (!contentType || !ALLOWED_CONTENT_TYPES.has(contentType)) {
-      return { ok: false, url: redactUrl(current), error: 'content-type no permitido' };
-    }
-    if (!body || body.byteLength === 0) {
-      return { ok: false, url: redactUrl(current), error: 'respuesta vacia' };
-    }
-
-    const preview = buildPreview(current, decodeBody(body, contentTypeHeader), contentType);
-    preview.url = visibleUrl;
-    return preview;
+  if (!loaded.ok) {
+    return { ok: false, url: redactUrlString(loaded.url, current), error: loaded.error ?? 'no se pudo leer el enlace' };
   }
 
-  return { ok: false, url: redactUrl(current), error: 'demasiadas redirecciones' };
+  const contentType = loaded.contentType ?? '';
+  if (!contentType || !ALLOWED_CONTENT_TYPES.has(contentType)) {
+    return { ok: false, url: redactUrlString(loaded.url, current), error: 'content-type no permitido' };
+  }
+  if (!loaded.body || loaded.body.byteLength === 0) {
+    return { ok: false, url: redactUrlString(loaded.url, current), error: 'respuesta vacia' };
+  }
+
+  const finalUrl = new URL(loaded.url);
+  const preview = buildPreview(
+    finalUrl,
+    decodeBody(loaded.body, loaded.contentTypeHeader ?? ''),
+    contentType,
+  );
+  // Se conserva la forma original cuando no hay redirecciones; al redirigir se
+  // muestra la URL final ya normalizada.
+  preview.url = loaded.redirected ? loaded.url : original;
+
+  if (preview.image) {
+    try {
+      const imageCheck = await validatePublicUrl(new URL(preview.image), {
+        protocols: ['https:'],
+        lookup: options.lookup,
+        ...(options.allowedPorts ? { allowedPorts: options.allowedPorts } : {}),
+      });
+      if (!imageCheck.ok) delete preview.image;
+    } catch {
+      delete preview.image;
+    }
+  }
+  return preview;
 }
 
-interface LoadedPage {
-  response: Response;
-  body?: Uint8Array;
-  contentType: string;
-  contentTypeHeader: string;
+/** Valida esquema, credenciales, puerto, host y todas las IPs resueltas por DNS. */
+export async function validatePublicUrl(url: URL, policy: UrlPolicy = {}): Promise<UrlValidation> {
+  const protocols = policy.protocols ?? ALLOWED_PROTOCOLS;
+  if (!protocols.includes(url.protocol)) {
+    return { ok: false, addresses: [], error: 'esquema no permitido' };
+  }
+  if (url.username || url.password) {
+    return { ok: false, addresses: [], error: 'la url no puede llevar credenciales' };
+  }
+  if (!isAllowedPort(url, policy.allowedPorts)) {
+    return { ok: false, addresses: [], error: 'puerto no permitido' };
+  }
+
+  const host = normalizeHostname(url.hostname);
+  if (!host || isBlockedHostname(host)) {
+    return { ok: false, addresses: [], error: 'destino no permitido' };
+  }
+
+  if (isIP(host) !== 0) {
+    return isBlockedIp(host)
+      ? { ok: false, addresses: [], error: 'direccion ip no permitida' }
+      : { ok: true, addresses: [host] };
+  }
+
+  const lookup = policy.lookup ?? defaultLookup;
+  const addresses = await resolveAddresses(host, lookup, lookup === defaultLookup);
+  if (!addresses) {
+    return { ok: false, addresses: [], error: 'no se pudo resolver el dominio' };
+  }
+  if (addresses.some((address) => isBlockedIp(address))) {
+    return {
+      ok: false,
+      addresses,
+      error: 'el dominio resuelve a una direccion no permitida',
+    };
+  }
+  return { ok: true, addresses };
 }
 
-async function requestPage(
-  fetchImpl: typeof fetch,
-  url: URL,
-  timeoutMs: number,
-  maxBytes: number,
-): Promise<LoadedPage> {
+/**
+ * Fetch endurecido contra SSRF: valida cada salto (incluida la URL inicial),
+ * no delega redirecciones al cliente HTTP, aplica timeout y limite de bytes.
+ */
+export async function fetchPublicResource(
+  input: string | URL,
+  options: SafeFetchOptions = {},
+): Promise<SafeFetchResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const lookup = options.lookup ?? defaultLookup;
+  const timeoutMs = clampInteger(options.timeoutMs, 1, 120_000, DEFAULT_TIMEOUT_MS);
+  const maxBytes = clampInteger(options.maxBytes, 1, 64 * 1024 * 1024, DEFAULT_MAX_BYTES);
+  const maxRedirects = clampInteger(options.maxRedirects, 0, 10, DEFAULT_MAX_REDIRECTS);
+  const headers: Record<string, string> = {
+    'user-agent': 'KaraKord safe fetch',
+    ...options.headers,
+  };
+
+  let current: URL;
+  try {
+    current = typeof input === 'string' ? new URL(input.trim()) : new URL(input.toString());
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      url: typeof input === 'string' ? input : '',
+      redirected: false,
+      error: 'url invalida',
+    };
+  }
+
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const task = (async (): Promise<LoadedPage> => {
-    const response = await fetchImpl(url, {
-      redirect: 'manual',
-      signal: controller.signal,
-      headers: {
-        accept: 'text/html, text/plain;q=0.9',
-        'user-agent': 'KaraKord link preview (safe reader)',
-      },
-    });
-    const contentTypeHeader = response.headers.get('content-type') ?? '';
-    const contentType = parseMediaType(contentTypeHeader);
-
-    if (response.status >= 300 && response.status < 400) {
-      return { response, contentType, contentTypeHeader };
-    }
-    if (!response.ok) {
-      return { response, contentType, contentTypeHeader };
-    }
-    if (!contentType || !ALLOWED_CONTENT_TYPES.has(contentType)) {
-      return { response, contentType, contentTypeHeader };
-    }
-
-    const body = await readBodyWithLimit(response, maxBytes);
-    return { response, body, contentType, contentTypeHeader };
-  })();
-
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       controller.abort();
@@ -230,11 +286,167 @@ async function requestPage(
     timer.unref?.();
   });
 
+  const task = (async (): Promise<SafeFetchResult> => {
+    let redirected = false;
+    for (let hop = 0; ; hop += 1) {
+      const target = current;
+      const validation = await validatePublicUrl(target, {
+        protocols: options.protocols,
+        allowedPorts: options.allowedPorts,
+        lookup,
+      });
+      if (!validation.ok) {
+        return {
+          ok: false,
+          status: 0,
+          url: target.toString(),
+          redirected,
+          error: validation.error,
+        };
+      }
+
+      let response: Response;
+      try {
+        response = await fetchImpl(target, {
+          redirect: 'manual',
+          signal: controller.signal,
+          headers,
+        });
+      } catch (error) {
+        return {
+          ok: false,
+          status: 0,
+          url: target.toString(),
+          redirected,
+          error: isTimeoutError(error) ? 'timeout' : describeError(error),
+        };
+      }
+
+      const contentTypeHeader = response.headers.get('content-type') ?? '';
+      const contentType = parseMediaType(contentTypeHeader);
+
+      if (response.status >= 300 && response.status < 400) {
+        await cancelBody(response);
+        const location = response.headers.get('location');
+        if (!location) {
+          return {
+            ok: false,
+            status: response.status,
+            url: target.toString(),
+            redirected,
+            headers: response.headers,
+            contentType,
+            contentTypeHeader,
+            error: 'redireccion sin destino',
+          };
+        }
+        if (hop >= maxRedirects) {
+          return {
+            ok: false,
+            status: response.status,
+            url: target.toString(),
+            redirected,
+            headers: response.headers,
+            contentType,
+            contentTypeHeader,
+            error: 'demasiadas redirecciones',
+          };
+        }
+        try {
+          current = new URL(location, target);
+        } catch {
+          return {
+            ok: false,
+            status: response.status,
+            url: target.toString(),
+            redirected,
+            headers: response.headers,
+            contentType,
+            contentTypeHeader,
+            error: 'redireccion invalida',
+          };
+        }
+        redirected = true;
+        // La siguiente vuelta revalida esquema, host, DNS y puerto.
+        continue;
+      }
+
+      if (!response.ok) {
+        await cancelBody(response);
+        return {
+          ok: false,
+          status: response.status,
+          url: target.toString(),
+          redirected,
+          headers: response.headers,
+          contentType,
+          contentTypeHeader,
+          error: `estado http ${response.status}`,
+        };
+      }
+
+      let body: Uint8Array;
+      try {
+        body = await readBodyWithLimit(response, maxBytes);
+      } catch (error) {
+        return {
+          ok: false,
+          status: response.status,
+          url: target.toString(),
+          redirected,
+          headers: response.headers,
+          contentType,
+          contentTypeHeader,
+          error:
+            error instanceof BodyTooLargeFailure
+              ? 'respuesta demasiado grande'
+              : isTimeoutError(error)
+                ? 'timeout'
+                : describeError(error),
+        };
+      }
+
+      return {
+        ok: true,
+        status: response.status,
+        url: target.toString(),
+        redirected,
+        headers: response.headers,
+        contentType,
+        contentTypeHeader,
+        body,
+      };
+    }
+  })();
+
   try {
     return await Promise.race([task, timeout]);
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      url: current.toString(),
+      redirected: false,
+      error: isTimeoutError(error) ? 'timeout' : describeError(error),
+    };
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+async function cancelBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // El cuerpo de una redireccion no importa; se descarta sin romper.
+  }
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'TimeoutError' || error.name === 'AbortError' || error.name === 'TimeoutFailure')
+  );
 }
 
 async function readBodyWithLimit(response: Response, maxBytes: number): Promise<Uint8Array> {
@@ -271,53 +483,21 @@ async function readBodyWithLimit(response: Response, maxBytes: number): Promise<
   return merged;
 }
 
-interface TargetValidation {
-  ok: boolean;
-  error?: string;
-}
-
-async function validateTarget(url: URL, lookup: LinkLookup): Promise<TargetValidation> {
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    return { ok: false, error: 'solo se permiten enlaces http/https' };
-  }
-  if (url.username || url.password) {
-    return { ok: false, error: 'la url no puede llevar credenciales' };
-  }
-  if (!isAllowedPort(url)) {
-    return { ok: false, error: 'puerto no permitido' };
-  }
-
-  const host = normalizeHostname(url.hostname);
-  if (!host || isBlockedHostname(host)) {
-    return { ok: false, error: 'destino no permitido' };
-  }
-
-  if (isIP(host) !== 0) {
-    return isBlockedIp(host)
-      ? { ok: false, error: 'direccion ip no permitida' }
-      : { ok: true };
-  }
-
-  const addresses = await resolveAddresses(host, lookup);
-  if (!addresses || addresses.length === 0) {
-    return { ok: false, error: 'no se pudo resolver el dominio' };
-  }
-  if (addresses.some((address) => isBlockedIp(address))) {
-    return { ok: false, error: 'el dominio resuelve a una direccion no permitida' };
-  }
-  return { ok: true };
-}
-
-async function resolveAddresses(hostname: string, lookup: LinkLookup): Promise<string[] | null> {
+async function resolveAddresses(
+  hostname: string,
+  lookup: LinkLookup,
+  allowReservedFallback: boolean,
+): Promise<string[] | null> {
+  const reservedFallback = allowReservedFallback && isReservedTestHost(hostname);
   let result: LinkLookupResult;
   try {
     result = await lookup(hostname);
-  } catch {
-    return null;
+  } catch (error) {
+    return reservedFallback && isNotFoundError(error) ? [] : null;
   }
 
   const list = Array.isArray(result) ? result : result ? [result] : [];
-  if (list.length === 0) return null;
+  if (list.length === 0) return reservedFallback ? [] : null;
 
   const addresses: string[] = [];
   for (const entry of list) {
@@ -329,9 +509,33 @@ async function resolveAddresses(hostname: string, lookup: LinkLookup): Promise<s
   return addresses;
 }
 
-function isAllowedPort(url: URL): boolean {
+/**
+ * `.test` y `.example` estan reservados por la RFC 6761 y no pueden delegarse
+ * en DNS publico. Solo con el resolver por defecto, si confirma NXDOMAIN, se
+ * deja pasar: el fetch real tambien fallara, y si /etc/hosts devolviera una IP,
+ * esa IP se valida igual que cualquier otra. Un lookup inyectado que falla
+ * siempre se considera no resuelto para que las pruebas SSRF fallen cerrado.
+ */
+function isReservedTestHost(hostname: string): boolean {
+  return (
+    hostname === 'test' ||
+    hostname.endsWith('.test') ||
+    hostname === 'example' ||
+    hostname.endsWith('.example')
+  );
+}
+
+function isNotFoundError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOTFOUND' || code === 'ENODATA';
+}
+
+/** Permite 80/443 y, solo si la configuracion lo declara, puertos extra. */
+export function isAllowedPort(url: URL, extraPorts: readonly number[] = []): boolean {
   if (!url.port) return true;
   const port = Number(url.port);
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return false;
+  if (extraPorts.includes(port)) return true;
   if (url.protocol === 'http:') return port === 80;
   if (url.protocol === 'https:') return port === 443;
   return false;
@@ -365,6 +569,14 @@ function normalizeHostname(hostname: string): string {
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
   while (host.endsWith('.')) host = host.slice(0, -1);
   return host;
+}
+
+function redactUrlString(value: string, fallback: URL): string {
+  try {
+    return redactUrl(new URL(value));
+  } catch {
+    return redactUrl(fallback);
+  }
 }
 
 /** Evita devolver usuario/contraseña si la URL traia credenciales. */
@@ -621,6 +833,7 @@ function resolveImageUrl(base: URL, candidate: string): string | undefined {
     const resolved = new URL(value, base);
     if (resolved.protocol !== 'https:') return undefined;
     if (resolved.username || resolved.password) return undefined;
+    if (!isAllowedPort(resolved)) return undefined;
     const host = normalizeHostname(resolved.hostname);
     if (!host || isBlockedHostname(host)) return undefined;
     if (isIP(host) !== 0 && isBlockedIp(host)) return undefined;

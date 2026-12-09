@@ -32,12 +32,40 @@ function buildClient(sent: Array<Record<string, unknown>>) {
       fetch: async () => ({
         send: async (payload: Record<string, unknown>) => {
           sent.push(payload);
-          return { id: `dm-${sent.length}` };
+          return { id: `dm-${sent.length}`, channelId: 'dm-channel-1' };
         },
       }),
     },
   };
   return client as unknown as Client;
+}
+
+function buildRuntime(
+  env: TestEnv,
+  sent: Array<Record<string, unknown>>,
+  reply = 'Hola, ¿cómo va todo?',
+) {
+  return createInitiativeRuntime({
+    client: buildClient(sent),
+    social: env.social,
+    memory: env.memory,
+    settings: env.settings,
+    brain: new FakeBrain(reply),
+    cost: new CostService(env.memory, env.settings, new Metrics()),
+    logger,
+    metrics: new Metrics(),
+  });
+}
+
+function welcomeEvent(userId = 'user-2') {
+  return {
+    guildId: 'guild-1',
+    guildName: 'Guild',
+    userId,
+    displayName: 'Ana',
+    at: Date.now(),
+    wasPartial: false,
+  };
 }
 
 describe('runtime de iniciativa', () => {
@@ -156,6 +184,205 @@ describe('runtime de iniciativa', () => {
       metrics: new Metrics(),
     });
     await runtime.runGuild('guild-1');
+    expect(sent).toHaveLength(0);
+  });
+
+  it('no manda un DM de iniciativa con dmPolicy en off', async () => {
+    env = createTestEnv({ KARAKORD_DM_POLICY: 'off' });
+    const now = Date.now();
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      proactiveConsent: true,
+      dmConsent: true,
+      memoryConsent: true,
+    });
+    env.social.addCommitment({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      description: 'algo pendiente',
+      followUpAt: now - 60_000,
+    });
+    env.settings.update({
+      humanity: {
+        initiative: { enabled: true, followUps: true, dmEnabled: true, maxPerDay: 2, cooldownMs: 0 },
+      },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    await buildRuntime(env, sent).runGuild('guild-1');
+
+    expect(sent).toHaveLength(0);
+    expect(
+      env.social
+        .initiativesSince(now - 10_000, 'guild-1')
+        .filter((entry) => entry.status === 'sent'),
+    ).toHaveLength(0);
+  });
+
+  it('manda el DM de iniciativa si la whitelist autoriza al usuario', async () => {
+    env = createTestEnv({
+      KARAKORD_DM_POLICY: 'whitelist',
+      KARAKORD_DM_WHITELIST: 'user-1',
+    });
+    const now = Date.now();
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      proactiveConsent: true,
+      dmConsent: true,
+      memoryConsent: true,
+    });
+    env.social.addCommitment({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      description: 'algo pendiente',
+      followUpAt: now - 60_000,
+    });
+    env.settings.update({
+      humanity: {
+        initiative: { enabled: true, followUps: true, dmEnabled: true, maxPerDay: 2, cooldownMs: 0 },
+      },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    await buildRuntime(env, sent).runGuild('guild-1');
+
+    expect(sent).toHaveLength(1);
+    expect(
+      env.social
+        .initiativesSince(now - 10_000, 'guild-1')
+        .some((entry) => entry.status === 'sent'),
+    ).toBe(true);
+  });
+
+  it('permite el DM de un owner aunque dmPolicy esté en off', async () => {
+    env = createTestEnv({
+      KARAKORD_DM_POLICY: 'off',
+      KARAKORD_OWNER_IDS: 'user-1',
+    });
+    const now = Date.now();
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      proactiveConsent: true,
+      dmConsent: true,
+      memoryConsent: true,
+    });
+    env.social.addCommitment({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      description: 'algo pendiente',
+      followUpAt: now - 60_000,
+    });
+    env.settings.update({
+      humanity: {
+        initiative: { enabled: true, followUps: true, dmEnabled: true, maxPerDay: 2, cooldownMs: 0 },
+      },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    await buildRuntime(env, sent).runGuild('guild-1');
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it('la bienvenida respeta humanity.enabled', async () => {
+    env = createTestEnv();
+    env.settings.update({
+      humanity: {
+        enabled: false,
+        initiative: { enabled: true, welcome: true },
+      },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const ok = await buildRuntime(env, sent).welcome(welcomeEvent());
+
+    expect(ok).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('la bienvenida no publica en un guild fuera de la allowlist', async () => {
+    env = createTestEnv();
+    env.settings.update({
+      humanity: { initiative: { enabled: true, welcome: true } },
+      access: { guildPolicy: 'whitelist', guildWhitelist: ['otro-guild'] },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const ok = await buildRuntime(env, sent).welcome(welcomeEvent());
+
+    expect(ok).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('la bienvenida no publica en un canal con policy off', async () => {
+    env = createTestEnv();
+    env.memory.ensureChannel('channel-1', 'guild-1', 'general');
+    env.memory.setChannelPolicy('channel-1', 'off');
+    env.settings.update({
+      humanity: { initiative: { enabled: true, welcome: true } },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const ok = await buildRuntime(env, sent).welcome(welcomeEvent());
+
+    expect(ok).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('la iniciativa clásica no publica en un canal con policy off', async () => {
+    env = createTestEnv();
+    const now = Date.now();
+    env.memory.ensureChannel('channel-1', 'guild-1', 'general');
+    env.memory.setChannelPolicy('channel-1', 'off');
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      proactiveConsent: false,
+      memoryConsent: true,
+    });
+    env.social.addCommitment({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      description: 'algo pendiente',
+      followUpAt: now - 60_000,
+    });
+    env.settings.update({
+      humanity: {
+        initiative: { enabled: true, followUps: true, maxPerDay: 2, cooldownMs: 0 },
+      },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    await buildRuntime(env, sent).runGuild('guild-1');
+
+    expect(sent).toHaveLength(0);
+    expect(
+      env.social
+        .initiativesSince(now - 10_000, 'guild-1')
+        .filter((entry) => entry.status === 'sent'),
+    ).toHaveLength(0);
+  });
+
+  it('runGuild ignora un guild fuera de la allowlist', async () => {
+    env = createTestEnv();
+    const now = Date.now();
+    env.social.upsertProfile({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      proactiveConsent: true,
+      memoryConsent: true,
+    });
+    env.social.addCommitment({
+      userId: 'user-1',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      description: 'algo pendiente',
+      followUpAt: now - 60_000,
+    });
+    env.settings.update({
+      humanity: { initiative: { enabled: true, followUps: true, maxPerDay: 2, cooldownMs: 0 } },
+      access: { guildPolicy: 'whitelist', guildWhitelist: ['otro-guild'] },
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    await buildRuntime(env, sent).runGuild('guild-1');
+
     expect(sent).toHaveLength(0);
   });
 });

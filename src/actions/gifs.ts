@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import { isIP } from 'node:net';
-import { isBlockedHostname, isBlockedIp } from './links.js';
+import { isBlockedHostname, isBlockedIp, fetchPublicResource, type LinkLookup } from './links.js';
 
 /**
  * Busqueda de GIFs sin API key.
@@ -78,6 +78,7 @@ export interface GifDownloadOptions {
   timeoutMs?: number;
   maxBytes?: number;
   userAgent?: string;
+  lookup?: LinkLookup;
 }
 
 export interface GifServiceOptions extends LocalGifLibraryOptions {
@@ -93,6 +94,7 @@ export interface GifServiceOptions extends LocalGifLibraryOptions {
   pageSize?: number;
   openverseEndpoint?: string;
   userAgent?: string;
+  lookup?: LinkLookup;
   /** Cantidad maxima de candidatos remotos que se intentan descargar. */
   maxCandidates?: number;
 }
@@ -537,25 +539,24 @@ export async function downloadGif(
       return { path: target, bytes: (await stat(target)).size };
     }
 
-    const response = await fetchImpl(url, {
-      redirect: 'follow',
+    const response = await fetchPublicResource(url, {
+      protocols: ['https:'],
+      fetchImpl,
+      timeoutMs,
+      maxBytes,
+      ...(options.lookup ? { lookup: options.lookup } : {}),
       headers: {
         accept: 'image/gif',
         'user-agent': options.userAgent ?? USER_AGENT,
       },
-      signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!response.ok) return null;
-    if (response.url && !isSafeDownloadUrl(response.url)) return null;
+    if (!response.ok || !response.body) return null;
 
-    const contentType = (response.headers.get('content-type') ?? '')
-      .split(';', 1)[0]!
-      .trim()
-      .toLowerCase();
+    const contentType = (response.contentType ?? '').toLowerCase();
     if (contentType && contentType !== 'image/gif') return null;
 
-    const buffer = await readBodyWithLimit(response, maxBytes);
-    if (!buffer || buffer.byteLength === 0) return null;
+    const buffer = Buffer.from(response.body);
+    if (buffer.byteLength === 0) return null;
     if (!gifMagic(buffer)) return null;
 
     const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
@@ -585,6 +586,7 @@ export class GifService {
   private readonly pageSize: number;
   private readonly endpoint: string;
   private readonly userAgent: string;
+  private readonly lookup?: LinkLookup;
   private readonly maxCandidates: number;
   private readonly inFlight = new Map<string, Promise<GifResult | null>>();
   private readonly results = new Map<string, GifResult>();
@@ -603,6 +605,7 @@ export class GifService {
     this.pageSize = clampInteger(options.pageSize, 1, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE);
     this.endpoint = options.openverseEndpoint ?? OPENVERSE_ENDPOINT;
     this.userAgent = options.userAgent ?? USER_AGENT;
+    this.lookup = options.lookup;
     this.maxCandidates = clampInteger(options.maxCandidates, 1, MAX_PAGE_SIZE, MAX_RESULTS_TO_TRY);
   }
 
@@ -676,6 +679,7 @@ export class GifService {
           timeoutMs: this.timeoutMs,
           maxBytes: this.maxBytes,
           userAgent: this.userAgent,
+          ...(this.lookup ? { lookup: this.lookup } : {}),
         });
         if (!downloaded) continue;
         const result: GifResult = {

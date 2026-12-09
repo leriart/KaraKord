@@ -5,7 +5,14 @@ import { logger } from '../src/logger.js';
 import { looksLikeVoiceToolRequest, VoiceManager } from '../src/voice/manager.js';
 import { VoiceTimeline } from '../src/voice/timeline.js';
 
-function fakeManager(options: { brain?: unknown; judgeBrain?: unknown } = {}): {
+function fakeManager(
+  options: {
+    brain?: unknown;
+    judgeBrain?: unknown;
+    access?: Record<string, unknown>;
+    users?: string[];
+  } = {},
+): {
   manager: VoiceManager;
   session: {
     guildId: string;
@@ -18,13 +25,12 @@ function fakeManager(options: { brain?: unknown; judgeBrain?: unknown } = {}): {
     turnEpoch: number;
   };
 } {
+  const users = options.users ?? ['u1'];
   const guild = {
     id: 'g1',
     name: 'Guild',
     voiceStates: {
-      cache: new Map([
-        ['u1', { id: 'u1', channelId: 'c1' }],
-      ]),
+      cache: new Map(users.map((id) => [id, { id, channelId: 'c1' }])),
     },
     members: { cache: new Map() },
     channels: { cache: new Map() },
@@ -43,6 +49,14 @@ function fakeManager(options: { brain?: unknown; judgeBrain?: unknown } = {}): {
         voice: { dmAnnounce: true, ttsEnabled: true },
         identity: { name: 'KaraKord' },
         participation: { quietHours: { timezone: 'UTC' } },
+        access: options.access ?? {
+          guildPolicy: 'all',
+          guildWhitelist: [],
+          dmPolicy: 'all',
+          dmWhitelist: [],
+          adminUsers: [],
+          ownerUsers: [],
+        },
       }),
     } as never,
     cost: { record: () => undefined } as never,
@@ -159,6 +173,58 @@ describe('VoiceManager: puente de MD y expectativa', () => {
     expect(notified).toBe(1);
     expect(session.timeline.recentDirectMessages()).toHaveLength(1);
     expect(session.timeline.recentDirectMessages()[0]?.content).toContain('link');
+  });
+
+  it('registra un MD esperado y consume la expectativa', async () => {
+    const { manager, session } = fakeManager({
+      access: {
+        guildPolicy: 'all',
+        guildWhitelist: [],
+        dmPolicy: 'whitelist',
+        dmWhitelist: [],
+        adminUsers: [],
+        ownerUsers: [],
+      },
+    });
+    expect(
+      manager.expectDirectMessage({
+        userId: 'u1',
+        guildId: 'g1',
+        text: 'Dale, te lo mando por privado',
+      }),
+    ).toBe(true);
+    const notified = await manager.observeDirectMessage({
+      messageId: 'm-expected',
+      userId: 'u1',
+      authorName: 'Juan',
+      content: 'el secreto',
+      at: Date.now(),
+    });
+    expect(notified).toBe(1);
+    expect(session.dmExpectations.has('u1')).toBe(false);
+    expect(session.timeline.recentDirectMessages()).toHaveLength(1);
+  });
+
+  it('no incorpora un MD no esperado si el owner no autorizó al autor', async () => {
+    const { manager, session } = fakeManager({
+      access: {
+        guildPolicy: 'all',
+        guildWhitelist: [],
+        dmPolicy: 'off',
+        dmWhitelist: [],
+        adminUsers: [],
+        ownerUsers: [],
+      },
+    });
+    const notified = await manager.observeDirectMessage({
+      messageId: 'm-unexpected',
+      userId: 'u1',
+      authorName: 'Juan',
+      content: 'contenido privado',
+      at: Date.now(),
+    });
+    expect(notified).toBe(0);
+    expect(session.timeline.recentDirectMessages()).toHaveLength(0);
   });
 
   it('marca la expectativa cuando alguien avisa que manda un privado', () => {

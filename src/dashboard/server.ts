@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
-import { join } from 'node:path';
+import { createReadStream } from 'node:fs';
+import { lstat, readFile, readdir, rm } from 'node:fs/promises';
+import { basename, extname, isAbsolute, resolve, sep } from 'node:path';
 import type { Client } from 'discord.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -16,13 +16,18 @@ import type { Logger } from '../logger.js';
 import { logBuffer } from '../logger.js';
 import type { Db } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
+import { backupDatabase } from '../observability/backup.js';
 import type { CostService } from '../observability/cost.js';
 import type { HealthService } from '../observability/health.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SecretStore } from '../security/secrets.js';
 import { summarizeAccess } from '../security/access.js';
 import { applyNickname } from '../actions/nickname.js';
-import { aiConnectionSettingsSchema, type SettingsService } from '../settings/service.js';
+import {
+  aiConnectionSettingsSchema,
+  privilegedAccessKeys,
+  type SettingsService,
+} from '../settings/service.js';
 import { collectPresence } from '../actions/presence.js';
 import type { VoiceManager } from '../voice/manager.js';
 import type { TtsService } from '../voice/tts.js';
@@ -127,7 +132,7 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
   const startedAt = deps.startedAt;
 
   app.addHook('onRequest', async (request, reply) => {
-    applySecurityHeaders(reply);
+    applySecurityHeaders(reply, request, deps.config);
     const path = request.url.split('?')[0] ?? '/';
     if (
       deps.config.dashboard.allowedIps.size > 0 &&
@@ -359,8 +364,34 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
   app.put('/api/settings', async (request, reply) => {
     const session = requireMutation(request, reply, auth, 'admin');
     if (!session) return;
+    // Los admins pueden ajustar la configuración operativa, pero los dueños del
+    // bot (ownerUsers/adminUsers) solo los cambia un owner desde el dashboard.
+    const privileged = privilegedAccessKeys(request.body);
+    if (privileged.length > 0 && session.user.role !== 'owner') {
+      deps.memory.audit({
+        actor: session.user.username,
+        action: 'settings.access.denied',
+        target: 'runtime',
+        detail: { fields: privileged },
+        ip: clientIp(request),
+      });
+      return reply.code(403).send({ error: 'Permisos insuficientes' });
+    }
     try {
+      const beforeAccess = privileged.length > 0 ? deps.settings.get().access : null;
       const settings = deps.settings.update(request.body, session.user.username, clientIp(request));
+      if (beforeAccess) {
+        deps.memory.audit({
+          actor: session.user.username,
+          action: 'settings.access.update',
+          target: 'runtime',
+          detail: {
+            ownerUsers: accessDelta(beforeAccess.ownerUsers, settings.access.ownerUsers),
+            adminUsers: accessDelta(beforeAccess.adminUsers, settings.access.adminUsers),
+          },
+          ip: clientIp(request),
+        });
+      }
       return { settings };
     } catch (error) {
       return reply.code(400).send({ error: validationMessage(error) });
@@ -912,6 +943,33 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     const params = z.object({ id: z.string().min(1).max(64) }).safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: 'Id invalido' });
     const result = deps.memory.deleteUserData(params.data.id);
+    // El borrado de memoria no debe dejar a la persona en listas de acceso.
+    const access = deps.settings.get().access;
+    const dmWhitelist = access.dmWhitelist.filter((id) => id !== params.data.id);
+    const adminUsers = access.adminUsers.filter((id) => id !== params.data.id);
+    const ownerUsers = access.ownerUsers.filter((id) => id !== params.data.id);
+    if (
+      dmWhitelist.length !== access.dmWhitelist.length ||
+      adminUsers.length !== access.adminUsers.length ||
+      ownerUsers.length !== access.ownerUsers.length
+    ) {
+      deps.settings.update(
+        { access: { dmWhitelist, adminUsers, ownerUsers } },
+        session.user.username,
+        clientIp(request),
+      );
+      deps.memory.audit({
+        actor: session.user.username,
+        action: 'memory.user.access_cleanup',
+        target: params.data.id,
+        detail: {
+          dmWhitelist: access.dmWhitelist.length - dmWhitelist.length,
+          adminUsers: access.adminUsers.length - adminUsers.length,
+          ownerUsers: access.ownerUsers.length - ownerUsers.length,
+        },
+        ip: clientIp(request),
+      });
+    }
     deps.memory.audit({
       actor: session.user.username,
       action: 'memory.user.delete',
@@ -1158,6 +1216,103 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     return deps.metrics.snapshot();
   });
 
+  // ---------------------------------------------------------------- system
+  app.get('/api/system', async (request, reply) => {
+    const session = requireAuth(request, reply, auth);
+    if (!session) return;
+    return {
+      version: deps.version ?? '0.1.0',
+      uptimeSeconds: Math.round((Date.now() - startedAt) / 1_000),
+      node: process.version,
+      stats: deps.memory.stats(),
+      // Nunca exponemos la ruta absoluta del filesystem.
+      backupDir: publicDirectoryLabel(deps.config.backupDir),
+      backupKeep: deps.config.backupKeep,
+      backups: await listBackups(deps.config.backupDir),
+    };
+  });
+
+  app.post('/api/system/backup', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    try {
+      const target = await backupDatabase(
+        deps.db,
+        deps.config.backupDir,
+        deps.config.backupKeep,
+      );
+      const name = basename(target);
+      const info = await lstat(target);
+      deps.memory.audit({
+        actor: session.user.username,
+        action: 'dashboard.backup.create',
+        target: name,
+        detail: { bytes: info.size },
+        ip: clientIp(request),
+      });
+      return reply.code(201).send({
+        name,
+        bytes: info.size,
+        createdAt: Math.round(info.mtimeMs),
+      });
+    } catch (error) {
+      deps.logger.error({ err: error }, 'Fallo al crear un backup desde el dashboard');
+      return reply.code(500).send({ error: 'No se pudo crear el backup' });
+    }
+  });
+
+  app.get('/api/system/backups/:name', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'owner');
+    if (!session) return;
+    const params = z.object({ name: z.string().min(1).max(120) }).safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Backup no encontrado' });
+    const filePath = resolveBackupPath(deps.config.backupDir, params.data.name);
+    if (!filePath) return reply.code(404).send({ error: 'Backup no encontrado' });
+    try {
+      const info = await lstat(filePath);
+      if (!info.isFile()) return reply.code(404).send({ error: 'Backup no encontrado' });
+      return reply
+        .type('application/octet-stream')
+        .header('content-disposition', `attachment; filename="${params.data.name}"`)
+        .header('content-length', String(info.size))
+        .header('cache-control', 'no-store')
+        .send(createReadStream(filePath));
+    } catch {
+      return reply.code(404).send({ error: 'Backup no encontrado' });
+    }
+  });
+
+  app.delete('/api/system/backups/:name', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    const params = z.object({ name: z.string().min(1).max(120) }).safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Backup no encontrado' });
+    const filePath = resolveBackupPath(deps.config.backupDir, params.data.name);
+    if (!filePath) return reply.code(404).send({ error: 'Backup no encontrado' });
+    let bytes: number;
+    try {
+      const info = await lstat(filePath);
+      if (!info.isFile()) return reply.code(404).send({ error: 'Backup no encontrado' });
+      bytes = info.size;
+    } catch {
+      return reply.code(404).send({ error: 'Backup no encontrado' });
+    }
+    try {
+      await rm(filePath);
+    } catch (error) {
+      deps.logger.error({ err: error, name: params.data.name }, 'Fallo al borrar un backup');
+      return reply.code(500).send({ error: 'No se pudo borrar el backup' });
+    }
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'dashboard.backup.delete',
+      target: params.data.name,
+      detail: { bytes },
+      ip: clientIp(request),
+    });
+    return { ok: true };
+  });
+
   // ------------------------------------------------------------ playground
   app.post('/api/playground', async (request, reply) => {
     const session = requireMutation(request, reply, auth, 'admin');
@@ -1365,22 +1520,36 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
   });
 
   // --------------------------------------------------------------- static
-  const staticFiles: Record<string, { file: string; type: string }> = {
-    '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
-    '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
-    '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
-    '/styles.css': { file: 'styles.css', type: 'text/css; charset=utf-8' },
-    '/favicon.svg': { file: 'favicon.svg', type: 'image/svg+xml' },
+  const staticFiles: Record<string, { file: string; type: string; cacheControl: string }> = {
+    '/': { file: 'index.html', type: 'text/html; charset=utf-8', cacheControl: 'no-store' },
+    '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8', cacheControl: 'no-store' },
+    '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8', cacheControl: 'no-store' },
+    '/styles.css': { file: 'styles.css', type: 'text/css; charset=utf-8', cacheControl: 'no-store' },
+    '/theme.js': {
+      file: 'theme.js',
+      type: 'text/javascript; charset=utf-8',
+      cacheControl: 'no-store',
+    },
+    '/favicon.svg': {
+      file: 'favicon.svg',
+      type: 'image/svg+xml',
+      cacheControl: 'public, max-age=86400',
+    },
   };
   for (const [route, meta] of Object.entries(staticFiles)) {
     app.get(route, async (_request, reply) => {
+      // El nombre del archivo es fijo: nunca se interpola la URL de la petición.
+      // resolveStaticPath evita que un futuro cambio pueda salir de publicDir.
+      const filePath = resolveStaticPath(deps.config.dashboard.publicDir, meta.file);
+      if (!filePath) return reply.code(404).send({ error: 'No encontrado' });
       try {
-        const content = await readFile(join(deps.config.dashboard.publicDir, meta.file));
-        return reply.type(meta.type).header('cache-control', 'no-store').send(content);
+        const content = await readFile(filePath);
+        return reply.type(meta.type).header('cache-control', meta.cacheControl).send(content);
       } catch {
         if (meta.file === 'index.html') {
           return reply
             .type('text/html; charset=utf-8')
+            .header('cache-control', 'no-store')
             .send('<h1>KaraKord</h1><p>Falta dashboard/index.html. Ejecuta desde la raiz del repo.</p>');
         }
         return reply.code(404).send({ error: 'No encontrado' });
@@ -1516,6 +1685,18 @@ function roleAllows(actual: string, required: 'viewer' | 'admin' | 'owner'): boo
   return actual === 'owner';
 }
 
+function accessDelta(
+  before: readonly string[],
+  after: readonly string[],
+): { added: string[]; removed: string[] } {
+  const beforeSet = new Set(before);
+  const afterSet = new Set(after);
+  return {
+    added: after.filter((id) => !beforeSet.has(id)),
+    removed: before.filter((id) => !afterSet.has(id)),
+  };
+}
+
 function setSessionCookie(reply: FastifyReply, token: string, config: AppConfig): void {
   reply.setCookie(SESSION_COOKIE, token, {
     path: '/',
@@ -1526,15 +1707,97 @@ function setSessionCookie(reply: FastifyReply, token: string, config: AppConfig)
   });
 }
 
-function applySecurityHeaders(reply: FastifyReply): void {
+function applySecurityHeaders(
+  reply: FastifyReply,
+  request: FastifyRequest,
+  config: AppConfig,
+): void {
   reply.header('x-content-type-options', 'nosniff');
   reply.header('x-frame-options', 'DENY');
   reply.header('referrer-policy', 'no-referrer');
   reply.header(
     'content-security-policy',
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://cdn.discordapp.com https://media.discordapp.net; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.discordapp.com https://media.discordapp.net; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   );
-  reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+  reply.header('cross-origin-opener-policy', 'same-origin');
+  reply.header('cross-origin-resource-policy', 'same-origin');
+  reply.header('x-permitted-cross-domain-policies', 'none');
+  reply.header('x-dns-prefetch-control', 'off');
+  reply.header(
+    'permissions-policy',
+    'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
+  );
+  // HSTS solo si el dashboard se sirve por HTTPS (directo o tras un proxy de
+  // confianza). En HTTP local no se anuncia, para no romper el acceso.
+  if (
+    (config.dashboard.secureCookie || config.dashboard.trustProxy) &&
+    request.protocol === 'https'
+  ) {
+    reply.header('strict-transport-security', 'max-age=31536000; includeSubDomains');
+  }
+}
+
+function resolveStaticPath(publicDir: string, file: string): string | null {
+  const root = resolve(publicDir);
+  const target = resolve(root, file);
+  if (target === root || !target.startsWith(`${root}${sep}`)) return null;
+  return target;
+}
+
+// Los backups se nombran con el ISO timestamp de backupDatabase, que incluye
+// la "Z" final (karakord-2026-12-09T14-12-28-062Z.db). Solo se aceptan esos
+// caracteres: sin separadores, puntos ni rutas.
+const BACKUP_NAME_PATTERN = /^karakord-[0-9TZ-]+\.db$/;
+
+interface BackupInfo {
+  name: string;
+  bytes: number;
+  createdAt: number;
+}
+
+function publicDirectoryLabel(dir: string): string {
+  // Las rutas absolutas revelan la estructura del servidor; solo mostramos el
+  // nombre final. Las relativas (p. ej. ./data/backups) se dejan tal cual.
+  return isAbsolute(dir) ? basename(dir) : dir;
+}
+
+function resolveBackupPath(dir: string, name: string): string | null {
+  if (!BACKUP_NAME_PATTERN.test(name)) return null;
+  const root = resolve(dir);
+  const target = resolve(root, name);
+  if (target === root || !target.startsWith(`${root}${sep}`)) return null;
+  return target;
+}
+
+async function listBackups(dir: string): Promise<BackupInfo[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const infos = await Promise.all(
+    entries
+      .filter((entry) => entry.isFile() && BACKUP_NAME_PATTERN.test(entry.name))
+      .map(async (entry): Promise<BackupInfo | null> => {
+        const filePath = resolveBackupPath(dir, entry.name);
+        if (!filePath) return null;
+        try {
+          const info = await lstat(filePath);
+          if (!info.isFile()) return null;
+          return {
+            name: entry.name,
+            bytes: info.size,
+            createdAt: Math.round(info.mtimeMs),
+          };
+        } catch {
+          return null;
+        }
+      }),
+  );
+  return infos
+    .filter((info): info is BackupInfo => info !== null)
+    .sort((a, b) => b.createdAt - a.createdAt || a.name.localeCompare(b.name));
 }
 
 function safeEqual(a: string, b: string): boolean {

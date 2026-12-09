@@ -9,12 +9,14 @@ mantener el núcleo pequeño, seguro y fácil de desplegar.
 - Para cambios grandes, abre una propuesta antes de escribir código.
 - No incluyas tokens, API keys, datos de servidores ni configuraciones
   personales.
+- Lee [`AGENTS.md`](AGENTS.md) antes de tocar código; ahí está el mapa de
+  áreas, el modelo Maestro/Esclavo y la verificación esperada.
 
 ## Entorno
 
 ~~~bash
 git clone https://github.com/leriart/KaraKord.git
-cd Karakord
+cd KaraKord
 npm ci
 cp .env.example .env
 npm run typecheck
@@ -22,7 +24,12 @@ npm test
 ~~~
 
 Necesitas Node 22+. Para probar Discord hace falta un bot de pruebas; nunca
-uses el token de producción en local.
+uses el token de producción en local. Para revisar el dashboard sin Discord ni
+base real:
+
+~~~bash
+npm run dashboard:preview
+~~~
 
 ## Estilo
 

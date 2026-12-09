@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import type { Db } from '../memory/db.js';
@@ -79,6 +79,13 @@ export function deriveKey(passphrase?: string, file?: string): Buffer {
   if (existsSync(path)) {
     const raw = readFileSync(path);
     if (raw.length !== 32) throw new SecretError(`La clave ${path} debe tener 32 bytes`);
+    // Si el archivo ya existía con permisos laxos (por ejemplo, copiado desde
+    // otro equipo), se corrige a 0600 sin cambiar la clave.
+    try {
+      if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
+    } catch {
+      // filesystem sin permisos POSIX
+    }
     return raw;
   }
   mkdirSync(dirname(path), { recursive: true });

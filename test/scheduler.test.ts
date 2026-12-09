@@ -77,6 +77,46 @@ describe('parseWhen', () => {
     expect(target.hour).toBe(9);
   });
 
+  it('parsea pasado mañana en la zona local', () => {
+    expect(parseWhen('pasado mañana a las 9', now, 'UTC').at).toBe(
+      Date.parse('2026-12-05T09:00:00Z'),
+    );
+    expect(parseWhen('pasado mañana', now, 'UTC').at).toBe(Date.parse('2026-12-05T09:00:00Z'));
+    // 3 de diciembre, 20:00 en Ciudad de México.
+    const mexico = new Date('2026-12-04T02:00:00Z');
+    expect(parseWhen('pasado mañana a las 9', mexico, 'America/Mexico_City').at).toBe(
+      Date.parse('2026-12-05T15:00:00Z'),
+    );
+  });
+
+  it('respeta el inicio del horario de verano', () => {
+    // 7 de marzo de 2026, 23:30 EST: el día siguiente dura 23 horas.
+    const beforeSpring = new Date('2026-03-08T04:30:00Z');
+    expect(parseWhen('mañana a las 9', beforeSpring, 'America/New_York').at).toBe(
+      Date.parse('2026-03-08T13:00:00Z'), // 8 de marzo, 09:00 EDT
+    );
+    expect(parseWhen('pasado mañana a las 9', beforeSpring, 'America/New_York').at).toBe(
+      Date.parse('2026-03-09T13:00:00Z'),
+    );
+    expect(parseWhen('a las 9', beforeSpring, 'America/New_York').at).toBe(
+      Date.parse('2026-03-08T13:00:00Z'),
+    );
+    expect(parseWhen('el lunes a las 8', beforeSpring, 'America/New_York').at).toBe(
+      Date.parse('2026-03-09T12:00:00Z'), // lunes 9, 08:00 EDT
+    );
+  });
+
+  it('respeta el fin del horario de verano', () => {
+    // 1 de noviembre de 2026, 00:30 EDT: el día dura 25 horas.
+    const beforeFall = new Date('2026-11-01T04:30:00Z');
+    expect(parseWhen('a las 9', beforeFall, 'America/New_York').at).toBe(
+      Date.parse('2026-11-01T14:00:00Z'), // 09:00 EST
+    );
+    expect(parseWhen('mañana a las 9', beforeFall, 'America/New_York').at).toBe(
+      Date.parse('2026-11-02T14:00:00Z'),
+    );
+  });
+
   it('calcula la siguiente ejecucion diaria', () => {
     const at = nextDailyAt(4, 'UTC', new Date('2026-12-03T18:00:00Z'));
     expect(new Date(at).toISOString()).toBe('2026-12-04T04:00:00.000Z');
@@ -177,6 +217,60 @@ describe('JobsRepo y Scheduler', () => {
     expect(slowDone).toBe(true);
     expect(fastDone).toBe(true);
     await scheduler.stop();
+  });
+
+  it('aborta y espera a los handlers cooperativos al detenerse', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const scheduler = new Scheduler(jobs, logger, new Metrics(), { pollMs: 10_000 });
+    let aborted = false;
+    scheduler.register('cooperative', async (_job, signal) => {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 5_000);
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            aborted = true;
+            reject(signal.reason instanceof Error ? signal.reason : new Error('abortado'));
+          },
+          { once: true },
+        );
+      });
+    });
+    const job = jobs.add({ type: 'cooperative', runAt: Date.now() - 1, payload: {} });
+    await scheduler.tick();
+    const started = Date.now();
+    const result = await scheduler.stop({ timeoutMs: 2_000 });
+    expect(result).toEqual({ forced: false, remaining: 0 });
+    expect(aborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(jobs.get(job.id)?.status).toBe('failed');
+  });
+
+  it('marca el cierre como forzado si un handler ignora el abort', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const scheduler = new Scheduler(jobs, logger, new Metrics(), { pollMs: 10_000 });
+    let finish!: () => void;
+    let started = false;
+    scheduler.register('stuck', async () => {
+      started = true;
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    });
+    const job = jobs.add({ type: 'stuck', runAt: Date.now() - 1, payload: {} });
+    await scheduler.tick();
+    expect(started).toBe(true);
+    const result = await scheduler.stop({ timeoutMs: 50 });
+    expect(result).toEqual({ forced: true, remaining: 1 });
+    // El handler sigue vivo y la base debe seguir abierta y usable.
+    expect(jobs.get(job.id)?.status).toBe('failed');
+    expect(env.db.raw.open).toBe(true);
+    finish();
+    await scheduler.drain();
+    expect(jobs.get(job.id)?.status).toBe('failed');
   });
 });
 

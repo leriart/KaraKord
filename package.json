@@ -24,6 +24,7 @@
     "import:memories": "tsx scripts/import-memories.ts",
     "reindex": "tsx scripts/reindex-facts.ts",
     "verify": "bash scripts/verify.sh",
+    "dashboard:preview": "tsx scripts/dashboard-preview.ts",
     "reset-password": "tsx scripts/reset-password.ts",
     "reindex:embeddings": "tsx scripts/reindex-embeddings.ts"
   },

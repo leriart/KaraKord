@@ -23,7 +23,7 @@ describe('idioma', () => {
   });
 
   it('elige voz española aunque el canal dominante sea inglés', () => {
-    const text = 'Va, Leri. Descansa, que ya fue un día largo. Acá quedo si luego me buscas.';
+    const text = 'Va, Alex. Descansa, que ya fue un día largo. Acá quedo si luego me buscas.';
     expect(detectLanguage(text, 'en')).toBe('es');
     expect(ttsVoiceForText(text, 'en', 'edge')).toBeUndefined();
     expect(ttsVoiceForText('Hey, thanks for everything today', 'es', 'edge')).toBe(

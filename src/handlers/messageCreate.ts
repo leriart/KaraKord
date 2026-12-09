@@ -12,11 +12,17 @@ import { enrichMessage } from '../actions/attachments.js';
 import { describeMentions, mentionAudience } from '../actions/mentions.js';
 import { referenceContext } from '../actions/reference.js';
 import {
+  canSend,
   createInvite,
   createNativePoll,
+  evaluateActionPolicy,
   forwardMessage,
+  lastActorActionAt,
   pinMessage,
+  stripActionDirectives,
   unpinMessage,
+  type ActionPolicyDecision,
+  type GatedAction,
 } from '../actions/discordActions.js';
 import type { GifService } from '../actions/gifs.js';
 import { MEME_TEMPLATES, type MemeService } from '../actions/memes.js';
@@ -186,6 +192,96 @@ function channelPolicy(record: { policy: ChannelPolicy }): ChannelPolicy {
   return record.policy;
 }
 
+/**
+ * Petición explícita de dejar de recordar. Se comprueba antes de escribir
+ * cualquier cosa en SQLite: el mensaje que pide el olvido tampoco se guarda.
+ */
+function memoryRevocationRequested(text: string): boolean {
+  if (!text) return false;
+  if (/\bno\s+(?:me\s+)?(?:guardes|recuerdes|memorices)\b/iu.test(text)) return true;
+  if (
+    /\bno\s+(?:quiero|hace\s+falta)\s+que\s+(?:me\s+)?(?:guardes|recuerdes|memorices)\b/iu.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  return /\b(?:olvid[aá](?:te|lo|la|los|las|me)?|olvída(?:te|lo|la|los|las|me)?|forget)\b|\bborra(?:r)?\s+(?:mis|tus|los|las|eso|esto|lo)\b/iu.test(
+    text,
+  );
+}
+
+/**
+ * Borra lo que ya estaba guardado de la persona en el ámbito actual usando
+ * solo APIs existentes. Después deja el consentimiento explícito en `false`,
+ * porque `deleteProfile` elimina el perfil y el valor por defecto volvería a
+ * permitir memoria.
+ */
+function purgeUserMemory(
+  deps: HandlerDeps,
+  options: { userId: string; guildId?: string; isDM: boolean; channelId: string },
+): void {
+  const guildKey = options.isDM ? '' : (options.guildId ?? '');
+  if (deps.social) {
+    if (options.isDM) deps.social.deleteProfile(options.userId);
+    else deps.social.deleteProfile(options.userId, guildKey);
+    deps.social.upsertProfile({
+      userId: options.userId,
+      guildId: guildKey,
+      memoryConsent: false,
+    });
+  }
+  deps.memory.setUserNotes(options.userId, '');
+  for (const fact of deps.memory.listFacts({ userId: options.userId, limit: 1_000 })) {
+    deps.memory.deleteFact(fact.id, options.userId);
+  }
+  for (const entry of deps.memory.recentMessages(options.channelId, 200)) {
+    if (entry.userId === options.userId && entry.role === 'user') {
+      deps.memory.deleteMessage(entry.id);
+    }
+  }
+}
+
+function sanitizeHistoryEntries<T extends { content: string }>(entries: T[]): T[] {
+  return entries.map((entry) => {
+    const content = stripActionDirectives(entry.content);
+    return content === entry.content ? entry : { ...entry, content };
+  });
+}
+
+const ACTION_AUDIT_NAMES: Partial<Record<GatedAction, string>> = {
+  invite: 'invite.create',
+  poll: 'poll.create',
+  thread: 'thread.create',
+};
+
+function actionPolicyFor(
+  deps: HandlerDeps,
+  message: Message,
+  settings: ReturnType<HandlerDeps['settings']['get']>,
+  action: GatedAction,
+  channelId = message.channelId,
+): ActionPolicyDecision {
+  const auditAction = ACTION_AUDIT_NAMES[action];
+  return evaluateActionPolicy({
+    action,
+    message,
+    ownerUsers: settings.access.ownerUsers,
+    adminUsers: settings.access.adminUsers,
+    channelPolicy: deps.memory.getChannel(channelId)?.policy,
+    ...(auditAction
+      ? {
+          lastActionAt: lastActorActionAt(
+            deps.memory.listAudit(200),
+            auditAction,
+            message.author.id,
+            channelId,
+          ),
+        }
+      : {}),
+  });
+}
+
 async function handleSocialAction(
   message: Message,
   deps: HandlerDeps,
@@ -195,7 +291,31 @@ async function handleSocialAction(
   const content = message.content.trim();
   if (!content) return false;
 
+  const reject = async (
+    reply: string,
+    action: GatedAction,
+    decision: ActionPolicyDecision,
+  ): Promise<true> => {
+    deps.memory.audit({
+      actor: message.author.id,
+      action: 'action.denied',
+      target: message.channelId,
+      detail: {
+        action,
+        reason: decision.reason,
+        userId: message.author.id,
+        channelId: message.channelId,
+      },
+    });
+    await message.reply({ content: reply, allowedMentions: { parse: [] } });
+    return true;
+  };
+
   if (settings.humanity.actions.forwards && /\b(?:reenv[ií]a|reenviar|forward)\b/i.test(content)) {
+    const decision = actionPolicyFor(deps, message, settings, 'publish');
+    if (!decision.allowed) {
+      return reject('Eso lo puede pedir alguien con permisos de moderación.', 'publish', decision);
+    }
     const mentioned = message.mentions.channels.first();
     const id = /<#(\d+)>/.exec(content)?.[1];
     const name = /#([\p{L}\p{N}_-]{2,100})/u.exec(content)?.[1];
@@ -217,12 +337,45 @@ async function handleSocialAction(
       });
       return true;
     }
+    const targetParentId = (target as unknown as { parentId?: string | null }).parentId;
+    const targetParentOff = Boolean(
+      targetParentId && deps.memory.getChannel(targetParentId)?.policy === 'off',
+    );
+    if (deps.memory.getChannel(target.id)?.policy === 'off' || targetParentOff) {
+      return reject('No puedo publicar en ese canal.', 'publish', {
+        allowed: false,
+        reason: 'channel-off',
+      });
+    }
+    const targetChannel = target as unknown as Parameters<typeof canSend>[0];
+    if (typeof targetChannel.permissionsFor === 'function') {
+      const targetMember = message.member;
+      if (targetMember && !canSend(targetChannel, targetMember)) {
+        return reject('No tienes permiso para publicar en ese canal.', 'publish', {
+          allowed: false,
+          reason: 'missing-permission',
+        });
+      }
+      const botMember = message.guild.members?.me;
+      if (botMember && !canSend(targetChannel, botMember)) {
+        return reject('No tengo permiso para publicar en ese canal.', 'publish', {
+          allowed: false,
+          reason: 'missing-permission',
+        });
+      }
+    }
     const result = await forwardMessage(message, target.id);
     deps.memory.audit({
       actor: settings.identity.name,
       action: 'message.forward',
       target: target.id,
-      detail: { messageId: message.id, ok: result.ok, error: result.error },
+      detail: {
+        messageId: message.id,
+        userId: message.author.id,
+        channelId: message.channelId,
+        ok: result.ok,
+        error: result.error,
+      },
     });
     await message.reply({
       content: result.ok
@@ -238,6 +391,17 @@ async function handleSocialAction(
     /\b(?:invitaci[oó]n|invite)\b/i.test(content) &&
     /\b(?:crea|crear|genera|generar|dame|p[aá]same|pasame|manda|env[ií]a)\b/i.test(content)
   ) {
+    const decision = actionPolicyFor(deps, message, settings, 'invite');
+    if (!decision.allowed) {
+      const retry = Math.max(1, Math.ceil((decision.retryAfterMs ?? 0) / 1_000));
+      return reject(
+        decision.reason === 'cooldown'
+          ? `Espera ${retry} s antes de pedir otra invitación.`
+          : 'No puedo crear invitaciones aquí; necesitas permisos para invitar.',
+        'invite',
+        decision,
+      );
+    }
     if (!('createInvite' in message.channel)) {
       await message.reply({ content: 'Este canal no permite crear invitaciones.', allowedMentions: { parse: [] } });
       return true;
@@ -250,7 +414,12 @@ async function handleSocialAction(
       actor: settings.identity.name,
       action: 'invite.create',
       target: message.channelId,
-      detail: { ok: invite.ok, code: invite.code },
+      detail: {
+        ok: invite.ok,
+        code: invite.code,
+        userId: message.author.id,
+        channelId: message.channelId,
+      },
     });
     await message.reply({
       content: invite.ok && invite.url
@@ -262,7 +431,22 @@ async function handleSocialAction(
   }
 
   if (settings.humanity.actions.pins && /\b(?:desfija|desfijar|unpin|quita el pin)\b/i.test(content)) {
+    const decision = actionPolicyFor(deps, message, settings, 'publish');
+    if (!decision.allowed) {
+      return reject('No puedo quitar pines aquí; necesitas permisos de moderación.', 'publish', decision);
+    }
     const result = await unpinMessage(message);
+    deps.memory.audit({
+      actor: settings.identity.name,
+      action: 'message.unpin',
+      target: message.id,
+      detail: {
+        userId: message.author.id,
+        channelId: message.channelId,
+        ok: result.ok,
+        error: result.error,
+      },
+    });
     await message.reply({
       content: result.ok ? 'Listo, quité el pin.' : 'No pude quitar el pin.',
       allowedMentions: { parse: [] },
@@ -274,7 +458,22 @@ async function handleSocialAction(
     /\b(?:fija|fijar|ancla|anclar|pin)\b/i.test(content) &&
     /\b(?:este|mi|el)\s+mensaje\b/i.test(content)
   ) {
+    const decision = actionPolicyFor(deps, message, settings, 'publish');
+    if (!decision.allowed) {
+      return reject('No puedo fijar mensajes aquí; necesitas permisos de moderación.', 'publish', decision);
+    }
     const result = await pinMessage(message);
+    deps.memory.audit({
+      actor: settings.identity.name,
+      action: 'message.pin',
+      target: message.id,
+      detail: {
+        userId: message.author.id,
+        channelId: message.channelId,
+        ok: result.ok,
+        error: result.error,
+      },
+    });
     await message.reply({
       content: result.ok ? 'Listo, fijé el mensaje.' : 'No pude fijarlo; revisa mis permisos.',
       allowedMentions: { parse: [] },
@@ -289,6 +488,17 @@ async function handleSocialAction(
       .map((part) => part.trim())
       .filter(Boolean);
     if (parts && parts.length >= 3) {
+      const decision = actionPolicyFor(deps, message, settings, 'poll');
+      if (!decision.allowed) {
+        const retry = Math.max(1, Math.ceil((decision.retryAfterMs ?? 0) / 1_000));
+        return reject(
+          decision.reason === 'cooldown'
+            ? `Espera ${retry} s antes de lanzar otra encuesta.`
+            : 'No puedo lanzar encuestas aquí; pídeselo a alguien con permisos.',
+          'poll',
+          decision,
+        );
+      }
       const [question, ...answers] = parts;
       const poll = await createNativePoll(
         message.channel as unknown as Parameters<typeof createNativePoll>[0],
@@ -308,7 +518,12 @@ async function handleSocialAction(
           actor: settings.identity.name,
           action: 'poll.create',
           target: poll.id,
-          detail: { question, answers },
+          detail: {
+            question,
+            answers,
+            userId: message.author.id,
+            channelId: message.channelId,
+          },
         });
         return true;
       }
@@ -551,7 +766,36 @@ export async function handleMessageCreate(
 
   const channelName = 'name' in message.channel ? message.channel.name ?? undefined : undefined;
 
-  deps.memory.ensureUser(message.author.id, message.author.username, message.author.displayName);
+  // El consentimiento se lee antes de tocar SQLite: el mensaje que pide el
+  // olvido no debe quedar guardado ni generar hechos, perfil o relación.
+  const consentGuildKey = guildId ?? '';
+  const earlyConsent = extractConsentHints(message.content);
+  let memoryRevoked =
+    memoryRevocationRequested(message.content) || earlyConsent.memoryConsent === false;
+  if (memoryRevoked) {
+    purgeUserMemory(deps, {
+      userId: message.author.id,
+      guildId,
+      isDM,
+      channelId: message.channelId,
+    });
+    deps.logger.info(
+      { userId: message.author.id, channelId: message.channelId, isDM },
+      'Consentimiento de memoria revocado; se borraron datos previos del ámbito',
+    );
+  } else if (deps.social && Object.keys(earlyConsent).length > 0) {
+    deps.social.upsertProfile({
+      userId: message.author.id,
+      guildId: consentGuildKey,
+      ...earlyConsent,
+    });
+  }
+  const canRememberEarly =
+    !memoryRevoked && (!deps.social || deps.social.canRemember(message.author.id, consentGuildKey));
+
+  if (canRememberEarly) {
+    deps.memory.ensureUser(message.author.id, message.author.username, message.author.displayName);
+  }
   deps.memory.ensureChannel(message.channelId, guildId, channelName);
   const savedGuild = guildId ? deps.memory.getGuild(guildId) : null;
   if (guildId && message.guild && (!savedGuild || savedGuild.name !== message.guild.name)) {
@@ -562,22 +806,24 @@ export async function handleMessageCreate(
     deps.memory.upsertGuild(guildId, message.guild.name, icon, message.guild.memberCount);
   }
 
-  const isNew = deps.memory.recordMessage({
-    id: message.id,
-    channelId: message.channelId,
-    guildId,
-    userId: message.author.id,
-    authorName:
-      message.member?.displayName ?? message.author.globalName ?? message.author.displayName ?? message.author.username,
-    role: 'user',
-    content: message.content,
-    isDm: isDM,
-    createdAt: message.createdTimestamp,
-    ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
-  });
-  if (!isNew && !options.force) {
-    deps.logger.debug({ messageId: message.id }, 'Mensaje ya procesado; se ignora duplicado');
-    return;
+  if (canRememberEarly) {
+    const isNew = deps.memory.recordMessage({
+      id: message.id,
+      channelId: message.channelId,
+      guildId,
+      userId: message.author.id,
+      authorName:
+        message.member?.displayName ?? message.author.globalName ?? message.author.displayName ?? message.author.username,
+      role: 'user',
+      content: message.content,
+      isDm: isDM,
+      createdAt: message.createdTimestamp,
+      ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
+    });
+    if (!isNew && !options.force) {
+      deps.logger.debug({ messageId: message.id }, 'Mensaje ya procesado; se ignora duplicado');
+      return;
+    }
   }
 
   // Aprobación de MD: el owner responde "sí"/"no" a una solicitud del bot.
@@ -625,7 +871,7 @@ export async function handleMessageCreate(
   const previousMessage = deps.memory
     .recentMessages(message.channelId, 2)
     .find((entry) => entry.id !== message.id && entry.role === 'assistant');
-  if (previousMessage?.role === 'assistant') {
+  if (canRememberEarly && previousMessage?.role === 'assistant') {
     const age = message.createdTimestamp - previousMessage.createdAt;
     if (age >= 0 && age < 30 * 60_000) {
       deps.social?.recordFeedback({
@@ -652,19 +898,6 @@ export async function handleMessageCreate(
   }
   if (await handleReminderRequest(message, deps, settings)) return;
   if (await handleVoiceCommand(message, deps)) return;
-
-  const consentGuildKey = guildId ?? '';
-  if (deps.social) {
-    const consent = extractConsentHints(message.content);
-    if (Object.keys(consent).length > 0) {
-      deps.social.upsertProfile({
-        userId: message.author.id,
-        guildId: consentGuildKey,
-        ...consent,
-      });
-    }
-  }
-  const canRememberEarly = !deps.social || deps.social.canRemember(message.author.id, consentGuildKey);
 
   // Memoria barata de todos los mensajes: hechos explícitos y texto indexado.
   if (canRememberEarly) {
@@ -831,13 +1064,24 @@ export async function handleMessageCreate(
 
   const guildKey = guildId ?? '';
   const social = deps.social;
-  if (social) {
+  if (social && !memoryRevoked) {
     const consent = extractConsentHints(enriched.text || message.content);
-    if (Object.keys(consent).length > 0) {
+    if (consent.memoryConsent === false) {
+      // La transcripción o el texto enriquecido también puede pedir el olvido.
+      memoryRevoked = true;
+      purgeUserMemory(deps, {
+        userId: message.author.id,
+        guildId,
+        isDM,
+        channelId: message.channelId,
+      });
+    } else if (Object.keys(consent).length > 0) {
       social.upsertProfile({ userId: message.author.id, guildId: guildKey, ...consent });
     }
   }
-  const memoryAllowed = social ? social.canRemember(message.author.id, guildKey) : false;
+  const memoryAllowed = social
+    ? !memoryRevoked && social.canRemember(message.author.id, guildKey)
+    : !memoryRevoked;
   if (
     social &&
     memoryAllowed &&
@@ -903,7 +1147,7 @@ export async function handleMessageCreate(
       deps.config.karakord.timezone,
     deps.config.karakord.timezone,
   );
-  if (social) {
+  if (social && contextConsent) {
     const energy = estimateEnergy(message.createdTimestamp, timeZone);
     social.upsertRelationship({
       userId: message.author.id,
@@ -940,9 +1184,11 @@ export async function handleMessageCreate(
     mentionsPersona(enriched.text, botAliases);
   const replyToBot = await isReplyToBot(lastTurn, deps.client);
   const now = Date.now();
-  const recent = deps.memory
-    .recentMessages(message.channelId, 20)
-    .filter((entry) => !turns.some((turn) => turn.id === entry.id));
+  const recent = sanitizeHistoryEntries(
+    deps.memory
+      .recentMessages(message.channelId, 20)
+      .filter((entry) => !turns.some((turn) => turn.id === entry.id)),
+  );
   const mentionedContext = describeMentions(lastTurn, recent, {
     botId: deps.client.user?.id,
   });
@@ -980,11 +1226,14 @@ export async function handleMessageCreate(
     now,
     allowAnyQuestion: isDM || recentFollowUp,
   });
-  const quotedContext = await referenceContext(lastTurn, {
+  const rawQuotedContext = await referenceContext(lastTurn, {
     stt: deps.stt,
     ffmpeg: deps.ffmpeg,
     fetchImpl: deps.fetchImpl,
   }).catch(() => undefined);
+  const quotedContext = rawQuotedContext
+    ? stripActionDirectives(rawQuotedContext) || undefined
+    : undefined;
   const activity = summarizeChannelActivity(recent, { now, windowMs: 15 * 60_000 });
   const lastBot = [...recent].reverse().find((entry) => entry.role === 'assistant');
   const beforeLastBot = lastBot ? recent.slice(0, recent.indexOf(lastBot)) : [];
@@ -1402,7 +1651,7 @@ export async function handleMessageCreate(
       // pueda reintentar el turno en vez de perder el mensaje.
       deps.memory.releaseClaim(message.id);
     }
-    if (settings.agent.enabled && deps.agent) {
+    if (!memoryRevoked && settings.agent.enabled && deps.agent) {
       void deps.agent
         .run({
           type: 'after_reply',
@@ -1636,7 +1885,7 @@ export async function handleMessageCreate(
                   : 'text',
       sent: outcome.sent ? 'true' : 'false',
     });
-    if (outcome.sent && settings.agent.enabled && deps.agent) {
+    if (!memoryRevoked && outcome.sent && settings.agent.enabled && deps.agent) {
       void deps.agent
         .run({
           type: 'after_reply',
@@ -1771,6 +2020,8 @@ async function extractFactsWithBrain(
   message: Message,
   isDM: boolean,
 ): Promise<void> {
+  const guildKey = isDM ? '' : (message.guildId ?? '');
+  if (deps.social && !deps.social.canRemember(message.author.id, guildKey)) return;
   const brain = deps.brain;
   const reply = await brain.chat({
     sessionKey: `karakord:factextract:${message.author.id}:${message.channelId}`,
@@ -1789,13 +2040,19 @@ async function extractFactsWithBrain(
   });
   const facts = parseLlmFacts(reply.text);
   if (facts.length === 0) return;
-  await deps.memory.saveFacts(message.author.id, facts, {
+  if (deps.social && !deps.social.canRemember(message.author.id, guildKey)) return;
+  const saved = await deps.memory.saveFacts(message.author.id, facts, {
     scope: isDM ? 'dm' : 'guild',
     channelId: message.channelId,
     messageId: message.id,
     source: 'llm',
     subjectName: message.author.username,
   });
+  // Si el consentimiento se revocó mientras se extraía, no dejamos nada.
+  if (deps.social && !deps.social.canRemember(message.author.id, guildKey)) {
+    for (const fact of saved) deps.memory.deleteFact(fact.id, message.author.id);
+    return;
+  }
   const labels = facts.map((fact) => `${PREDICATE_LABEL[fact.predicate]}: ${fact.object}`);
   const existingNotes = deps.memory.getUser(message.author.id)?.notes ?? '';
   const merged = new Set(existingNotes.split(' · ').filter(Boolean));

@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { isBlockedHostname, isBlockedIp } from './links.js';
+import {
+  fetchPublicResource,
+  isAllowedPort,
+  isBlockedHostname,
+  isBlockedIp,
+  type LinkLookup,
+} from './links.js';
 import type { ChatContentPart } from '../brain/types.js';
 import {
   DEFAULT_TIMEOUT_MS,
@@ -103,6 +109,8 @@ export type VisualRunner = (
 export interface CollectExtraVisualPartsOptions {
   /** Inyectable para tests; por defecto usa fetch global. */
   fetchImpl?: typeof fetch;
+  /** Resolver DNS inyectable; por defecto usa dns.lookup con todas las IPs. */
+  lookup?: LinkLookup;
   /** Ruta o nombre del binario ffmpeg. Sin el no se intenta convertir. */
   ffmpeg?: string;
   /** Runner para ffmpeg; si se omite se usa execFile. */
@@ -160,13 +168,20 @@ function numericId(value: string): boolean {
   return /^\d{1,25}$/.test(value);
 }
 
+/**
+ * Filtro sincrono para imagenes remotas: solo HTTPS, sin credenciales ni
+ * puertos raros y sin hosts internos evidentes. La resolucion DNS y las
+ * redirecciones se validan despues en `fetchPublicResource`.
+ */
 function safeHttpUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const clean = value.trim();
   if (!clean) return null;
   try {
     const url = new URL(clean);
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (url.protocol !== 'https:') return null;
+    if (url.username || url.password) return null;
+    if (!isAllowedPort(url)) return null;
     const host = url.hostname.replace(/^\[|\]$/g, '');
     if (isBlockedHostname(host)) return null;
     if (isIP(host) !== 0 && isBlockedIp(host)) return null;
@@ -571,21 +586,26 @@ export async function collectExtraVisualParts(
     }
 
     try {
-      const response = await fetchImpl(source.url, {
-        signal: AbortSignal.timeout(timeoutMs),
+      const loaded = await fetchPublicResource(source.url, {
+        fetchImpl,
+        lookup: options.lookup,
+        timeoutMs,
+        maxBytes,
+        protocols: ['https:'],
+        headers: { accept: 'image/*' },
       });
-      if (!response.ok) {
-        notes.push(`${source.label}: descarga fallida (HTTP ${response.status}).`);
+      if (!loaded.ok) {
+        if (loaded.status >= 400) {
+          notes.push(`${source.label}: descarga fallida (HTTP ${loaded.status}).`);
+        } else if (loaded.error === 'respuesta demasiado grande') {
+          notes.push(`${source.label}: excede el limite de ${bytesLabel(maxBytes)}.`);
+        } else {
+          notes.push(`${source.label}: no se pudo descargar (${loaded.error ?? 'error'}).`);
+        }
         continue;
       }
 
-      const declaredLength = Number(response.headers.get('content-length') ?? '');
-      if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-        notes.push(`${source.label}: excede el limite de ${bytesLabel(maxBytes)}.`);
-        continue;
-      }
-
-      const buffer = Buffer.from(await response.arrayBuffer());
+      const buffer = Buffer.from(loaded.body ?? new Uint8Array());
       if (buffer.length === 0) {
         notes.push(`${source.label}: archivo vacio.`);
         continue;
@@ -595,7 +615,7 @@ export async function collectExtraVisualParts(
         continue;
       }
 
-      const headerMime = normalizeMime(response.headers.get('content-type'));
+      const headerMime = normalizeMime(loaded.headers?.get('content-type'));
       const mime = resolveImageMime(headerMime, buffer, source.url);
       if (!isSupportedImage(mime)) {
         notes.push(

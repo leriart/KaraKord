@@ -87,4 +87,64 @@ describe('catch-up tras reinicio', () => {
     const report = await service.run();
     expect(report.actions).toBe(0);
   });
+
+  it('usa client.user.id cuando no hay botId configurado', async () => {
+    env = createTestEnv();
+    env.settings.update({
+      humanity: {
+        attention: {
+          catchUp: true,
+          catchUpWindowHours: 24,
+          catchUpMaxMessages: 50,
+          catchUpMaxActions: 1,
+        },
+      },
+    });
+    const now = Date.now();
+    env.social.touchAttention('channel-1', now - 3_600_000);
+    const mentioned = {
+      id: 'm-1',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      content: '<@bot-9> ¿sigues ahí?',
+      createdTimestamp: now - 1_800_000,
+      author: { id: 'user-1', username: 'Alex', bot: false },
+      mentions: { users: new Map([['bot-9', { id: 'bot-9' }]]) },
+      system: false,
+      reference: null,
+    };
+    const channel = {
+      id: 'channel-1',
+      type: ChannelType.GuildText,
+      messages: {
+        fetch: async () => new Map([['m-1', mentioned]]),
+      },
+    };
+    const guild = {
+      id: 'guild-1',
+      channels: { cache: new Map([['channel-1', channel]]) },
+    };
+    const client = {
+      user: { id: 'bot-9' },
+      guilds: { cache: new Map([['guild-1', guild]]) },
+    } as unknown as Client;
+    const processed: string[] = [];
+    const service = new CatchUpService({
+      client,
+      social: env.social,
+      settings: env.settings,
+      logger,
+      metrics: new Metrics(),
+      // En index.ts se normaliza un DISCORD_CLIENT_ID vacío a undefined para
+      // que el servicio resuelva client.user.id en tiempo de ejecución.
+      botId: undefined,
+      botNames: ['KaraKord'],
+      processMessage: async (message) => {
+        processed.push((message as Message).id);
+      },
+    });
+    const report = await service.run(now);
+    expect(report.actions).toBe(1);
+    expect(processed).toEqual(['m-1']);
+  });
 });

@@ -1,5 +1,5 @@
 import { writeFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   collectExtraVisualParts,
   type CollectExtraVisualPartsResult,
@@ -7,6 +7,12 @@ import {
   type VisualRunner,
 } from '../src/actions/visuals.js';
 import { toDataUrl } from '../src/actions/vision.js';
+
+// Los dobles de fetch usan hosts sinteticos; el resolver real no debe
+// condicionar las pruebas. Cada caso SSRF inyecta su propio lookup.
+vi.mock('node:dns/promises', () => ({
+  lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+}));
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
 const CONVERTED_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x03, 0x04, 0x05]);
@@ -327,5 +333,91 @@ describe('collectExtraVisualParts: fallos sin excepciones', () => {
     );
     expect(result.parts).toEqual([]);
     expect(urls).toEqual([]);
+  });
+});
+
+describe('collectExtraVisualParts: proteccion SSRF', () => {
+  it('bloquea hosts que resuelven a la red privada antes de descargar', async () => {
+    const { fetchImpl, urls } = recorder(() => pngResponse());
+    const lookup = async () => [{ address: '10.0.0.5', family: 4 }];
+    const result = await collectExtraVisualParts(
+      { embeds: [{ image: { url: 'https://interno.example/foto.png' } }] },
+      { fetchImpl, lookup },
+    );
+
+    expect(urls).toEqual([]);
+    expect(result.parts).toEqual([]);
+    expect(result.notes.join(' ')).toContain('resuelve');
+  });
+
+  it('no sigue redirecciones hacia metadata', async () => {
+    const { fetchImpl, urls } = recorder((url) =>
+      url.endsWith('/redirige.png')
+        ? new Response(null, {
+            status: 302,
+            headers: { location: 'https://169.254.169.254/latest/meta-data/' },
+          })
+        : pngResponse(),
+    );
+    const result = await collectExtraVisualParts(
+      { embeds: [{ image: { url: 'https://cdn.test/redirige.png' } }] },
+      { fetchImpl },
+    );
+
+    expect(urls).toEqual(['https://cdn.test/redirige.png']);
+    expect(result.parts).toEqual([]);
+    expect(result.notes.join(' ')).toContain('no permitida');
+  });
+
+  it('sigue redirecciones publicas y descarga la imagen final', async () => {
+    const { fetchImpl, urls } = recorder((url) =>
+      url.endsWith('/viejo.png')
+        ? new Response(null, {
+            status: 301,
+            headers: { location: 'https://cdn.test/nuevo.png' },
+          })
+        : pngResponse(),
+    );
+    const result = await collectExtraVisualParts(
+      { embeds: [{ image: { url: 'https://cdn.test/viejo.png' } }] },
+      { fetchImpl },
+    );
+
+    expect(urls).toEqual(['https://cdn.test/viejo.png', 'https://cdn.test/nuevo.png']);
+    expect(result.parts).toHaveLength(1);
+    expect(imagePart(result).mimeType).toBe('image/png');
+  });
+
+  it('ignora esquemas file/data, http y puertos no estandar', async () => {
+    const { fetchImpl, urls } = recorder(() => pngResponse());
+    const result = await collectExtraVisualParts(
+      {
+        embeds: [
+          { image: { url: 'file:///etc/passwd' } },
+          { image: { url: 'data:image/png;base64,AAAA' } },
+          { image: { url: 'http://cdn.test/imagen.png' } },
+          { image: { url: 'https://cdn.test:8443/imagen.png' } },
+        ],
+      },
+      { fetchImpl },
+    );
+
+    expect(urls).toEqual([]);
+    expect(result.parts).toEqual([]);
+  });
+
+  it('falla cerrado si el DNS del visual no resuelve', async () => {
+    const { fetchImpl, urls } = recorder(() => pngResponse());
+    const lookup = async () => {
+      throw new Error('ENOTFOUND');
+    };
+    const result = await collectExtraVisualParts(
+      { embeds: [{ image: { url: 'https://raro.example/foto.png' } }] },
+      { fetchImpl, lookup },
+    );
+
+    expect(urls).toEqual([]);
+    expect(result.parts).toEqual([]);
+    expect(result.notes.join(' ')).toContain('resolver');
   });
 });

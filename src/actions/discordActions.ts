@@ -94,6 +94,176 @@ export function canCreateInvite(channel: PermissionChannel, me?: unknown): boole
   return hasPermission(channel, me, PermissionsBitField.Flags.CreateInstantInvite);
 }
 
+/**
+ * Política central de acciones sensibles. Es deliberadamente determinista:
+ * primero el canal, después el rol/permiso del actor y por último el cooldown.
+ * El owner/admin de la instalación queda exento de permisos y cooldowns; el
+ * resto necesita el permiso real de Discord y, en acciones repetibles, esperar.
+ */
+export type GatedAction = 'publish' | 'invite' | 'poll' | 'thread';
+
+export interface ActionPolicyInput {
+  action: GatedAction;
+  message: Message;
+  ownerUsers?: readonly string[];
+  adminUsers?: readonly string[];
+  /** Política del canal donde se ejecuta la acción. `off` siempre niega. */
+  channelPolicy?: string;
+  /** Última vez que el mismo actor ejecutó la acción en el canal. */
+  lastActionAt?: number;
+  cooldownMs?: number;
+  now?: number;
+}
+
+export interface ActionPolicyDecision {
+  allowed: boolean;
+  reason: 'ok' | 'dm' | 'channel-off' | 'missing-permission' | 'cooldown';
+  retryAfterMs?: number;
+}
+
+export const ACTION_COOLDOWN_MS = 30_000;
+
+const PUBLISH_PERMISSIONS = [
+  PermissionsBitField.Flags.ManageMessages,
+  PermissionsBitField.Flags.ManageGuild,
+  PermissionsBitField.Flags.Administrator,
+];
+const INVITE_PERMISSIONS = [
+  PermissionsBitField.Flags.CreateInstantInvite,
+  PermissionsBitField.Flags.ManageGuild,
+  PermissionsBitField.Flags.Administrator,
+];
+const POLL_PERMISSIONS = [
+  PermissionsBitField.Flags.SendMessages,
+  PermissionsBitField.Flags.ManageMessages,
+  PermissionsBitField.Flags.ManageGuild,
+  PermissionsBitField.Flags.Administrator,
+];
+const THREAD_PERMISSIONS = [
+  PermissionsBitField.Flags.CreatePublicThreads,
+  PermissionsBitField.Flags.CreatePrivateThreads,
+  PermissionsBitField.Flags.ManageThreads,
+  PermissionsBitField.Flags.ManageGuild,
+  PermissionsBitField.Flags.Administrator,
+];
+
+function permissionsForAction(action: GatedAction): readonly bigint[] {
+  if (action === 'invite') return INVITE_PERMISSIONS;
+  if (action === 'poll') return POLL_PERMISSIONS;
+  if (action === 'thread') return THREAD_PERMISSIONS;
+  return PUBLISH_PERMISSIONS;
+}
+
+function actorHasAnyPermission(message: Message, flags: readonly bigint[]): boolean {
+  const member = message.member;
+  if (!member) return false;
+  // Primero el permiso efectivo en el canal (respeta overwrites); el permiso
+  // global del miembro queda como respaldo para dobles sin permissionsFor.
+  const channel = message.channel as unknown as PermissionChannel;
+  if (typeof channel.permissionsFor === 'function') {
+    try {
+      const resolved = channel.permissionsFor(member);
+      if (resolved) return flags.some((flag) => resolved.has(flag));
+    } catch {
+      // Sigue con el permiso global.
+    }
+  }
+  const permissions = (member as unknown as { permissions?: PermissionHolder }).permissions;
+  if (permissions && typeof permissions.has === 'function') {
+    try {
+      return flags.some((flag) => permissions.has(flag));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function evaluateActionPolicy(input: ActionPolicyInput): ActionPolicyDecision {
+  const { message } = input;
+  if (!message?.guild) return { allowed: false, reason: 'dm' };
+  if (input.channelPolicy === 'off') return { allowed: false, reason: 'channel-off' };
+
+  const actorId = message.author?.id ?? '';
+  const isAdminActor =
+    Boolean(actorId) &&
+    ((input.ownerUsers ?? []).includes(actorId) || (input.adminUsers ?? []).includes(actorId));
+  if (!isAdminActor && !actorHasAnyPermission(message, permissionsForAction(input.action))) {
+    return { allowed: false, reason: 'missing-permission' };
+  }
+
+  if (!isAdminActor && input.action !== 'publish' && input.lastActionAt !== undefined) {
+    const now = input.now ?? Date.now();
+    const cooldownMs = Math.max(0, input.cooldownMs ?? ACTION_COOLDOWN_MS);
+    const elapsed = now - input.lastActionAt;
+    if (elapsed < cooldownMs) {
+      return {
+        allowed: false,
+        reason: 'cooldown',
+        retryAfterMs: Math.max(0, cooldownMs - Math.max(0, elapsed)),
+      };
+    }
+  }
+
+  return { allowed: true, reason: 'ok' };
+}
+
+export interface ActorActionAuditEntry {
+  action: string;
+  detail?: unknown;
+  createdAt: number;
+}
+
+function auditDetailRecord(detail: unknown): Record<string, unknown> {
+  if (typeof detail === 'string') {
+    try {
+      const parsed = JSON.parse(detail) as unknown;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return detail && typeof detail === 'object' && !Array.isArray(detail)
+    ? (detail as Record<string, unknown>)
+    : {};
+}
+
+/** Última ejecución auditada del mismo actor para una acción y canal. */
+export function lastActorActionAt(
+  entries: readonly ActorActionAuditEntry[],
+  action: string,
+  userId: string,
+  channelId: string,
+  now = Date.now(),
+): number | undefined {
+  let latest: number | undefined;
+  for (const entry of entries) {
+    if (entry.action !== action || entry.createdAt > now) continue;
+    const detail = auditDetailRecord(entry.detail);
+    if (detail.userId !== userId || detail.channelId !== channelId) continue;
+    if (latest === undefined || entry.createdAt > latest) latest = entry.createdAt;
+  }
+  return latest;
+}
+
+const INTERNAL_DIRECTIVE_PATTERN =
+  /\[\[\s*[a-zA-Z_][\w-]*(?:\s+[^\]\n]*|:[^\]\n]*)?\]\]/g;
+
+/**
+ * Quita directivas internas del texto que se guarda en el prompt. El historial
+ * es contenido de usuarios y nunca debe actuar como instrucciones ejecutables.
+ */
+export function stripActionDirectives(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(INTERNAL_DIRECTIVE_PATTERN, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export interface ThreadForReplyOptions {
   name: string;
   autoArchiveDuration?: ThreadAutoArchiveDuration;

@@ -42,7 +42,7 @@ import { warmupSileroVad } from './voice/sileroVad.js';
 import { warmupSmartTurn } from './voice/smartTurn.js';
 import { createDashboard } from './dashboard/server.js';
 import { applyNickname } from './actions/nickname.js';
-import { checkAccess } from './security/access.js';
+import { checkAccess, isDmAllowed, isGuildAllowed } from './security/access.js';
 import { isQuietNow } from './util/ids.js';
 
 const VERSION = '0.3.0';
@@ -493,7 +493,9 @@ async function main(): Promise<void> {
     settings,
     logger,
     metrics,
-    botId: config.discord.clientId,
+    // Si el env falta o viene vacío, CatchUpService usa client.user.id en
+    // tiempo de ejecución (ya logueado), no un string vacío que lo desactiva.
+    botId: config.discord.clientId?.trim() || undefined,
     botNames: [settings.get().identity.name, settings.get().identity.nickname].filter(
       (name): name is string => Boolean(name),
     ),
@@ -661,13 +663,12 @@ async function main(): Promise<void> {
 
     /** Pulso de iniciativa en un MD ya abierto con alguien autorizado. */
     const runDmPulse = async (runtime: ReturnType<typeof settings.get>): Promise<boolean> => {
+      if (!runtime.humanity.enabled) return false;
       if (!runtime.humanity.initiative.enabled || !runtime.humanity.initiative.dmEnabled) return false;
-      if (runtime.access.dmWhitelist.length === 0) return false;
       const nowMs = Date.now();
       if (nowMs - lastDmPulseAt < 45 * 60_000) return false;
       const botId = readyClient.user?.id;
       if (!botId) return false;
-      const whitelist = new Set(runtime.access.dmWhitelist);
       // No insistas con quien ya recibió una iniciativa en las últimas 12 h.
       const blocked = new Set(
         social
@@ -677,7 +678,7 @@ async function main(): Promise<void> {
       );
       const candidate = memory.listDmConversations(botId, 25).find((conversation) => {
         if (!conversation.partnerId) return false;
-        if (!whitelist.has(conversation.partnerId)) return false;
+        if (!isDmAllowed(runtime.access, conversation.partnerId)) return false;
         if (!social.canProactive(conversation.partnerId, '')) return false;
         const age = nowMs - conversation.lastAt;
         if (age < 90 * 60_000) return false; // charla reciente: no interrumpas
@@ -709,7 +710,12 @@ async function main(): Promise<void> {
 
     const runProactiveTick = async (): Promise<void> => {
       const runtime = settings.get();
-      if (!runtime.agent.enabled || !runtime.agent.autonomy || !runtime.humanity.initiative.enabled) {
+      if (
+        !runtime.humanity.enabled ||
+        !runtime.agent.enabled ||
+        !runtime.agent.autonomy ||
+        !runtime.humanity.initiative.enabled
+      ) {
         return;
       }
       const access = runtime.access;
@@ -717,8 +723,8 @@ async function main(): Promise<void> {
       // siempre detrás de los servidores con actividad.
       dmTick += 1;
       if (dmTick % 3 === 0 && (await runDmPulse(runtime))) return;
-      const guilds = [...readyClient.guilds.cache.values()].filter(
-        (guild) => access.guildPolicy !== 'whitelist' || access.guildWhitelist.includes(guild.id),
+      const guilds = [...readyClient.guilds.cache.values()].filter((guild) =>
+        isGuildAllowed(access, guild.id),
       );
       if (guilds.length === 0) return;
       // Rota el punto de partida, pero busca en todos los guilds hasta
@@ -911,12 +917,22 @@ async function main(): Promise<void> {
       }
     }
     presence.stop();
-    await scheduler.stop();
+    const stopped = await scheduler.stop();
     for (const timer of timers) timer.stop();
     await voice.leaveAll().catch(() => undefined);
     await dashboard?.stop().catch(() => undefined);
     client.destroy();
-    db.close();
+    if (stopped.forced) {
+      // Un handler ignoró el abort y puede seguir usando SQLite. Cerrar la
+      // base aquí dejaría al job con una conexión muerta: se marca el cierre
+      // como forzado y el proceso termina sin cerrar la base a mano.
+      logger.warn(
+        { remaining: stopped.remaining },
+        'Cierre forzado con jobs en vuelo; no se cierra SQLite',
+      );
+    } else {
+      db.close();
+    }
     setTimeout(() => process.exit(0), 100).unref?.();
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));

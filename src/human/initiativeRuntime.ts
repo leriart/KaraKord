@@ -6,6 +6,7 @@ import type { Metrics } from '../observability/metrics.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { SocialMemory, RelationshipState, UserProfile } from '../memory/social.js';
 import type { SettingsService } from '../settings/service.js';
+import { isDmAllowed, isGuildAllowed } from '../security/access.js';
 import { isQuietNow } from '../util/ids.js';
 import {
   InitiativeService,
@@ -92,6 +93,9 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
       send,
       text,
       config,
+      // La política de acceso manda incluso por encima del consentimiento del
+      // perfil: dmPolicy off/whitelist y admin/owner se resuelven aquí.
+      canDm: (userId) => isDmAllowed(deps.settings.get().access, userId),
       isQuiet: ({ now, timeZone, quietHours }) =>
         quietHours.enabled
           ? isQuietNow(`${quietHours.start}-${quietHours.end}`, now, timeZone)
@@ -107,9 +111,7 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
       try {
         const access = deps.settings.get().access;
         for (const guild of deps.client.guilds.cache.values()) {
-          if (access.guildPolicy === 'whitelist' && !access.guildWhitelist.includes(guild.id)) {
-            continue;
-          }
+          if (!isGuildAllowed(access, guild.id)) continue;
           await runOne(guild.id);
         }
       } finally {
@@ -122,9 +124,7 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
       running = true;
       try {
         const access = deps.settings.get().access;
-        if (access.guildPolicy === 'whitelist' && !access.guildWhitelist.includes(guildId)) {
-          return;
-        }
+        if (!isGuildAllowed(access, guildId)) return;
         await runOne(guildId);
       } finally {
         running = false;
@@ -133,9 +133,11 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
 
     async welcome(event: MemberJoinEvent) {
       const settings = deps.settings.get();
+      if (!settings.humanity.enabled) return false;
       if (!settings.humanity.initiative.enabled || !settings.humanity.initiative.welcome) {
         return false;
       }
+      if (!isGuildAllowed(settings.access, event.guildId)) return false;
       if (
         settings.participation.quietHours.enabled &&
         isQuietNow(
@@ -154,6 +156,13 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
         const guild = deps.client.guilds.cache.get(event.guildId);
         const channelId = findDefaultChannel(guild);
         if (!channelId) return false;
+        if (deps.memory.getChannel(channelId)?.policy === 'off') {
+          deps.logger.debug(
+            { guildId: event.guildId, channelId },
+            'Bienvenida omitida: el canal está desactivado',
+          );
+          return false;
+        }
         const profile = deps.social.getProfile(event.userId, event.guildId);
         if (profile && !profile.memoryConsent) {
           // Sin consentimiento no se personaliza, pero una bienvenida pública sigue
@@ -200,6 +209,7 @@ export function createInitiativeRuntime(deps: InitiativeRuntimeDeps): Initiative
   async function runOne(guildId: string): Promise<void> {
     const settings = deps.settings.get();
     if (!settings.humanity.enabled || !settings.humanity.initiative.enabled) return;
+    if (!isGuildAllowed(settings.access, guildId)) return;
     const service = buildService(guildId);
     const result = await service.run({ guildId });
     if (result.sent.length > 0) {
@@ -411,6 +421,13 @@ function createSendPort(deps: InitiativeRuntimeDeps): InitiativeSendPort {
     async sendMessage(message) {
       const channelId = message.channelId;
       if (!channelId) throw new Error('iniciativa sin canal');
+      const settings = deps.settings.get();
+      if (message.guildId && !isGuildAllowed(settings.access, message.guildId)) {
+        throw new Error('guild fuera de la allowlist');
+      }
+      if (deps.memory.getChannel(channelId)?.policy === 'off') {
+        throw new Error('canal desactivado por política (policy=off)');
+      }
       const channel = await deps.client.channels.fetch(channelId);
       if (!channel || !('send' in channel)) throw new Error('canal no disponible');
       const sent = await channel.send({
@@ -438,6 +455,9 @@ function createSendPort(deps: InitiativeRuntimeDeps): InitiativeSendPort {
 
     async sendDm(message) {
       if (!message.userId) throw new Error('DM sin destinatario');
+      if (!isDmAllowed(deps.settings.get().access, message.userId)) {
+        throw new Error('DM bloqueado por la política de acceso (dmPolicy)');
+      }
       const user = await deps.client.users.fetch(message.userId);
       const sent = await user.send({
         content: message.text,

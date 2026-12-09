@@ -12,6 +12,8 @@ import {
   searchOpenverseGifs,
 } from '../src/actions/gifs.js';
 
+const publicLookup = async () => [{ address: '93.184.216.34', family: 4 as const }];
+
 const tempDirs: string[] = [];
 
 async function tempDir(prefix = 'karakord-gifs-'): Promise<string> {
@@ -194,6 +196,7 @@ describe('GifService', () => {
     const service = new GifService({
       dir,
       cacheDir: await tempDir(),
+      lookup: publicLookup,
       fetchImpl: asFetch(fetchImpl),
     });
     const result = await service.find('fiesta');
@@ -232,7 +235,7 @@ describe('GifService', () => {
       });
     });
 
-    const service = new GifService({ dir: localDir, cacheDir, fetchImpl });
+    const service = new GifService({ dir: localDir, cacheDir, lookup: publicLookup, fetchImpl });
     const first = await service.find('gato feliz');
     expect(first).toMatchObject({
       source: 'openverse',
@@ -266,7 +269,7 @@ describe('GifService', () => {
       });
     });
 
-    const result = await findGif('baile', { dir: localDir, cacheDir, fetchImpl });
+    const result = await findGif('baile', { dir: localDir, cacheDir, lookup: publicLookup, fetchImpl });
     expect(result?.source).toBe('openverse');
     expect(result?.title).toBe('Remoto');
     expect(result?.path && existsSync(result.path)).toBe(true);
@@ -277,6 +280,7 @@ describe('GifService', () => {
     const url = 'https://cdn.example.com/candidato.gif';
     const invalidMagic = await downloadGif(url, {
       cacheDir,
+      lookup: publicLookup,
       fetchImpl: asFetch(async () =>
         new Response('<html>no soy un gif</html>', {
           status: 200,
@@ -288,6 +292,7 @@ describe('GifService', () => {
 
     const invalidType = await downloadGif(url, {
       cacheDir,
+      lookup: publicLookup,
       fetchImpl: asFetch(async () =>
         new Response(gifBody(), {
           status: 200,
@@ -328,6 +333,7 @@ describe('GifService', () => {
     const failing = new GifService({
       dir: localDir,
       cacheDir,
+      lookup: publicLookup,
       fetchImpl: asFetch(async () => {
         throw new Error('caida');
       }),
@@ -337,6 +343,7 @@ describe('GifService', () => {
     const onlyNsfw = new GifService({
       dir: localDir,
       cacheDir,
+      lookup: publicLookup,
       fetchImpl: asFetch(async () =>
         jsonResponse({
           results: [

@@ -1,0 +1,241 @@
+# Agente de herramientas
+
+> Propósito: documentar el catálogo de herramientas del agente, cómo se exponen
+> con function calling, qué límites las protegen y cómo se manejan DM, medios e
+> imágenes.
+
+## Propósito
+
+KaraKord no es solo un chat: puede buscar memoria, mirar el servidor, enviar
+mensajes, reaccionar, crear encuestas/hilos, mandar medios, entrar a voz y
+programar un seguimiento. Todas las acciones pasan por un catálogo único con
+esquema, permisos y límites. El modelo **nunca ejecuta código arbitrario** ni
+inventa el resultado de una herramienta.
+
+## Arquitectura
+
+```text
+src/agent/tools.ts       catálogo AGENT_TOOLS + JSON Schema + flags
+src/agent/service.ts     AgentService: bucle, permisos, ejecución, auditoría
+src/agent/port.ts        interfaz AgentToolPort
+src/brain/router.ts      cerebro `reply`
+src/actions/*            implementaciones reales (Discord, medios, voz)
+
+Dos modos:
+  - tools nativas: el proveedor soporta function calling
+  - fallback JSON: {"thought":"...","actions":[{"tool":"...","args":{}}]}
+```
+
+## Archivos clave
+
+| Archivo | Responsabilidad |
+| --- | --- |
+| `src/agent/tools.ts` | Catálogo, esquemas JSON y flags `readOnly`/`reply`/`native` |
+| `src/agent/service.ts` | Bucle, permisos, ejecución y auditoría |
+| `src/agent/port.ts` | Contrato `AgentToolPort` |
+| `src/actions/*` | Implementaciones de Discord, medios y voz |
+| `src/brain/router.ts` | Cliente del cerebro que decide/redacta |
+| `src/settings/service.ts` | Gates (`agent.*`, `humanity.actions.*`) |
+
+## Flujos
+
+- **Turno del agente:** contexto → modelo → tool calls → validación → ejecución
+  → resultado al modelo → fin por steps o por límite de mensajes.
+- **Turno de respuesta:** el modelo redacta y puede llamar solo `replyTools()`;
+  el texto final se envía una vez y no se ofrecen herramientas de envío.
+- **Fallback:** si no hay function calling, se parsea el JSON de respaldo; si es
+  inválido, no se ejecuta nada.
+
+## Catálogo
+
+El catálogo es la lista de `AGENT_TOOLS` en `src/agent/tools.ts`. Cada entrada
+tiene `name`, `description`, `parameters` (JSON Schema), `readOnly`, `reply` y
+`native`. No dupliques nombres: el mismo contrato se usa en el bucle y durante
+la redacción.
+
+### Lectura y contexto
+
+| Herramienta | Uso |
+| --- | --- |
+| `look_around` | Miembros conectados, estado, actividad y canales de voz |
+| `list_voice` | Quién está en cada canal de voz |
+| `search_memory` | Hechos, recuerdos, relaciones y episodios |
+| `search_notes` | Notas heredadas y anécdotas |
+| `search_server` | Mensajes, miembros, canales y roles del servidor |
+| `get_person` | Perfil, relación y hechos de una persona |
+| `web_search` | Búsqueda web (SearXNG/DuckDuckGo) |
+| `read_link` | Título, descripción y extracto de un enlace |
+| `roll_dice` | Dados, por ejemplo `2d6+1` |
+| `pick_option` | Elegir una opción al azar |
+| `voice_status` | Estado de la conexión de voz |
+
+### Identidad, estado humano y relación
+
+| Herramienta | Uso |
+| --- | --- |
+| `get_human_state` | Energía, disponibilidad, foco, recuerdos y pensamientos |
+| `update_self` | Actualizar valores, gustos, opiniones, proyectos o límites |
+| `set_focus` | Tema, participantes y preguntas abiertas del canal |
+| `remember_moment` | Guardar un momento emocional, interés, broma o límite |
+| `recall_moments` | Recuperar momentos relevantes |
+| `note_thought` | Anotar algo para compartir luego |
+| `list_thoughts` | Ver pensamientos pendientes |
+| `set_energy` | Ajustar energía y disponibilidad |
+| `group_snapshot` | Contexto de conversación grupal |
+| `save_reflection` | Guardar autocrítica breve |
+| `get_human_report` | Informe de estado y reflexiones |
+| `repair_moment` | Registrar y reparar una incomodidad |
+| `set_persona` | Cambiar nombre, apodo, tono o prompt en el guild (solo admin) |
+| `remember` | Guardar intereses, límites, notas o compromisos con consentimiento |
+| `ask_owner` | Pedir autorización al owner por DM |
+
+### Comunicación y Discord
+
+| Herramienta | Uso |
+| --- | --- |
+| `send_message` | Enviar a un canal o por MD; permite mencionar |
+| `send_consecutive` | Enviar 2–3 mensajes seguidos |
+| `send_followup` | Continuar una conversación tras la respuesta |
+| `reply_message` | Responder a un mensaje concreto |
+| `request_dm` | Solicitar aprobación para un MD |
+| `allow_dm_contact` | Autorizar a una persona a DM (solo owner, por DM) |
+| `list_dm_contacts` | Ver contactos autorizados (owner/admin, por DM) |
+| `react` | Reaccionar con un emoji |
+| `create_poll` | Crear una encuesta nativa |
+| `create_thread` | Abrir un hilo |
+| `schedule_intent` | Programar un retomado o seguimiento |
+
+### Medios e imágenes
+
+| Herramienta | Uso |
+| --- | --- |
+| `send_media` | Sticker, GIF o meme |
+| `send_voice_note` | Generar y enviar una nota de voz real |
+| `draw_image` | Encargar un dibujo en segundo plano (solo owner) |
+| `send_image` | Entregar un dibujo existente |
+| `forward_files` | Reenviar archivos de un mensaje |
+
+### Voz
+
+| Herramienta | Uso |
+| --- | --- |
+| `voice_join` | Entrar a un canal de voz |
+| `voice_leave` | Salir del canal |
+| `voice_speak` | Decir un texto, con estilo opcional |
+| `voice_listen` | Activar/desactivar escucha |
+| `voice_play` | Reproducir una pista local |
+| `voice_soundboard` | Reproducir un sonido del servidor |
+
+`no_action` solo existe para el formato de respaldo: con herramientas nativas
+basta con no llamar a ninguna.
+
+## Function calling
+
+- `nativeToolSpecs()` convierte el catálogo en `ChatTool[]` para el proveedor.
+- `replyToolSpecs()` filtra las herramientas con `reply: true` para usarlas
+  mientras se redacta una respuesta normal.
+- El bucle del agente ejecuta hasta `agent.maxSteps` (1–5, por defecto 3) y
+  hasta `MAX_ACTIONS_PER_PLAN = 4` llamadas por paso.
+- `agent.maxMessagesPerRun` (1–3) limita los envíos reales por turno.
+- `agent.maxActionsPerHour` limita las acciones registradas en la última hora.
+- Si el proveedor no soporta tools, se parsea el JSON de respaldo
+  (`parseAgentPlan`). Si no es válido, el turno termina sin actuar.
+- Cada resultado de herramienta vuelve al modelo como mensaje `tool` con
+  `ok`, `result` o `error`. El modelo no debe afirmar una acción si `ok=false`.
+
+## Gating y permisos
+
+No hay una “allowlist de herramientas” separada: el acceso se controla por
+settings y por contexto. Las allowlists de guild/DM (`access.guildWhitelist`,
+`access.dmWhitelist`) son la primera barrera antes de que el agente reciba un
+turno.
+
+| Condición | Herramientas afectadas |
+| --- | --- |
+| `agent.enabled=false` | Todas las acciones del agente |
+| `agent.autonomy=false` | Iniciativas programadas; las reactivas siguen |
+| `agent.allowDm=false` | MD no privilegiados; owner/admin/whitelist siguen |
+| `agent.allowMedia=false` | `send_media`, `forward_files`, `send_voice_note` |
+| `agent.allowVoice=false` | `voice_join/leave/speak/listen/play/soundboard` |
+| `agent.allowWeb=false` o `search.enabled=false` | `web_search`, `read_link` |
+| `agent.followUps=false` | `send_followup` |
+| `humanity.actions.imageGeneration=false` | `draw_image`, `send_image` |
+| `humanity.actions.threads/polls/pins` | Acciones específicas de Discord |
+| `access.mediaBlockedGuilds` | Solo memes; bloquea stickers, GIFs y archivos |
+| `ai`/`judgeAi` separados | El juez decide, el respondedor redacta |
+
+Además, el agente de voz usa un subconjunto (`voiceTools()`): no puede enviar
+MD, notas de voz, unirse a otro VC ni duplicar la voz.
+
+## DM y consentimiento
+
+- Un MD directo solo se envía si el destinatario es owner/admin o está en
+  `dmWhitelist`, y `dmPolicy` no es `off`.
+- Si no está autorizado, `send_message` crea una **solicitud de aprobación** y
+  avisa al owner con un embed y botones. El owner responde “sí `<código>`” o
+  pulsa el botón.
+- `request_dm` hace explícita la solicitud; `allow_dm_contact` agrega a la
+  whitelist (solo owner, por DM).
+- `list_dm_contacts` solo funciona para owner/admin por DM.
+- Un `userId` inválido **no cae al canal actual**: falla para evitar una fuga
+  pública.
+- Un DM no se usa para publicar datos privados en guild.
+
+## Imágenes y medios
+
+- `send_media` acepta `sticker`, `gif` o `meme`; valida IDs/plantillas contra
+  catálogos reales.
+- `send_voice_note` exige TTS, `allowMedia` y un destinatario explícito si es
+  para otra persona. En canal exige `mentionUserId`; por MD, `userId`.
+- `draw_image` solo lo puede pedir el owner, nunca por iniciativa propia ni en
+  un pulso programado. Devuelve un `jobId`; el dibujo termina en segundo plano.
+- `send_image` entrega un `imageId` existente, evita duplicados por destino y
+  respeta `access.mediaBlockedGuilds`.
+- `forward_files` reenvía archivos de un mensaje; no descarga contenido
+  arbitrario fuera de Discord.
+
+## Invariantes
+
+- **No se inventa el éxito.** Si la herramienta devuelve error, el modelo debe
+  decirlo.
+- **El destinatario manda.** Un audio/imagen para otra persona no se publica en
+  el canal como sustituto.
+- **Los límites se aplican antes de la acción**, no después.
+- **Toda escritura se audita** (`agent.send_message`, `agent.send_dm`,
+  `agent.send_voice_note`, etc.).
+- **Las herramientas de lectura no mutan estado**; las de escritura devuelven
+  `kind: 'write'` y consumen el cupo.
+- **El bucle se corta** al alcanzar `maxMessagesPerRun` o al terminar sin
+  llamadas.
+- **Los IDs de canales/usuarios se resuelven contra Discord**, no se aceptan
+  como texto libre sin validación.
+
+## Comandos de verificación
+
+```bash
+npm run typecheck
+npx vitest run test/agent.test.ts test/dmApproval.test.ts test/mentions.test.ts test/media.test.ts test/gifs.test.ts test/memes.test.ts
+```
+
+## Riesgos
+
+| Riesgo | Mitigación |
+| --- | --- |
+| MD no deseado | whitelist, aprobación del owner y cooldown de 5 min |
+| Fuga de audio/imagen al canal | destinatario obligatorio y error si falta |
+| Bucle de herramientas | `maxSteps`, `maxActionsPerPlan`, `maxMessagesPerRun` |
+| Coste por turno | límites, presupuesto y timeout de 180 s |
+| Acción destructiva | permisos por rol, gating y auditoría |
+| Prompt injection | el modelo propone, el servicio valida y ejecuta |
+| Herramienta colgada | timeout y cola por canal |
+
+## Convenciones
+
+- Agrega herramientas en `src/agent/tools.ts` con esquema y flags; implementa en
+  `AgentService.runToolAction` y prueba el contrato.
+- Las herramientas de lectura deben ser `readOnly: true`; las que se pueden usar
+  al redactar, `reply: true`.
+- No ejecutes `fetch` ni Discord directamente desde el catálogo: usa los
+  servicios inyectados.
+- Si una herramienta escribe, devuelve `kind: 'write'` y registra auditoría.
+- Los textos de error deben ser claros para el modelo y para el operador.

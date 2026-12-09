@@ -7,6 +7,7 @@ import {
   type EmbeddingService,
 } from './embeddings.js';
 import { factText, type ExtractedFact, type FactPredicate } from './facts.js';
+import { SocialMemory } from './social.js';
 import { dayKey, newId } from '../util/ids.js';
 import { normalize, tokenize, truncate } from '../util/text.js';
 
@@ -277,8 +278,25 @@ export interface MemoryStoreOptions {
   timezone?: string;
 }
 
+export interface UserDataDeletionResult {
+  messages: number;
+  facts: number;
+  relations: number;
+  profiles: number;
+  commitments: number;
+  feedback: number;
+  jokes: number;
+  humanMemories: number;
+  humanThoughts: number;
+  initiative: number;
+  dmApprovals: number;
+  socialEvents: number;
+  jobs: number;
+}
+
 export class MemoryStore {
   readonly timezone: string;
+  private readonly social: SocialMemory;
 
   constructor(
     private readonly db: Db,
@@ -286,6 +304,7 @@ export class MemoryStore {
     private readonly options: MemoryStoreOptions = {},
   ) {
     this.timezone = options.timezone ?? 'UTC';
+    this.social = new SocialMemory(db, { timezone: this.timezone });
   }
 
   // ------------------------------------------------------------------ users
@@ -1214,26 +1233,140 @@ export class MemoryStore {
     return result.changes > 0;
   }
 
-  deleteUserData(userId: string): { messages: number; facts: number; relations: number } {
-    const factIds = (
-      this.db.prepare('SELECT id FROM facts WHERE subject_id = ?').all(userId) as Array<{ id: string }>
-    ).map((row) => row.id);
-    const messageIds = (
-      this.db.prepare('SELECT id FROM messages WHERE user_id = ?').all(userId) as Array<{ id: string }>
-    ).map((row) => row.id);
-    const facts = this.db.prepare('DELETE FROM facts WHERE subject_id = ?').run(userId).changes;
-    const messages = this.db.prepare('DELETE FROM messages WHERE user_id = ?').run(userId).changes;
-    const relations = this.db
-      .prepare('DELETE FROM relations WHERE from_user_id = ? OR to_user_id = ?')
-      .run(userId, userId).changes;
-    this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
-    for (const id of factIds) {
-      this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?").run(id);
-    }
-    for (const id of messageIds) {
-      this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'message' AND owner_id = ?").run(id);
-    }
-    return { messages, facts, relations };
+  deleteUserData(userId: string): UserDataDeletionResult {
+    const count = (sql: string, ...params: unknown[]): number =>
+      (this.db.prepare(sql).get(...params) as { count: number } | undefined)?.count ?? 0;
+    return this.db.transaction(() => {
+      const messageIds = (
+        this.db.prepare('SELECT id FROM messages WHERE user_id = ?').all(userId) as Array<{
+          id: string;
+        }>
+      ).map((row) => row.id);
+      const factIds = (
+        this.db.prepare('SELECT id FROM facts WHERE subject_id = ?').all(userId) as Array<{
+          id: string;
+        }>
+      ).map((row) => row.id);
+
+      // Referencias indirectas: otras personas pueden responder a un mensaje o
+      // citarlo en un hecho. Se limpian antes de borrar el mensaje original.
+      this.db
+        .prepare(
+          `UPDATE messages SET reply_to_id = NULL
+           WHERE reply_to_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+        )
+        .run(userId);
+      this.db
+        .prepare(
+          `UPDATE facts SET origin_message_id = NULL
+           WHERE origin_message_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+        )
+        .run(userId);
+      this.db
+        .prepare(
+          `UPDATE commitments SET source_message_id = NULL
+           WHERE source_message_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+        )
+        .run(userId);
+      this.db
+        .prepare(
+          `UPDATE inside_jokes SET origin_message_id = NULL
+           WHERE origin_message_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+        )
+        .run(userId);
+      this.db
+        .prepare(
+          `UPDATE interaction_feedback SET message_id = NULL
+           WHERE message_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+        )
+        .run(userId);
+      this.db
+        .prepare(
+          `UPDATE interaction_feedback SET reply_id = NULL
+           WHERE reply_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+        )
+        .run(userId);
+      this.db
+        .prepare(
+          `UPDATE channel_attention SET pending_reply_id = NULL
+           WHERE pending_reply_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+        )
+        .run(userId);
+
+      const result: UserDataDeletionResult = {
+        messages: 0,
+        facts: 0,
+        relations: 0,
+        profiles: count('SELECT COUNT(*) AS count FROM user_profiles WHERE user_id = ?', userId),
+        commitments: count('SELECT COUNT(*) AS count FROM commitments WHERE user_id = ?', userId),
+        feedback: count(
+          'SELECT COUNT(*) AS count FROM interaction_feedback WHERE user_id = ?',
+          userId,
+        ),
+        jokes: count('SELECT COUNT(*) AS count FROM inside_jokes WHERE user_id = ?', userId),
+        humanMemories: count(
+          'SELECT COUNT(*) AS count FROM human_memories WHERE user_id = ?',
+          userId,
+        ),
+        humanThoughts: count(
+          'SELECT COUNT(*) AS count FROM human_thoughts WHERE user_id = ?',
+          userId,
+        ),
+        initiative: count('SELECT COUNT(*) AS count FROM initiative_log WHERE user_id = ?', userId),
+        dmApprovals: count(
+          'SELECT COUNT(*) AS count FROM dm_approvals WHERE target_user_id = ?',
+          userId,
+        ),
+        socialEvents: count(
+          'SELECT COUNT(*) AS count FROM social_events WHERE actor_id = ? OR target_id = ?',
+          userId,
+          userId,
+        ),
+        jobs: count(
+          `SELECT COUNT(*) AS count FROM jobs WHERE json_valid(payload) AND (
+             json_extract(payload, '$.userId') = ?
+             OR json_extract(payload, '$.authorId') = ?
+             OR json_extract(payload, '$.requestedBy') = ?
+           )`,
+          userId,
+          userId,
+          userId,
+        ),
+      };
+
+      // Perfiles sociales, relaciones, compromisos, feedback, bromas,
+      // eventos, iniciativa, aprobaciones DM y estado humano.
+      this.social.deleteProfile(userId);
+
+      result.facts = this.db.prepare('DELETE FROM facts WHERE subject_id = ?').run(userId).changes;
+      result.messages = this.db.prepare('DELETE FROM messages WHERE user_id = ?').run(userId).changes;
+      result.relations = this.db
+        .prepare('DELETE FROM relations WHERE from_user_id = ? OR to_user_id = ?')
+        .run(userId, userId).changes;
+      this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+      this.db
+        .prepare(
+          `DELETE FROM jobs WHERE json_valid(payload) AND (
+             json_extract(payload, '$.userId') = ?
+             OR json_extract(payload, '$.authorId') = ?
+             OR json_extract(payload, '$.requestedBy') = ?
+           )`,
+        )
+        .run(userId, userId, userId);
+      for (const id of factIds) {
+        this.db
+          .prepare("DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?")
+          .run(id);
+      }
+      for (const id of messageIds) {
+        this.db
+          .prepare("DELETE FROM embeddings WHERE owner_type = 'message' AND owner_id = ?")
+          .run(id);
+      }
+      // audit_log se conserva a propósito: es el rastro de seguridad global del
+      // dashboard/bot. El endpoint que invoca este método audita el borrado.
+      return result;
+    });
   }
 
   // -------------------------------------------------------------- relations

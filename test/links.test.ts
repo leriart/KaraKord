@@ -1,5 +1,12 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { extractUrls, fetchLinkPreview, isBlockedIp } from '../src/actions/links.js';
+import {
+  extractUrls,
+  fetchLinkPreview,
+  fetchPublicResource,
+  isBlockedIp,
+} from '../src/actions/links.js';
 
 const PUBLIC_IP = '93.184.216.34';
 
@@ -333,5 +340,186 @@ describe('lectura y metadatos de enlaces', () => {
     expect(result.title).toBe('Final');
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(lookup).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('fetchPublicResource: politica SSRF reutilizable', () => {
+  it('rechaza esquemas no http/https, credenciales y puertos no estandar antes de descargar', async () => {
+    const cases = [
+      'file:///etc/passwd',
+      'data:text/html,<h1>hola</h1>',
+      'ftp://example.com/archivo',
+      'https://usuario:clave@example.com/',
+      'https://example.com:8443/recurso',
+    ];
+    for (const url of cases) {
+      const fetchImpl = vi.fn(async () => htmlResponse('<title>no</title>'));
+      const result = await fetchPublicResource(url, {
+        lookup: publicLookup(),
+        fetchImpl: asFetch(fetchImpl),
+      });
+      expect(result.ok, url).toBe(false);
+      expect(fetchImpl, url).not.toHaveBeenCalled();
+    }
+
+    const allowed = await fetchPublicResource('https://example.com:8443/recurso', {
+      lookup: publicLookup(),
+      fetchImpl: asFetch(vi.fn(async () => htmlResponse('<p>ok</p>'))),
+      allowedPorts: [8443],
+    });
+    expect(allowed.ok).toBe(true);
+  });
+
+  it('bloquea hosts que resuelven a loopback, privadas, link-local o metadata', async () => {
+    for (const address of ['127.0.0.1', '10.1.2.3', '192.168.1.7', '169.254.169.254', '::1', 'fe80::1']) {
+      const fetchImpl = vi.fn(async () => htmlResponse('<title>no</title>'));
+      const result = await fetchPublicResource('https://interno.example/', {
+        lookup: vi.fn(async () => [{ address, family: address.includes(':') ? 6 : 4 }]),
+        fetchImpl: asFetch(fetchImpl),
+      });
+      expect(result.ok, address).toBe(false);
+      expect(result.error, address).toContain('no permitida');
+      expect(fetchImpl, address).not.toHaveBeenCalled();
+    }
+  });
+
+  it('falla cerrado si el DNS no resuelve', async () => {
+    const fetchImpl = vi.fn(async () => htmlResponse('<title>no</title>'));
+    const result = await fetchPublicResource('https://no-existe.example/', {
+      lookup: vi.fn(async () => {
+        throw new Error('ENOTFOUND');
+      }),
+      fetchImpl: asFetch(fetchImpl),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('resolver');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('revalida cada redireccion y corta en metadata sin pedirla', async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).includes('inicio.example')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://169.254.169.254/latest/meta-data/' },
+        });
+      }
+      return htmlResponse('<title>no deberia</title>');
+    });
+    const result = await fetchPublicResource('https://inicio.example/redirige', {
+      lookup: publicLookup(),
+      fetchImpl: asFetch(fetchImpl),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('no permitida');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('bloquea redirecciones a esquemas file/data y limita los saltos', async () => {
+    const fileRedirect = await fetchPublicResource('https://example.com/archivo', {
+      lookup: publicLookup(),
+      fetchImpl: asFetch(
+        vi.fn(async () => new Response(null, { status: 302, headers: { location: 'file:///etc/passwd' } })),
+      ),
+    });
+    expect(fileRedirect.ok).toBe(false);
+    expect(fileRedirect.error).toContain('esquema');
+
+    let calls = 0;
+    const loopFetch = vi.fn(async () => {
+      calls += 1;
+      return new Response(null, { status: 302, headers: { location: `/salto-${calls}` } });
+    });
+    const loop = await fetchPublicResource('https://example.com/inicio', {
+      lookup: publicLookup(),
+      fetchImpl: asFetch(loopFetch),
+      maxRedirects: 1,
+    });
+    expect(loop.ok).toBe(false);
+    expect(loop.error).toContain('demasiadas');
+    expect(loopFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('sigue redirecciones reales contra un servidor local y revalida cada salto', async () => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(request.url ?? '');
+      if (request.url === '/inicio') {
+        response.writeHead(302, { location: 'https://169.254.169.254/latest/meta-data/' });
+        response.end();
+        return;
+      }
+      if (request.url === '/a') {
+        response.writeHead(302, { location: '/b' });
+        response.end();
+        return;
+      }
+      if (request.url === '/b' || request.url === '/final') {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        response.end('<title>Destino</title><p>contenido</p>');
+        return;
+      }
+      response.writeHead(404, { 'content-type': 'text/plain' });
+      response.end('no');
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    // El fetch real va al servidor local; la validacion sigue viendo un host
+    // publico con DNS inyectado, como en un doble de pruebas.
+    const proxyFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const original = new URL(String(input));
+      const target = new URL(original.pathname + original.search, `http://127.0.0.1:${port}`);
+      return fetch(target, init);
+    }) as typeof fetch;
+
+    try {
+      const blocked = await fetchPublicResource('https://public.test/inicio', {
+        lookup: publicLookup(),
+        fetchImpl: proxyFetch,
+        protocols: ['https:'],
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.error).toContain('no permitida');
+      expect(requests).toEqual(['/inicio']);
+
+      const followed = await fetchPublicResource('https://public.test/a', {
+        lookup: publicLookup(),
+        fetchImpl: proxyFetch,
+        protocols: ['https:'],
+      });
+      expect(followed.ok).toBe(true);
+      expect(followed.redirected).toBe(true);
+      expect(followed.url).toBe('https://public.test/b');
+      expect(followed.contentType).toBe('text/html');
+      expect(new TextDecoder().decode(followed.body)).toContain('Destino');
+      expect(requests).toEqual(['/inicio', '/a', '/b']);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
+});
+
+describe('metadatos de imagen seguros', () => {
+  it('descarta og:image cuando el host resuelve a la red privada o es local', async () => {
+    const lookup = vi.fn(async (hostname: string) =>
+      hostname === 'example.com'
+        ? [{ address: PUBLIC_IP, family: 4 }]
+        : [{ address: '10.0.0.7', family: 4 }],
+    );
+    const page = [
+      '<title>Nota</title>',
+      '<meta property="og:image" content="https://interno.example/foto.png" />',
+      '<meta name="twitter:image" content="https://metadata.google.internal/x.png" />',
+    ].join('');
+    const result = await fetchLinkPreview('https://example.com/nota', {
+      lookup,
+      fetchImpl: asFetch(vi.fn(async () => htmlResponse(page))),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.image).toBeUndefined();
   });
 });

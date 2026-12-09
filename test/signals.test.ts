@@ -58,6 +58,37 @@ describe('señales sociales', () => {
     );
   });
 
+  it('usa los minutos actuales al buscar la proxima hora local', () => {
+    const tz = 'America/Mexico_City';
+    const beforeNine = Date.UTC(2026, 11, 8, 14, 45); // 08:45 local
+    expect(estimateDueAt('te aviso a las 9', beforeNine, tz)).toBe(
+      Date.UTC(2026, 11, 8, 15, 0), // 15 minutos después, no 09:45
+    );
+    const afterNine = Date.UTC(2026, 11, 8, 15, 1); // 09:01 local
+    expect(estimateDueAt('te aviso a las 9', afterNine, tz)).toBe(
+      Date.UTC(2026, 11, 9, 15, 0),
+    );
+  });
+
+  it('respeta el horario de verano al calcular la proxima hora local', () => {
+    const tz = 'America/New_York';
+    // 7 de marzo de 2026, 23:30 EST -> el día siguiente empieza el DST.
+    const springForward = Date.UTC(2026, 2, 8, 4, 30);
+    expect(estimateDueAt('te aviso a las 9', springForward, tz)).toBe(
+      Date.UTC(2026, 2, 8, 13, 0), // 09:00 EDT
+    );
+    // 1 de noviembre de 2026, 00:30 EDT -> ese día termina el DST.
+    const fallBack = Date.UTC(2026, 10, 1, 4, 30);
+    expect(estimateDueAt('te aviso a las 9', fallBack, tz)).toBe(
+      Date.UTC(2026, 10, 1, 14, 0), // 09:00 EST
+    );
+  });
+
+  it('distingue mañana de pasado mañana', () => {
+    expect(estimateDueAt('te aviso mañana', NOW)).toBe(NOW + 86_400_000);
+    expect(estimateDueAt('te aviso pasado mañana', NOW)).toBe(NOW + 2 * 86_400_000);
+  });
+
   it('detecta promesas de continuar la charla', () => {
     for (const phrase of [
       'te escribo luego con lo que me digas',
