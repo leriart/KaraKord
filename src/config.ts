@@ -202,6 +202,8 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_LOCAL_CHROMA_MODEL: z.string().default('split_files/diffusion_models/Chroma1-HD-fp8mixed.safetensors'),
   KARAKORD_IMAGE_SIGNATURE: z.string().default(''),
   KARAKORD_IMAGE_VISION_PROMPTS: boolFromEnv.default(true),
+  // Con el modelo 9B la referencia aporta estilo sin copiar la imagen.
+  KARAKORD_IMAGE_FLUX2_REFERENCES: boolFromEnv.default(true),
   KARAKORD_IMAGE_NEGATIVE_PROMPT: z.string().default(
     'manos deformes, dedos de más, dedos de menos, pies deformes, anatomía incorrecta, texto, marca de agua, firma, baja calidad, borroso',
   ),
@@ -385,6 +387,7 @@ export interface ImageConfig {
   readonly signature: string;
   readonly stylePrompt: string;
   readonly visionPrompts: boolean;
+  readonly flux2References: boolean;
   readonly negativePrompt: string;
   readonly signatureSize: number;
   readonly signatureOpacity: number;
@@ -718,6 +721,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       signature: raw.KARAKORD_IMAGE_SIGNATURE,
       stylePrompt: raw.KARAKORD_IMAGE_STYLE_PROMPT,
       visionPrompts: raw.KARAKORD_IMAGE_VISION_PROMPTS,
+      flux2References: raw.KARAKORD_IMAGE_FLUX2_REFERENCES,
       negativePrompt: raw.KARAKORD_IMAGE_NEGATIVE_PROMPT,
       signatureSize: raw.KARAKORD_IMAGE_SIGNATURE_SIZE,
       signatureOpacity: raw.KARAKORD_IMAGE_SIGNATURE_OPACITY,

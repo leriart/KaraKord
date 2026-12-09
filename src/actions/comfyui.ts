@@ -54,9 +54,10 @@ export class ComfyUiClient {
     // Se decide el motor antes de subir nada: si el motor elegido no usa
     // referencias, subirlas sería tiempo perdido.
     const engine = references.length > 0 ? config.localEngineWithRefs : config.localEngine;
-    // FLUX.2 con ReferenceLatent copia la imagen de referencia (similitud 0.89
-    // medida), así que se le pasa el estilo por prompt y no por latent.
-    const usesReferences = engine !== 'flux2';
+    // Con el 9B, ReferenceLatent transfiere estilo sin copiar (similitud 0.05
+    // medida y 99.6% de píxeles distintos). Con el 4B sí copiaba (0.89), así
+    // que la referencia se controla por configuración.
+    const usesReferences = engine !== 'flux2' || config.flux2References;
     const uploaded: string[] = [];
     for (const reference of usesReferences ? references.slice(0, config.localMaxReferences) : []) {
       try {
