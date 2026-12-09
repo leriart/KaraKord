@@ -46,14 +46,18 @@ export class ComfyUiClient {
    * referencia, que es lo que transfiere el estilo real (línea, paleta,
    * proporciones) en vez de solo describirlo en el texto.
    */
-  async generate(prompt: string, references: LocalReference[] = []): Promise<LocalImageResult> {
+  async generate(
+    prompt: string,
+    references: LocalReference[] = [],
+    engineOverride?: 'flux2' | 'sdxl' | 'kontext' | 'qwen',
+  ): Promise<LocalImageResult> {
     const config = this.getConfig();
     if (!config.localEnabled) throw new Error('generación local desactivada');
     const base = config.localUrl.replace(/\/+$/, '');
 
     // Se decide el motor antes de subir nada: si el motor elegido no usa
     // referencias, subirlas sería tiempo perdido.
-    const engine = references.length > 0 ? config.localEngineWithRefs : config.localEngine;
+    const engine = engineOverride ?? (references.length > 0 ? config.localEngineWithRefs : config.localEngine);
     // Con el 9B, ReferenceLatent transfiere estilo sin copiar (similitud 0.05
     // medida y 99.6% de píxeles distintos). Con el 4B sí copiaba (0.89), así
     // que la referencia se controla por configuración.

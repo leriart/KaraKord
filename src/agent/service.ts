@@ -298,7 +298,14 @@ export class AgentService implements AgentToolPort {
    * solo para pedidos explícitos del owner, porque el modelo se niega por
    * alineamiento aunque la herramienta sí pueda hacerlo.
    */
-  forceDraw(input: { prompt: string; channelId: string; userId: string; guildId?: string }): ImageJob | null {
+  forceDraw(input: {
+    prompt: string;
+    channelId: string;
+    userId: string;
+    guildId?: string;
+    /** Contenido adulto: se usa SDXL, que no evita la desnudez como FLUX.2. */
+    nsfw?: boolean;
+  }): ImageJob | null {
     if (!this.deps.image) return null;
     return this.deps.image.startJob({
       prompt: input.prompt,
@@ -310,6 +317,7 @@ export class AgentService implements AgentToolPort {
       force: true,
       // Y la entrega no depende de que el modelo decida enviarla.
       autoDeliver: true,
+      ...(input.nsfw ? { engineOverride: 'sdxl' as const } : {}),
     });
   }
 

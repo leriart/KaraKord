@@ -493,6 +493,7 @@ export async function handleMessageCreate(
         prompt: promptFinal.slice(0, 1_200),
         channelId: message.channelId,
         userId: ownerId,
+        nsfw: avanzado.nsfw,
       });
       if (job) {
         const resumen = [

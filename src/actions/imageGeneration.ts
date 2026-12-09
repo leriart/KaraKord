@@ -40,6 +40,8 @@ export interface ImageGenerationRequest {
   caption?: string;
   /** Entregar el resultado sin pasar por el modelo de texto. */
   autoDeliver?: boolean;
+  /** Forzar un motor concreto (p. ej. SDXL para contenido adulto). */
+  engineOverride?: 'flux2' | 'sdxl' | 'kontext' | 'qwen';
 }
 
 export interface ImageGenerationResult {
@@ -276,7 +278,7 @@ export class ImageGenerationService {
     }
     const fullPrompt = this.buildPrompt(finalPrompt, Boolean(parent), references.length);
     const { data, model } = config.localEnabled
-      ? await this.requestLocal(config, fullPrompt, references)
+      ? await this.requestLocal(config, fullPrompt, references, input.engineOverride)
       : await this.requestImage(config, fullPrompt, references);
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);
@@ -360,6 +362,7 @@ export class ImageGenerationService {
     config: ImageConfig,
     prompt: string,
     references: Array<{ mime: string; base64: string }>,
+    engineOverride?: 'flux2' | 'sdxl' | 'kontext' | 'qwen',
   ): Promise<{ data: { bytes: Buffer; contentType: string; url?: string }; model: string }> {
     const client = new ComfyUiClient(() => config, { logger: this.deps.logger, fetchImpl: this.fetchImpl });
     // Las referencias se mandan de verdad a ComfyUI (IPAdapter), no solo
@@ -367,6 +370,7 @@ export class ImageGenerationService {
     const result = await client.generate(
       prompt,
       references.map((reference) => ({ mime: reference.mime, base64: reference.base64 })),
+      engineOverride,
     );
     const engine = config.localEngine;
     this.deps.logger.info(
