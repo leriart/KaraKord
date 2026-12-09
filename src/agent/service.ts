@@ -2429,6 +2429,14 @@ export class AgentService implements AgentToolPort {
         if (event.autonomous) {
           return { kind: 'read', value: { error: 'no puedes dibujar por iniciativa propia' } };
         }
+        // Un pulso programado (incluido el aviso de «dibujo listo») no puede
+        // encargar otra generación: así no se duplican los dibujos.
+        if (event.type === 'scheduled') {
+          return {
+            kind: 'read',
+            value: { error: 'no encargues dibujos en un pulso automático; solo responde o entrega uno existente' },
+          };
+        }
         const owners = settings.access.ownerUsers;
         const isOwner = Boolean(
           event.userId &&

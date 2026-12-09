@@ -549,7 +549,8 @@ async function main(): Promise<void> {
         channelId: job.channelId,
         userId: job.requestedBy,
         goal:
-          `${describe} Decide si es buen momento para entregarlo con send_image. ` +
+          `${describe} NO vuelvas a dibujar ni pidas correcciones: este aviso es solo para entregar. ` +
+          'Decide si es buen momento y usa send_image con ese imageId. ' +
           'Si estás en medio de una conversación o interrumpiría a alguien, espera y entregalo luego. ' +
           (job.status === 'done' && job.result ? `imageId=${job.result.id}` : 'No hay imagen que entregar.'),
         reason: 'dibujo terminado',
