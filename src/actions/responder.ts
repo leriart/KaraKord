@@ -103,6 +103,14 @@ export interface ResponseDeps {
   tools?: AgentToolPort;
   /** Estado humano persistente para que el modelo lo use. */
   humanState?: HumanStateService;
+  /** Bloque de contexto de vida propia (ánimo, rutina, vínculos, actividades). */
+  lifeContext?: (input: {
+    guildId?: string;
+    channelId: string;
+    userId: string;
+    isDm: boolean;
+    text: string;
+  }) => string;
   sessionPrefix?: string;
   onProposal?: (manifest: unknown, source: { userId: string; channelId: string; guildId?: string }) => void;
 }
@@ -761,6 +769,15 @@ export class ResponseService {
         }
       }
       if (catalog.length > 0) systemMessage.content += '\n' + catalog.join(' ');
+    }
+
+    if (systemMessage && this.deps.lifeContext && personalMemoryAllowed) {
+      try {
+        const life = this.deps.lifeContext({ guildId, channelId, userId: authorId, isDm: isDM, text: content });
+        if (life) systemMessage.content += '\n\n' + life;
+      } catch (error) {
+        this.deps.logger.debug({ err: error }, 'No se pudo armar el contexto de vida');
+      }
     }
 
     if (systemMessage && humanState && nativeTools.length > 0) {

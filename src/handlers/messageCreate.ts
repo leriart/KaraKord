@@ -87,6 +87,10 @@ export interface HandlerDeps {
   brain: Brain;
   /** Cerebro especializado para decidir participación; si falta, usa `brain`. */
   judgeBrain?: Brain;
+  /** Cerebro para extraer recuerdos; si falta, usa `brain`. */
+  extractionBrain?: Brain;
+  /** Vínculos (bromas, apodos): se purgan cuando alguien pide que lo olviden. */
+  bonds?: { purgeUser(userId: string, guildId?: string): number };
   memory: MemoryStore;
   social?: SocialMemory;
   settings: SettingsService;
@@ -2024,7 +2028,7 @@ async function extractFactsWithBrain(
 ): Promise<void> {
   const guildKey = isDM ? '' : (message.guildId ?? '');
   if (deps.social && !deps.social.canRemember(message.author.id, guildKey)) return;
-  const brain = deps.brain;
+  const brain = deps.extractionBrain ?? deps.brain;
   const reply = await brain.chat({
     sessionKey: `karakord:factextract:${message.author.id}:${message.channelId}`,
     messages: [

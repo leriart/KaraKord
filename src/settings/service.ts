@@ -577,6 +577,30 @@ export class SettingsService {
     return parsed;
   }
 
+  /**
+   * Sustituye el estado completo. Solo para operaciones que deben quitar
+   * claves de un registro (p. ej. desconectar un proveedor), algo que `update`
+   * no puede hacer porque mezcla en vez de reemplazar.
+   */
+  replace(next: RuntimeSettings, actor = 'system', ip?: string, detail?: unknown): RuntimeSettings {
+    const parsed = runtimeSettingsSchema.parse(next);
+    this.db
+      .prepare(
+        `INSERT INTO settings(key, value, updated_at) VALUES ('runtime', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(JSON.stringify(parsed), Date.now());
+    this.cache = { value: parsed, at: Date.now() };
+    this.memory?.audit({
+      actor,
+      action: 'settings.replace',
+      target: 'runtime',
+      detail: redactSecrets(detail ?? {}),
+      ip,
+    });
+    return parsed;
+  }
+
   reset(actor = 'system', ip?: string): RuntimeSettings {
     this.db.prepare('DELETE FROM settings WHERE key = ?').run('runtime');
     this.cache = null;

@@ -3,18 +3,22 @@ import type { SecretStore } from '../security/secrets.js';
 import type { SettingsService } from '../settings/service.js';
 import { sha256 } from '../util/text.js';
 import { AnthropicBrain } from './anthropic.js';
+import { CopilotBrain } from './copilot.js';
 import { OpenClawBrain } from './openclaw.js';
+import { resolveConnection, type BrainRole, type ResolvedConnection } from './roles.js';
 import type { Brain, BrainReply, ChatRequest } from './types.js';
+
+export type { BrainRole };
 
 /**
  * Enrutador de IA: construye el cliente a partir de la configuracion viva del
- * dashboard. Cambiar provider/modelo/base URL/API key no requiere reiniciar.
+ * dashboard. Cambiar rol, proveedor, modelo, base URL o clave no requiere
+ * reiniciar.
  *
- * Cada instancia tiene un rol fijo: `reply` redacta las respuestas y `judge`
- * decide si participar. Ambos pueden compartir conexion o usar `judgeAi`.
+ * Cada rol (`reply`, `judge`, `agent`, `vision`, `voice`, `summary`,
+ * `extraction`) puede asignarse a un proveedor del catalogo. Si no lo esta,
+ * hereda la conexion antigua (`connections.ai`, o `judgeAi` para el juez).
  */
-export type BrainRole = 'reply' | 'judge';
-
 export class BrainRouter implements Brain {
   private current: { fingerprint: string; brain: Brain } | null = null;
 
@@ -26,98 +30,122 @@ export class BrainRouter implements Brain {
   ) {}
 
   private resolve(): Brain {
-    const connections = this.settings.get().connections;
-    const useJudge = this.role === 'judge' && connections.useSeparateJudge;
-    const ai = useJudge ? connections.judgeAi : connections.ai;
-    const secretKey = this.safeSecret(useJudge ? 'judgeAi.apiKey' : 'ai.apiKey');
-    const apiKey =
-      secretKey ??
-      (ai.provider === 'openclaw' ? this.config.karakord.gatewayToken : this.config.ai.apiKey);
-    const fingerprint = sha256(
+    const connection = resolveConnection(this.settings.get(), this.role);
+    const apiKey = this.apiKeyFor(connection);
+    const fingerprint = this.fingerprint(connection, apiKey);
+    if (this.current?.fingerprint === fingerprint) return this.current.brain;
+
+    const brain = this.build(connection, apiKey);
+    this.current = { fingerprint, brain };
+    return brain;
+  }
+
+  private apiKeyFor(connection: ResolvedConnection): string | undefined {
+    const secret = this.safeSecret(connection.secretName);
+    if (secret) return secret;
+    // Solo la conexion heredada mantiene el fallback historico a .env. Un rol
+    // con proveedor propio no debe reutilizar la clave de otro proveedor.
+    if (connection.source === 'legacy') {
+      return connection.api === 'openclaw'
+        ? this.config.karakord.gatewayToken
+        : this.config.ai.apiKey;
+    }
+    return undefined;
+  }
+
+  private fingerprint(connection: ResolvedConnection, apiKey: string | undefined): string {
+    return sha256(
       JSON.stringify({
         role: this.role,
-        useJudge,
-        provider: ai.provider,
-        baseUrl: ai.baseUrl,
-        model: ai.model,
-        agentId: ai.agentId,
-        timeoutMs: ai.timeoutMs,
-        maxRetries: ai.maxRetries,
-        streaming: ai.streaming,
-        temperature: ai.temperature,
-        topP: ai.topP,
-        frequencyPenalty: ai.frequencyPenalty,
-        presencePenalty: ai.presencePenalty,
-        stop: ai.stop,
-        seed: ai.seed,
-        maxTokens: ai.maxTokens,
+        source: connection.source,
+        providerId: connection.providerId,
+        api: connection.api,
+        baseUrl: connection.baseUrl,
+        model: connection.model,
+        params: connection.params,
         key: apiKey ? sha256(apiKey) : '',
       }),
     );
-    if (this.current?.fingerprint === fingerprint) return this.current.brain;
+  }
 
-    let brain: Brain;
-    if (ai.provider === 'anthropic') {
-      brain = new AnthropicBrain({
-        baseUrl: ai.baseUrl || 'https://api.anthropic.com',
+  private build(connection: ResolvedConnection, apiKey: string | undefined): Brain {
+    const params = connection.params;
+
+    if (connection.api === 'anthropic') {
+      return new AnthropicBrain({
+        baseUrl: connection.baseUrl || 'https://api.anthropic.com',
         apiKey,
-        model: ai.model,
-        timeoutMs: ai.timeoutMs,
-        maxRetries: ai.maxRetries,
-        streamEnabled: ai.streaming,
-        maxTokens: ai.maxTokens,
-        temperature: ai.temperature,
+        model: connection.model,
+        timeoutMs: params.timeoutMs,
+        maxRetries: params.maxRetries,
+        streamEnabled: params.streaming,
+        maxTokens: params.maxTokens,
+        temperature: params.temperature,
         maxConcurrent: this.config.karakord.maxConcurrentBrain,
       });
-    } else if (ai.provider === 'openclaw') {
-      brain = new OpenClawBrain({
-        baseUrl: ai.baseUrl || this.config.karakord.gatewayUrl,
+    }
+
+    if (connection.api === 'openclaw') {
+      return new OpenClawBrain({
+        baseUrl: connection.baseUrl || this.config.karakord.gatewayUrl,
         token: apiKey,
-        agentId: ai.agentId,
-        model: ai.model || `openclaw/${ai.agentId}`,
-        timeoutMs: ai.timeoutMs,
-        maxRetries: ai.maxRetries,
+        agentId: params.agentId,
+        model: connection.model || `openclaw/${params.agentId}`,
+        timeoutMs: params.timeoutMs,
+        maxRetries: params.maxRetries,
         retryBaseMs: this.config.karakord.gatewayRetryBaseMs,
         maxConcurrent: this.config.karakord.maxConcurrentBrain,
-        streamEnabled: ai.streaming,
-        temperature: ai.temperature,
-        topP: ai.topP,
-        frequencyPenalty: ai.frequencyPenalty,
-        presencePenalty: ai.presencePenalty,
-        stop: ai.stop,
-        seed: ai.seed,
-        maxTokens: ai.maxTokens,
+        streamEnabled: params.streaming,
+        temperature: params.temperature,
+        topP: params.topP,
+        frequencyPenalty: params.frequencyPenalty,
+        presencePenalty: params.presencePenalty,
+        stop: params.stop,
+        seed: params.seed,
+        maxTokens: params.maxTokens,
         healthPath: '/health',
         providerName: 'openclaw',
       });
-    } else {
-      const base = (ai.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-      brain = new OpenClawBrain({
-        baseUrl: base,
-        token: apiKey,
-        agentId: ai.agentId,
-        model: ai.model,
-        timeoutMs: ai.timeoutMs,
-        maxRetries: ai.maxRetries,
-        retryBaseMs: this.config.karakord.gatewayRetryBaseMs,
+    }
+
+    if (connection.api === 'copilot') {
+      return new CopilotBrain({
+        githubToken: apiKey ?? '',
+        model: connection.model,
+        baseUrl: connection.baseUrl || undefined,
+        timeoutMs: params.timeoutMs,
+        maxRetries: params.maxRetries,
+        maxTokens: params.maxTokens,
+        temperature: params.temperature,
+        streamEnabled: params.streaming,
         maxConcurrent: this.config.karakord.maxConcurrentBrain,
-        streamEnabled: ai.streaming,
-        temperature: ai.temperature,
-        topP: ai.topP,
-        frequencyPenalty: ai.frequencyPenalty,
-        presencePenalty: ai.presencePenalty,
-        stop: ai.stop,
-        seed: ai.seed,
-        maxTokens: ai.maxTokens,
-        openclawHeaders: false,
-        sessionHeader: false,
-        requireToken: false,
-        healthPath: base.endsWith('/v1') ? '/models' : '/v1/models',
-        providerName: 'openai-compatible',
       });
     }
-    this.current = { fingerprint, brain };
-    return brain;
+
+    const base = (connection.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    return new OpenClawBrain({
+      baseUrl: base,
+      token: apiKey,
+      agentId: params.agentId,
+      model: connection.model,
+      timeoutMs: params.timeoutMs,
+      maxRetries: params.maxRetries,
+      retryBaseMs: this.config.karakord.gatewayRetryBaseMs,
+      maxConcurrent: this.config.karakord.maxConcurrentBrain,
+      streamEnabled: params.streaming,
+      temperature: params.temperature,
+      topP: params.topP,
+      frequencyPenalty: params.frequencyPenalty,
+      presencePenalty: params.presencePenalty,
+      stop: params.stop,
+      seed: params.seed,
+      maxTokens: params.maxTokens,
+      openclawHeaders: false,
+      sessionHeader: false,
+      requireToken: false,
+      healthPath: base.endsWith('/v1') ? '/models' : '/v1/models',
+      providerName: 'openai-compatible',
+    });
   }
 
   private safeSecret(name: string): string | undefined {
@@ -126,6 +154,17 @@ export class BrainRouter implements Brain {
     } catch {
       return undefined;
     }
+  }
+
+  /** Diagnostico sin secretos: que conexion resolveria el rol ahora mismo. */
+  describe(): { role: BrainRole; source: 'role' | 'legacy'; providerId: string; model: string } {
+    const connection = resolveConnection(this.settings.get(), this.role);
+    return {
+      role: this.role,
+      source: connection.source,
+      providerId: connection.providerId,
+      model: connection.model,
+    };
   }
 
   async chat(request: ChatRequest): Promise<BrainReply> {

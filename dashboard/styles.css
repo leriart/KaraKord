@@ -2957,6 +2957,259 @@ textarea.tall {
   font-size: 11.5px;
 }
 
+/* ------------------------------------------------------ modelos por tarea */
+.grid.roles {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.role-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.role-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.role-desc {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.role-fields {
+  display: grid;
+  gap: 10px;
+}
+
+.role-card .field {
+  margin-bottom: 0;
+}
+
+.role-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+
+.role-result {
+  min-height: 1.2em;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.role-result.ok,
+.provider-result.ok {
+  color: var(--md-sys-color-success);
+}
+
+.role-result.error,
+.provider-result.error {
+  color: var(--md-sys-color-error);
+}
+
+.role-save-row {
+  margin-top: 16px;
+}
+
+.grid.providers {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+
+.provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.provider-card[hidden] {
+  display: none;
+}
+
+.provider-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.provider-title {
+  min-width: 0;
+}
+
+.provider-title h3 {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.provider-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.provider-note {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.provider-details {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 60%, transparent);
+}
+
+.provider-details summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  cursor: pointer;
+  color: var(--md-sys-color-primary);
+  font-size: 12px;
+  font-weight: 700;
+  list-style: none;
+}
+
+.provider-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.provider-details summary::before {
+  content: "›";
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+
+.provider-details[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.provider-form {
+  margin-top: 8px;
+}
+
+.provider-form .field {
+  margin-bottom: 10px;
+}
+
+.provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.provider-link {
+  text-decoration: none;
+}
+
+.provider-result {
+  display: block;
+  min-height: 1.2em;
+  margin-top: 8px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.provider-search {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.provider-search input {
+  min-width: 0;
+}
+
+/* ------------------------------------------------------- GitHub Copilot */
+.copilot-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.copilot-head h2 {
+  margin: 0 0 4px;
+}
+
+.copilot-code-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+
+.copilot-code {
+  display: inline-block;
+  padding: 10px 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-size: clamp(20px, 4vw, 28px);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  overflow-wrap: anywhere;
+}
+
+.copilot-help {
+  margin: 0 0 6px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.copilot-help a {
+  color: var(--md-sys-color-primary);
+}
+
+.copilot-status {
+  min-height: 1.2em;
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11.5px;
+}
+
+.copilot-status[data-tone="ok"] {
+  color: var(--md-sys-color-success);
+}
+
+.copilot-status[data-tone="error"] {
+  color: var(--md-sys-color-error);
+}
+
+.copilot-flow {
+  margin-top: 12px;
+}
+
+.copilot-flow[hidden] {
+  display: none;
+}
+
+
 /* ----------------------------------------------------------------- filtros */
 .filters {
   display: flex;
@@ -2978,6 +3231,11 @@ textarea.tall {
   min-width: 180px;
   flex: 0 1 240px;
   border-radius: var(--md-sys-shape-corner-full);
+}
+
+.filters .provider-search input {
+  width: 100%;
+  min-width: 0;
 }
 
 /* ---------------------------------------------------------------- galería */

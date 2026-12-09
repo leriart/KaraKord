@@ -84,6 +84,8 @@ export function purgeUserMemory(
       memoryConsent: false,
     });
   }
+  if (options.isDM) deps.bonds?.purgeUser(options.userId);
+  else deps.bonds?.purgeUser(options.userId, guildKey);
   deps.memory.setUserNotes(options.userId, '');
   for (const fact of deps.memory.listFacts({ userId: options.userId, limit: 1_000 })) {
     deps.memory.deleteFact(fact.id, options.userId);

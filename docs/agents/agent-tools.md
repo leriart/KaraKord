@@ -125,6 +125,20 @@ permisos y delega.
 
 Con `behavior.paused` activo el agente no ejecuta ningún turno.
 
+### Vida propia, vínculos y actividades
+
+Lógica en `src/agent/lifeTools.ts`. Cada herramienta exige
+`humanity.life.enabled` y su bandera (`bonds`, `opinions`, `emotions`,
+`routine`, `activities`).
+
+| Herramienta | Uso |
+| --- | --- |
+| `remember_bond` / `recall_bonds` / `forget_bond` | Bromas internas, apodos, momentos y rituales; respetan consentimiento y no cruzan servidores ni MD |
+| `get_opinion` / `set_opinion` | Postura propia en temas ligeros; rechaza temas sensibles |
+| `get_mood` | Ánimo actual y su causa |
+| `note_life_event` | Apuntar en el diario algo que hizo de verdad (no disponible en MD) |
+| `start_activity` / `update_activity` / `list_activities` / `close_activity` | Juegos, retos y planes del servidor (máx. 5 abiertos) |
+
 ### Medios e imágenes
 
 | Herramienta | Uso |

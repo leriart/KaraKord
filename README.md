@@ -144,6 +144,20 @@ Además de las herramientas de Discord, el agente tiene un estado humano persist
 | `repair_moment` | Registrar una incomodidad y repararla sin insistir. |
 | `voice_backchannel` | Acompañar en llamada con un «mmm», «claro», una risa o un suspiro. |
 
+### Vida propia y comunidad
+
+| Herramienta | Uso |
+| --- | --- |
+| `read_channel` / `get_message` / `who_is` / `server_info` / `list_events` | Enterarse de lo que pasa en el servidor como cualquier miembro. |
+| `edit_own_message` / `delete_own_message` | Corregir o retirar un mensaje propio. |
+| `set_reminder` / `list_commitments` / `complete_commitment` | Recordatorios y pendientes. |
+| `remember_bond` / `recall_bonds` / `forget_bond` | Bromas internas, apodos y momentos compartidos. |
+| `get_opinion` / `set_opinion` / `get_mood` | Posturas propias en temas ligeros y ánimo del momento. |
+| `note_life_event` | Diario de cosas que hizo de verdad. |
+| `start_activity` / `update_activity` / `list_activities` / `close_activity` | Juegos, retos y planes del servidor. |
+
+Límites: no inventa una vida humana y reconoce que es un bot si se lo preguntan; no fija postura en política, religión, salud, dinero, temas legales ni sobre personas concretas; el ánimo solo matiza el tono; lo dicho por MD no sale en canales, y «olvídame» borra también los vínculos.
+
 ## Dashboard
 
 El panel incluye:
@@ -238,6 +252,12 @@ Toda la configuración vive en `.env` y en el dashboard. Las claves principales:
 
 Consulta `.env.example` para la lista completa y los valores por defecto.
 
+### Un modelo para cada tarea
+
+En la pestaña **Modelos** del dashboard se conectan proveedores (DeepSeek, OpenAI, Anthropic, Google, xAI, Mistral, Groq, OpenRouter, Together, Fireworks, Cerebras, Perplexity, Cohere, Moonshot, MiniMax, Z.ai, Alibaba, NVIDIA, Hugging Face, Azure OpenAI, Ollama, LM Studio, OpenClaw y GitHub Copilot) y se asigna un modelo a cada tarea: conversar, decidir si participa, agente, ver imágenes, voz, resúmenes, extraer recuerdos y generar imágenes. Una tarea sin modelo asignado hereda la conexión principal.
+
+GitHub Copilot se conecta con un código de dispositivo y usa la suscripción personal del owner. No es una API pública para bots: GitHub podría considerarlo fuera de sus términos. No genera imágenes.
+
 ## Despliegue
 
 ### Docker
@@ -267,6 +287,8 @@ ssh -L 8787:127.0.0.1:8787 usuario@vps
 ```
 
 O un proxy inverso con TLS, autenticación y allowlist de IPs.
+
+Para Android hay una app en [`android/`](android/README.md) que abre el túnel SSH, verifica la huella del servidor, guarda las credenciales cifradas y muestra el panel. El APK se publica con el workflow manual **Android release**.
 
 ## Seguridad y privacidad
 

@@ -66,6 +66,41 @@ describe('dashboard UI', () => {
     expect(css).toContain('.status-pill.paused');
   });
 
+  it('incluye la pestaña Modelos con roles, proveedores y GitHub Copilot', () => {
+    const app = read('dashboard/app.js');
+    expect(app).toContain("['models', 'Modelos']");
+    expect(app).toContain('renderModels');
+    expect(app).toMatch(/case 'models': await renderModels\(main\)/);
+    for (const route of ['/api/providers', '/api/model-roles', '/device/start', '/device/poll']) {
+      expect(app).toContain(route);
+    }
+    expect(app).toContain("id === 'models'");
+  });
+
+  it('define las ocho tareas de modelo', () => {
+    const app = read('dashboard/app.js');
+    const tasks = [
+      ['reply', 'Conversar'],
+      ['judge', 'Decidir si participa'],
+      ['agent', 'Agente y herramientas'],
+      ['vision', 'Ver imágenes'],
+      ['voice', 'Hablar en voz'],
+      ['summary', 'Resúmenes y memoria'],
+      ['extraction', 'Extraer recuerdos'],
+      ['image', 'Generar imágenes'],
+    ];
+    for (const [id, label] of tasks) {
+      expect(app).toContain(`['${id}', '${label}'`);
+    }
+  });
+
+  it('protege las API keys y los enlaces externos', () => {
+    const app = read('dashboard/app.js');
+    expect(app).toContain('data-form="provider-save"');
+    expect(app).toContain('name="apiKey" type="password" autocomplete="off"');
+    expect(app).toContain('target="_blank" rel="noopener noreferrer"');
+  });
+
   it('no añade atributos style en línea nuevos', () => {
     const app = read('dashboard/app.js');
     const total = (app.match(/style="/g) ?? []).length;

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KaraKord</string>
+    <string name="notification_channel_name">Túnel SSH</string>
+    <string name="notification_channel_description">Notificación permanente mientras el túnel SSH está abierto.</string>
+    <string name="notification_disconnect">Desconectar</string>
+</resources>

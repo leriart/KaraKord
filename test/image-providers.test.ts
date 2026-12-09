@@ -1,0 +1,480 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  ImageProviderError,
+  generateCloudImage,
+  imageApiStyleFor,
+  imageStyleAcceptsReferences,
+  type CloudImageTarget,
+} from '../src/actions/imageProviders.js';
+import { ImageGenerationService } from '../src/actions/imageGeneration.js';
+import type { ImageConfig } from '../src/config.js';
+import type { Logger } from '../src/logger.js';
+
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02, 0x03,
+]);
+const PNG_B64 = PNG_BYTES.toString('base64');
+const PNG_DATA_URL = `data:image/png;base64,${PNG_B64}`;
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'karakord-images-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function captureFetch(
+  handler: (url: string, init: RequestInit | undefined) => Response | Promise<Response>,
+): { calls: Array<{ url: string; init?: RequestInit }>; fetchImpl: typeof fetch } {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const fetchImpl = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push({ url, ...(init ? { init } : {}) });
+    return handler(url, init);
+  }) as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+function bodyOf(init: RequestInit | undefined): Record<string, unknown> {
+  return JSON.parse(String(init?.body)) as Record<string, unknown>;
+}
+
+function headersOf(init: RequestInit | undefined): Record<string, string> {
+  return (init?.headers ?? {}) as Record<string, string>;
+}
+
+function silentLogger(): Logger {
+  const noop = (): void => undefined;
+  return {
+    trace: noop,
+    debug: noop,
+    info: noop,
+    warn: noop,
+    error: noop,
+    fatal: noop,
+    child: () => silentLogger(),
+  } as unknown as Logger;
+}
+
+function imageConfig(overrides: Partial<ImageConfig> = {}): ImageConfig {
+  return {
+    enabled: false,
+    apiUrl: 'https://classic.example/v1/chat/completions',
+    model: 'classic-model',
+    fallbackModels: [],
+    styleReferences: [],
+    outputDir: '/tmp/no-usado',
+    maxCorrections: 3,
+    timeoutMs: 1_000,
+    localEnabled: false,
+    localConcurrency: 1,
+    visionPrompts: false,
+    ...overrides,
+  } as unknown as ImageConfig;
+}
+
+const openAiTarget: CloudImageTarget = {
+  providerId: 'openai',
+  baseUrl: 'https://api.example/v1',
+  apiKey: 'sk-secret',
+  model: 'gpt-image-1',
+};
+
+describe('imageApiStyleFor', () => {
+  it('asigna chat a OpenRouter y native/propietario a Google', () => {
+    expect(imageApiStyleFor('openai', 'gpt-image-1')).toBe('openai-images');
+    expect(imageApiStyleFor('xai', 'grok-2-image')).toBe('openai-images');
+    expect(imageApiStyleFor('together', 'flux-schnell')).toBe('openai-images');
+    expect(imageApiStyleFor('google', 'gemini-2.5-flash-image')).toBe('gemini');
+    expect(imageApiStyleFor('OpenRouter', 'google/gemini-2.5-flash-image')).toBe(
+      'openrouter-chat',
+    );
+  });
+
+  it('solo admite referencias donde la API real las acepta', () => {
+    expect(imageStyleAcceptsReferences('openai-images', 'gpt-image-1')).toBe(false);
+    expect(imageStyleAcceptsReferences('gemini', 'gemini-2.5-flash-image')).toBe(true);
+    expect(imageStyleAcceptsReferences('gemini', 'models/imagen-4.0-generate-001')).toBe(false);
+    expect(imageStyleAcceptsReferences('openrouter-chat')).toBe(true);
+  });
+});
+
+describe('generateCloudImage · openai-images', () => {
+  it('arma /images/generations y decodifica data[0].b64_json', async () => {
+    const { calls, fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+
+    const result = await generateCloudImage(openAiTarget, {
+      prompt: 'un gato',
+      size: '1024x1024',
+      fetchImpl,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('https://api.example/v1/images/generations');
+    expect(calls[0]?.url).not.toContain('sk-secret');
+    expect(headersOf(calls[0]?.init).authorization).toBe('Bearer sk-secret');
+    expect(bodyOf(calls[0]?.init)).toEqual({
+      model: 'gpt-image-1',
+      prompt: 'un gato',
+      n: 1,
+      size: '1024x1024',
+    });
+    expect(result.model).toBe('gpt-image-1');
+    expect(result.mime).toBe('image/png');
+    expect(result.data.equals(PNG_BYTES)).toBe(true);
+  });
+
+  it('acepta data[0].url cuando es una data URL', async () => {
+    const { fetchImpl } = captureFetch(() => jsonResponse({ data: [{ url: PNG_DATA_URL }] }));
+    const result = await generateCloudImage(openAiTarget, { prompt: 'x', fetchImpl });
+    expect(result.mime).toBe('image/png');
+    expect(result.data.equals(PNG_BYTES)).toBe(true);
+  });
+});
+
+describe('generateCloudImage · gemini', () => {
+  it('usa generateContent nativo con clave en cabecera e inlineData', async () => {
+    const { calls, fetchImpl } = captureFetch(() =>
+      jsonResponse({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: 'aquí está' }, { inlineData: { mimeType: 'image/png', data: PNG_B64 } }],
+            },
+          },
+        ],
+      }),
+    );
+
+    const result = await generateCloudImage(
+      {
+        providerId: 'google',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: 'g-key',
+        model: 'gemini-2.5-flash-image',
+      },
+      {
+        prompt: 'un paisaje',
+        references: [{ mime: 'image/jpeg', base64: 'Zm9v' }],
+        fetchImpl,
+      },
+    );
+
+    expect(calls[0]?.url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent',
+    );
+    const headers = headersOf(calls[0]?.init);
+    expect(headers['x-goog-api-key']).toBe('g-key');
+    expect(headers.authorization).toBeUndefined();
+    expect(calls[0]?.url).not.toContain('g-key');
+
+    const body = bodyOf(calls[0]?.init);
+    expect(body.generationConfig).toEqual({ responseModalities: ['TEXT', 'IMAGE'] });
+    expect(body.contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          { text: 'un paisaje' },
+          { inlineData: { mimeType: 'image/jpeg', data: 'Zm9v' } },
+        ],
+      },
+    ]);
+    expect(result.mime).toBe('image/png');
+  });
+
+  it('usa :predict para modelos Imagen', async () => {
+    const { calls, fetchImpl } = captureFetch(() =>
+      jsonResponse({ predictions: [{ bytesBase64Encoded: PNG_B64, mimeType: 'image/png' }] }),
+    );
+
+    const result = await generateCloudImage(
+      {
+        providerId: 'google',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        apiKey: 'g-key',
+        model: 'imagen-4.0-generate-001',
+      },
+      { prompt: 'una casa', fetchImpl },
+    );
+
+    expect(calls[0]?.url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict',
+    );
+    expect(bodyOf(calls[0]?.init)).toEqual({
+      instances: [{ prompt: 'una casa' }],
+      parameters: { sampleCount: 1 },
+    });
+    expect(result.mime).toBe('image/png');
+  });
+});
+
+describe('generateCloudImage · openrouter-chat', () => {
+  const target: CloudImageTarget = {
+    providerId: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: 'or-key',
+    model: 'google/gemini-2.5-flash-image',
+  };
+
+  it('pide modalities image+text y lee message.images', async () => {
+    const { calls, fetchImpl } = captureFetch(() =>
+      jsonResponse({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: 'listo',
+              images: [{ type: 'image_url', image_url: { url: PNG_DATA_URL } }],
+            },
+          },
+        ],
+      }),
+    );
+
+    const result = await generateCloudImage(target, { prompt: 'un sol', fetchImpl });
+
+    expect(calls[0]?.url).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect(headersOf(calls[0]?.init).authorization).toBe('Bearer or-key');
+    expect(bodyOf(calls[0]?.init)).toMatchObject({
+      model: target.model,
+      modalities: ['image', 'text'],
+      messages: [{ role: 'user', content: 'un sol' }],
+    });
+    expect(result.mime).toBe('image/png');
+    expect(result.data.equals(PNG_BYTES)).toBe(true);
+  });
+
+  it('incluye las referencias como image_url', async () => {
+    const { calls, fetchImpl } = captureFetch(() =>
+      jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: PNG_DATA_URL } }] } }],
+      }),
+    );
+
+    await generateCloudImage(target, {
+      prompt: 'mezcla',
+      references: [{ mime: 'image/png', base64: 'Zm9v' }],
+      fetchImpl,
+    });
+
+    expect(bodyOf(calls[0]?.init).messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'mezcla' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,Zm9v' } },
+        ],
+      },
+    ]);
+  });
+});
+
+describe('generateCloudImage · errores', () => {
+  it('rechaza respuestas que no son una imagen real', async () => {
+    const { fetchImpl } = captureFetch(() =>
+      jsonResponse({ data: [{ b64_json: Buffer.from('hola').toString('base64') }] }),
+    );
+
+    const error = await generateCloudImage(openAiTarget, { prompt: 'x', fetchImpl }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(ImageProviderError);
+    expect((error as Error).message).toMatch(/no es una imagen/);
+  });
+
+  it.each([
+    [401, false],
+    [429, true],
+    [500, true],
+  ])('marca %i como retryable=%s y oculta la clave', async (status, retryable) => {
+    const { fetchImpl } = captureFetch(() =>
+      jsonResponse({ error: `clave sk-secret inválida (${status})` }, status),
+    );
+
+    const error = await generateCloudImage(openAiTarget, { prompt: 'x', fetchImpl }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(ImageProviderError);
+    const providerError = error as ImageProviderError;
+    expect(providerError.status).toBe(status);
+    expect(providerError.retryable).toBe(retryable);
+    expect(providerError.message).not.toContain('sk-secret');
+    expect(providerError.message).toContain('[redactado]');
+  });
+
+  it('convierte el timeout en un error reintentable', async () => {
+    const fetchImpl = ((_input: unknown, init?: RequestInit): Promise<Response> =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const abort = (): void => {
+          const error = new Error('aborted');
+          error.name = 'AbortError';
+          reject(error);
+        };
+        if (signal?.aborted) abort();
+        else signal?.addEventListener('abort', abort, { once: true });
+      })) as typeof fetch;
+
+    const error = await generateCloudImage(openAiTarget, {
+      prompt: 'x',
+      timeoutMs: 15,
+      fetchImpl,
+    }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(ImageProviderError);
+    expect((error as ImageProviderError).retryable).toBe(true);
+    expect((error as Error).message).toMatch(/tiempo de espera/);
+  });
+});
+
+describe('ImageGenerationService · elección de proveedor', () => {
+  it('usa el destino elegido cuando no hay backend clásico', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = captureFetch(() =>
+      jsonResponse({ data: [{ b64_json: PNG_B64 }] }),
+    );
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: () => ({
+        providerId: 'openai',
+        baseUrl: 'https://elegido.example/v1',
+        apiKey: 'elegida-key',
+        model: 'gpt-image-elegido',
+      }),
+    });
+
+    const result = await service.generate({ prompt: 'una luna', channelId: 'c1', userId: 'u1' });
+
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://elegido.example/v1/images/generations',
+    ]);
+    expect(result.model).toBe('gpt-image-elegido');
+    expect(result.providerId).toBe('openai');
+    expect((await readFile(result.path)).equals(PNG_BYTES)).toBe(true);
+  });
+
+  it('sin resolveCloudTarget conserva el camino remoto clásico', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = captureFetch(() =>
+      jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: PNG_DATA_URL } }] } }],
+      }),
+    );
+    const service = new ImageGenerationService({
+      getConfig: () =>
+        imageConfig({
+          outputDir,
+          enabled: true,
+          apiKey: 'classic-key',
+          apiUrl: 'https://classic.example/v1/chat/completions',
+        }),
+      logger: silentLogger(),
+      fetchImpl,
+    });
+
+    const result = await service.generate({ prompt: 'una luna', channelId: 'c1', userId: 'u1' });
+
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://classic.example/v1/chat/completions',
+    ]);
+    expect(result.model).toBe('classic-model');
+    expect(result.providerId).toBeUndefined();
+  });
+
+  it('ante un fallo reintentable cae al backend remoto clásico configurado', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = captureFetch((url) => {
+      if (url.includes('elegido.example')) {
+        return jsonResponse({ error: 'proveedor caído' }, 503);
+      }
+      return jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: PNG_DATA_URL } }] } }],
+      });
+    });
+    const service = new ImageGenerationService({
+      getConfig: () =>
+        imageConfig({
+          outputDir,
+          enabled: true,
+          apiKey: 'classic-key',
+          apiUrl: 'https://classic.example/v1/chat/completions',
+        }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: () => ({
+        providerId: 'together',
+        baseUrl: 'https://elegido.example/v1',
+        apiKey: 'elegida-key',
+        model: 'flux-elegido',
+      }),
+    });
+
+    const result = await service.generate({ prompt: 'una luna', channelId: 'c1', userId: 'u1' });
+
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://elegido.example/v1/images/generations',
+      'https://classic.example/v1/chat/completions',
+    ]);
+    expect(result.model).toBe('classic-model');
+    expect(result.providerId).toBeUndefined();
+  });
+
+  it('ante un error no reintentable no cae al backend clásico', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = captureFetch((url) => {
+      if (url.includes('elegido.example')) return jsonResponse({ error: 'no autorizado' }, 401);
+      return jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: PNG_DATA_URL } }] } }],
+      });
+    });
+    const service = new ImageGenerationService({
+      getConfig: () =>
+        imageConfig({
+          outputDir,
+          enabled: true,
+          apiKey: 'classic-key',
+          apiUrl: 'https://classic.example/v1/chat/completions',
+        }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: () => ({
+        providerId: 'openai',
+        baseUrl: 'https://elegido.example/v1',
+        apiKey: 'elegida-key',
+        model: 'gpt-image-elegido',
+      }),
+    });
+
+    await expect(
+      service.generate({ prompt: 'una luna', channelId: 'c1', userId: 'u1' }),
+    ).rejects.toBeInstanceOf(ImageProviderError);
+    expect(calls).toHaveLength(1);
+  });
+});

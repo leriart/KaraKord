@@ -12,10 +12,20 @@ import { CostService } from './observability/cost.js';
 import { HealthService } from './observability/health.js';
 import { backupDatabase } from './observability/backup.js';
 import { BrainRouter } from './brain/router.js';
+import { VisionSwitchBrain } from './brain/visionSwitch.js';
+import { providerSecretName } from './brain/roles.js';
+import { providerFor } from './brain/catalog.js';
+import { EmotionService, detectEmotionSignals } from './human/emotions.js';
+import { OpinionStore } from './human/opinions.js';
+import { LifeJournal } from './human/life.js';
+import { buildLifeContext } from './human/lifeContext.js';
+import { BondMemory } from './memory/bonds.js';
+import { ActivityService } from './community/activities.js';
 import { ResponseService, type ResponseOptions } from './actions/responder.js';
 import { GifService } from './actions/gifs.js';
 import { MemeService } from './actions/memes.js';
 import { WebSearchService } from './actions/webSearch.js';
+import type { CloudImageTarget } from './actions/imageProviders.js';
 import { ImageGenerationService, type ImageJob } from './actions/imageGeneration.js';
 import { composeImagePrompt } from './actions/imagePrompt.js';
 import { AgentService } from './agent/service.js';
@@ -65,6 +75,11 @@ async function main(): Promise<void> {
   });
   const social = new SocialMemory(db, { timezone: config.karakord.timezone });
   const humanState = new HumanStateService(db, config.karakord.timezone);
+  const emotions = new EmotionService(db);
+  const opinions = new OpinionStore(db);
+  const journal = new LifeJournal(db, config.karakord.timezone);
+  const bonds = new BondMemory(db, social);
+  const activities = new ActivityService(db);
   const gifs = new GifService({
     localDir: './data/gifs',
     cacheDir: './data/gifs-cache',
@@ -86,10 +101,12 @@ async function main(): Promise<void> {
       request: string,
       references: Array<{ mime: string; base64: string }>,
     ) => Promise<string | null>;
+    resolveCloudTarget?: () => CloudImageTarget | null;
   } = {};
-  const imageGeneration = config.image.enabled || config.image.localEnabled
-    ? new ImageGenerationService({
+  // Siempre existe: el modelo de imagen también se puede elegir en el panel.
+  const imageGeneration = new ImageGenerationService({
         getConfig: () => config.image,
+        resolveCloudTarget: () => imageHooks.resolveCloudTarget?.() ?? null,
         logger,
         onBusyChange: (busy, label) => imageHooks.onBusyChange?.(busy, label),
         onJobSettled: (job) => imageHooks.onJobSettled?.(job),
@@ -97,11 +114,54 @@ async function main(): Promise<void> {
           imageHooks.composePrompt
             ? imageHooks.composePrompt(request, references)
             : Promise.resolve(null),
-      })
-    : undefined;
+      });
   const cost = new CostService(memory, settings, metrics);
-  const brain = new BrainRouter(settings, secrets, config);
+  // Un modelo para cada tarea: cada rol resuelve su proveedor en vivo y, si
+  // no tiene uno asignado, hereda la conexión principal.
+  const replyRouter = new BrainRouter(settings, secrets, config);
   const judgeBrain = new BrainRouter(settings, secrets, config, 'judge');
+  const agentRouter = new BrainRouter(settings, secrets, config, 'agent');
+  const visionRouter = new BrainRouter(settings, secrets, config, 'vision');
+  const voiceRouter = new BrainRouter(settings, secrets, config, 'voice');
+  const summaryBrain = new BrainRouter(settings, secrets, config, 'summary');
+  const extractionBrain = new BrainRouter(settings, secrets, config, 'extraction');
+  const roleRouters = [
+    replyRouter,
+    judgeBrain,
+    agentRouter,
+    visionRouter,
+    voiceRouter,
+    summaryBrain,
+    extractionBrain,
+  ];
+  const visionAssigned = (): boolean => {
+    const role = settings.get().connections.roles.vision;
+    return Boolean(role.provider && role.model);
+  };
+  // Los turnos con imágenes van al modelo de visión cuando hay uno asignado.
+  const brain = new VisionSwitchBrain(replyRouter, visionRouter, visionAssigned);
+  const agentBrain = new VisionSwitchBrain(agentRouter, visionRouter, visionAssigned);
+  const voiceBrain = new VisionSwitchBrain(voiceRouter, visionRouter, visionAssigned);
+  imageHooks.resolveCloudTarget = () => {
+    const connections = settings.get().connections;
+    const role = connections.roles.image;
+    if (!role.provider || !role.model) return null;
+    const provider = providerFor(role.provider);
+    if (!provider || !provider.kinds.includes('image')) return null;
+    let apiKey: string | undefined;
+    try {
+      apiKey = secrets.get(providerSecretName(provider.id));
+    } catch {
+      apiKey = undefined;
+    }
+    if (!apiKey && provider.auth !== 'none') return null;
+    return {
+      providerId: provider.id,
+      baseUrl: connections.providers[provider.id]?.baseUrl || provider.baseUrl,
+      ...(apiKey ? { apiKey } : {}),
+      model: role.model,
+    };
+  };
   let storedDiscordToken: string | undefined;
   try {
     storedDiscordToken = secrets.get('discord.token');
@@ -167,7 +227,7 @@ async function main(): Promise<void> {
   });
   const voice = new VoiceManager({
     client,
-    brain,
+    brain: voiceBrain,
     judgeBrain,
     humanState,
     memory,
@@ -194,7 +254,7 @@ async function main(): Promise<void> {
   const reminders = new ReminderService(jobs, client, memory, logger, metrics);
   scheduler.register('reminder', (job) => reminders.deliver(job));
 
-  const summaries = new SummaryService(brain, memory, settings, cost, metrics);
+  const summaries = new SummaryService(summaryBrain, memory, settings, cost, metrics);
   const capabilities = new CapabilityRegistry(db, memory, logger, metrics);
   for (const builtin of createBuiltinCapabilities({ memory, client, reminders, startedAt })) {
     capabilities.registerBuiltin(builtin);
@@ -202,7 +262,7 @@ async function main(): Promise<void> {
 
   const agent = new AgentService({
     client,
-    brain,
+    brain: agentBrain,
     memory,
     social,
     settings,
@@ -210,6 +270,11 @@ async function main(): Promise<void> {
     metrics,
     logger,
     reminders,
+    bonds,
+    activities,
+    opinions,
+    emotions,
+    life: journal,
     gifs,
     memes,
     voice,
@@ -240,6 +305,34 @@ async function main(): Promise<void> {
   let responder: ResponseService;
   responder = new ResponseService({
     brain,
+    lifeContext: (input) => {
+      const life = settings.get().humanity.life;
+      if (!life.enabled) return '';
+      const scope = input.isDm ? '' : (input.guildId ?? '');
+      if (life.emotions && input.text) {
+        const signals = detectEmotionSignals(input.text);
+        if (signals.length > 0) emotions.applySignals(signals, scope);
+      }
+      const blocks = [
+        buildLifeContext(
+          { emotions, opinions, journal, timeZone: config.karakord.timezone },
+          { guildId: input.guildId, isDm: input.isDm, text: input.text, flags: life },
+        ),
+      ];
+      if (life.bonds) {
+        const query = { guildId: scope, userId: input.userId, text: input.text };
+        const block = bonds.describe(query);
+        if (block) {
+          blocks.push(block);
+          // Marca los vínculos mostrados para no repetirlos enseguida.
+          for (const bond of bonds.relevant(query)) bonds.touch(bond.id);
+        }
+      }
+      if (life.activities && input.guildId && !input.isDm) {
+        blocks.push(activities.describe({ guildId: input.guildId, channelId: input.channelId }));
+      }
+      return blocks.filter(Boolean).join('\n\n');
+    },
     memory,
     social,
     settings,
@@ -326,6 +419,8 @@ async function main(): Promise<void> {
     client,
     brain,
     judgeBrain,
+    extractionBrain,
+    bonds,
     memory,
     social,
     settings,
@@ -532,8 +627,7 @@ async function main(): Promise<void> {
         client,
         ...(imageGeneration ? { image: imageGeneration } : {}),
         invalidateBrain: () => {
-          brain.invalidate();
-          judgeBrain.invalidate();
+          for (const router of roleRouters) router.invalidate();
         },
         startedAt,
         version: VERSION,
@@ -560,6 +654,15 @@ async function main(): Promise<void> {
   // cuando un dibujo termina para que decida cuándo entregarlo.
   imageHooks.onBusyChange = (busy, label) => presence.setBusy(busy, label);
   imageHooks.onJobSettled = (job) => {
+    // Diario propio: solo lo que pasó en un servidor, nunca lo de un MD.
+    const life = settings.get().humanity.life;
+    if (job.status === 'done' && job.guildId && life.enabled && life.routine) {
+      journal.record({
+        kind: 'drawing',
+        summary: `Hice un dibujo: ${job.prompt.slice(0, 100)}`,
+        guildId: job.guildId,
+      });
+    }
     // Los encargos del owner (comando advanced) se entregan solos: no
     // dependemos de que el modelo de texto decida enviarlos.
     if (job.autoDeliver && job.status === 'done' && job.result) {
@@ -771,6 +874,9 @@ async function main(): Promise<void> {
         logger.info({ episodes: episodes.length }, 'Resumen diario completado');
       }),
       scheduleDaily(4, memory.timezone, async () => {
+        bonds.decay(1);
+        activities.closeExpired();
+        journal.prune(60);
         const facts = memory.consolidateFacts();
         const pruned = memory.prune(settings.get().memory.retentionDays);
         const cached = await tts.cleanup();

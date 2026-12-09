@@ -124,6 +124,7 @@ permite auditar todo el frontend.
 | `GET /api/system/backups/:name` | Descarga de backup (owner) |
 | `GET /api/users` | Usuarios dashboard (owner) |
 | `GET /api/control` | Estado de la pausa global |
+| `GET /api/providers`, `/api/providers/:id/models` | Proveedores de IA, roles y modelos disponibles (admin) |
 | `GET /api/jobs?status=&limit=` | Tareas programadas y conteos (admin) |
 | `GET /api/insights?days=&guildId=` | Serie diaria de mensajes, respuestas y coste |
 | `GET /api/privacy/users/:id` | Consentimientos y contadores de una persona (admin) |
@@ -149,6 +150,9 @@ permite auditar todo el frontend.
 | `POST /api/users`, `PATCH /api/users/:id` | owner |
 | `POST/DELETE /api/dms/allow` | admin/owner |
 | `POST /api/control/pause` | admin |
+| `PUT`/`DELETE /api/providers/:id`, `POST /api/providers/:id/test` | admin |
+| `PUT /api/model-roles` | admin |
+| `POST /api/providers/copilot/device/start`, `/poll` | owner |
 | `POST /api/jobs/:id/cancel`, `/retry` | admin |
 | `PUT /api/privacy/users/:id/consent` | admin |
 

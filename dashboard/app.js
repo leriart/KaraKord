@@ -18,6 +18,14 @@ const state = {
   privacyQuery: '',
   auditFilter: {},
   auditRows: [],
+  models: [],
+  providers: [],
+  providerModels: {},
+  providerModelsPending: {},
+  providerRoles: {},
+  copilotFlow: null,
+  copilotTimer: null,
+  copilotProviderId: '',
 };
 let guildsLoading = null;
 let flashTimer = null;
@@ -73,7 +81,7 @@ const TAB_META = {
   privacy: ['Privacidad', 'Consentimiento, contadores y exportación de datos por persona.'],
   servers: ['Servidores', 'Todos los servidores donde está el bot, con actividad y accesos.'],
   connections: ['Conexiones', 'Discord, proveedor de IA, modelos y parámetros de generación.'],
-  models: ['Modelos', 'Catálogo de modelos compatibles; elige uno y aplícalo al bot.'],
+  models: ['Modelos', 'Un modelo para cada tarea, los proveedores conectados y GitHub Copilot.'],
   settings: ['Identidad', 'Nombre, tono, personalidad y comportamiento en el chat.'],
   humanity: ['Humanidad', 'Ritmo, atención, iniciativa, relación, acciones, voz y divulgación.'],
   gallery: ['Galería', 'Dibujos que ha hecho, con su petición y su fecha.'],
@@ -90,6 +98,18 @@ const TAB_META = {
   audit: ['Auditoría', 'Quién cambió qué y cuándo.'],
   users: ['Usuarios', 'Cuentas del dashboard.'],
 };
+
+// Tareas que pueden apuntar a un modelo distinto de la conexión principal.
+const MODEL_TASKS = [
+  ['reply', 'Conversar', 'Lo que escribe en el chat.'],
+  ['judge', 'Decidir si participa', 'Evalúa el contexto y decide si responder.'],
+  ['agent', 'Agente y herramientas', 'Razona y llama a las herramientas del bot.'],
+  ['vision', 'Ver imágenes', 'Describe imágenes y capturas.'],
+  ['voice', 'Hablar en voz', 'Redacta lo que se dice en los canales de voz.'],
+  ['summary', 'Resúmenes y memoria', 'Resume conversaciones y episodios.'],
+  ['extraction', 'Extraer recuerdos', 'Convierte mensajes en hechos recordables.'],
+  ['image', 'Generar imágenes', 'Crea dibujos a partir de una descripción.'],
+];
 
 // ---------------------------------------------------------------- apariencia
 
@@ -272,7 +292,7 @@ function visibleTabs() {
   return TABS
     .filter(([id]) => {
       if (id === 'users') return state.user?.role === 'owner';
-      if (id === 'jobs' || id === 'privacy') return admin;
+      if (id === 'jobs' || id === 'privacy' || id === 'models') return admin;
       return true;
     })
     .map(([id, label]) => ({
@@ -402,6 +422,14 @@ function flash(message, kind = 'ok') {
   }, 5200);
 }
 
+function stopCopilotPolling(clearFlow = false) {
+  if (state.copilotTimer) {
+    clearTimeout(state.copilotTimer);
+    state.copilotTimer = null;
+  }
+  if (clearFlow) state.copilotFlow = null;
+}
+
 async function api(path, options = {}) {
   const init = { method: options.method ?? 'GET', credentials: 'same-origin', headers: { ...(options.headers ?? {}) } };
   if (options.body !== undefined) {
@@ -416,7 +444,11 @@ async function api(path, options = {}) {
     throw new Error('No autenticado');
   }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(data.error || `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -434,6 +466,7 @@ function setPath(target, path, value) {
 function renderLogin(error) {
   clearInterval(state.timer);
   state.timer = null;
+  stopCopilotPolling(true);
   closeChromeOverlays();
   document.body.classList.remove('drawer-open', 'modal-open');
   document.title = 'KaraKord · Acceso';
@@ -1035,6 +1068,7 @@ function setTab(tab) {
   }
   clearInterval(state.timer);
   state.timer = null;
+  stopCopilotPolling(true);
   renderShell();
   void loadTab();
 }
@@ -1667,66 +1701,393 @@ async function renderServers(main) {
 
 // ------------------------------------------------------------------ models
 
+async function getProviderModels(providerId) {
+  if (!providerId) return [];
+  if (Object.prototype.hasOwnProperty.call(state.providerModels, providerId)) {
+    return state.providerModels[providerId];
+  }
+  if (state.providerModelsPending[providerId]) return state.providerModelsPending[providerId];
+  const pending = api(`/api/providers/${encodeURIComponent(providerId)}/models`)
+    .then((data) => {
+      const list = Array.isArray(data?.models) ? data.models : [];
+      state.providerModels[providerId] = list;
+      return list;
+    })
+    .finally(() => {
+      delete state.providerModelsPending[providerId];
+    });
+  state.providerModelsPending[providerId] = pending;
+  return pending;
+}
+
+function roleModelOptions(taskId, providerId, models, selected) {
+  const wantsImage = taskId === 'image';
+  const list = (Array.isArray(models) ? models : []).filter((model) => (
+    wantsImage ? model.kind === 'image' : model.kind !== 'image'
+  ));
+  const chosen = String(selected ?? '');
+  const hasChosen = list.some((model) => model.id === chosen);
+  const placeholder = providerId
+    ? '<option value="">Elige un modelo…</option>'
+    : '<option value="">Hereda la conexión principal</option>';
+  const extra = chosen && providerId && !hasChosen
+    ? `<option value="${esc(chosen)}" selected>${esc(chosen)}</option>`
+    : '';
+  const options = list.map((model) => {
+    const suffix = taskId === 'vision' && model.vision === false ? ' (sin visión)' : '';
+    return `<option value="${esc(model.id)}" ${model.id === chosen ? 'selected' : ''}>${esc(model.name ?? model.id)}${suffix}</option>`;
+  }).join('');
+  return placeholder + extra + options;
+}
+
+function roleModelSelectMarkup(taskId, label, providerId, model) {
+  const cached = providerId ? state.providerModels[providerId] : null;
+  let options;
+  if (!providerId) {
+    options = '<option value="">Hereda la conexión principal</option>';
+  } else if (Array.isArray(cached)) {
+    options = roleModelOptions(taskId, providerId, cached, model);
+  } else if (model) {
+    options = `<option value="${esc(model)}" selected>${esc(model)}</option><option value="">Cargando modelos…</option>`;
+  } else {
+    options = '<option value="">Cargando modelos…</option>';
+  }
+  return `<select data-role-model="${taskId}" data-provider="${esc(providerId)}" ${providerId ? '' : 'disabled'} aria-label="Modelo para ${esc(label)}">${options}</select>`;
+}
+
+async function loadRoleProviderModels(taskId, providerId) {
+  const select = document.querySelector(`[data-role-model="${taskId}"]`);
+  if (!select) return;
+  select.dataset.provider = providerId;
+  if (!providerId) {
+    select.disabled = true;
+    select.innerHTML = '<option value="">Hereda la conexión principal</option>';
+    return;
+  }
+  select.disabled = false;
+  const cached = state.providerModels[providerId];
+  if (Array.isArray(cached)) {
+    select.innerHTML = roleModelOptions(taskId, providerId, cached, '');
+    return;
+  }
+  select.innerHTML = '<option value="">Cargando modelos…</option>';
+  try {
+    const list = await getProviderModels(providerId);
+    if (select.dataset.provider !== providerId) return;
+    select.innerHTML = roleModelOptions(taskId, providerId, list, '');
+  } catch {
+    if (select.dataset.provider !== providerId) return;
+    select.innerHTML = '<option value="">No se pudieron cargar los modelos</option>';
+  }
+}
+
+function setCopilotStatus(message, tone = '') {
+  const node = document.querySelector('[data-copilot-status]');
+  if (!node) return;
+  node.textContent = message;
+  if (tone) node.dataset.tone = tone;
+  else delete node.dataset.tone;
+}
+
+function scheduleCopilotPolling() {
+  stopCopilotPolling();
+  const flow = state.copilotFlow;
+  if (!flow || state.tab !== 'models') return;
+  const parsed = Number(flow.interval ?? 5);
+  const seconds = Number.isFinite(parsed) && parsed > 0 ? parsed : 5;
+  state.copilotTimer = setTimeout(() => {
+    void pollCopilotFlow();
+  }, seconds * 1000);
+}
+
+async function pollCopilotFlow() {
+  state.copilotTimer = null;
+  const flow = state.copilotFlow;
+  if (!flow || state.tab !== 'models') return;
+  const remaining = Number(flow.deadline ?? 0) - Date.now();
+  if (!Number.isFinite(remaining) || remaining <= 0) {
+    stopCopilotPolling(true);
+    setCopilotStatus('El código caducó. Vuelve a conectar con GitHub.', 'error');
+    return;
+  }
+  try {
+    const data = await api('/api/providers/copilot/device/poll', {
+      method: 'POST',
+      body: { flowId: flow.flowId },
+    });
+    const status = data?.status ?? 'pending';
+    if (status === 'ok') {
+      stopCopilotPolling(true);
+      flash(`GitHub Copilot conectado${data.login ? ` como @${data.login}` : ''}.`);
+      await loadTab();
+      return;
+    }
+    if (status === 'expired' || status === 'denied') {
+      stopCopilotPolling(true);
+      setCopilotStatus(
+        status === 'expired' ? 'El código caducó. Vuelve a intentarlo.' : 'GitHub denegó la autorización.',
+        'error',
+      );
+      return;
+    }
+    if (status === 'slow_down') {
+      const current = Number(flow.interval ?? 5);
+      flow.interval = (Number.isFinite(current) && current > 0 ? current : 5) + 5;
+      setCopilotStatus('GitHub pidió esperar un poco más…');
+    } else {
+      setCopilotStatus('Esperando autorización…');
+    }
+  } catch (error) {
+    if (error?.status === 404) {
+      stopCopilotPolling(true);
+      setCopilotStatus('Función no disponible en este servidor.', 'error');
+      return;
+    }
+    setCopilotStatus(error?.message || 'No se pudo comprobar la autorización.', 'error');
+  }
+  scheduleCopilotPolling();
+}
+
 async function renderModels(main) {
-  const data = await api('/api/models');
-  const models = data.models ?? [];
-  const providers = data.providers ?? [];
-  state.models = models;
-  state.providers = providers;
+  if (!canManage()) {
+    main.innerHTML = `<div class="panel"><h2>Modelos</h2><div class="notice warn">${icon('alert')}<span>Esta sección solo está disponible para administradores.</span></div></div>`;
+    return;
+  }
+
+  let data = null;
+  let unavailable = false;
+  try {
+    data = await api('/api/providers');
+  } catch (error) {
+    if (error?.status === 404) unavailable = true;
+    else throw error;
+  }
+
+  if (unavailable) {
+    main.innerHTML = `
+      <div class="panel">
+        <h2>Modelos</h2>
+        <div class="notice warn">${icon('alert')}<span>Función no disponible en este servidor</span></div>
+        <p class="hint">Esta versión del panel todavía no incluye la gestión de proveedores por tarea.</p>
+      </div>`;
+    return;
+  }
+
+  const providers = (Array.isArray(data?.providers) ? data.providers : [])
+    .filter((provider) => provider && typeof provider === 'object');
+  const roles = data?.roles ?? {};
+  const copilot = data?.copilot ?? {};
+  const isOwner = state.user?.role === 'owner';
   const providerName = (id) => providers.find((provider) => provider.id === id)?.name ?? id;
+
+  state.providers = providers;
+  state.providerRoles = {};
+  for (const [taskId] of MODEL_TASKS) {
+    const role = roles[taskId] ?? {};
+    state.providerRoles[taskId] = { provider: role.provider ?? '', model: role.model ?? '' };
+  }
+
+  const deviceProvider = providers.find((provider) => provider.auth === 'device') ?? null;
+  state.copilotProviderId = deviceProvider?.id ?? '';
+  const copilotConnected = copilot.connected === true || deviceProvider?.connected === true;
+  const copilotLogin = copilot.login ?? deviceProvider?.login ?? '';
+  const connectedProviders = providers.filter((provider) => provider.connected === true && provider.auth !== 'device');
+  const regularProviders = providers
+    .filter((provider) => provider.auth !== 'device')
+    .sort((a, b) => (
+      Number(b.connected === true) - Number(a.connected === true)
+      || String(a.name ?? a.id).localeCompare(String(b.name ?? b.id), 'es')
+    ));
+
+  const roleProviderOptions = (taskId, selectedId) => {
+    const list = taskId === 'image'
+      ? connectedProviders.filter((provider) => Array.isArray(provider.kinds) && provider.kinds.includes('image'))
+      : connectedProviders;
+    const options = ['<option value="">Heredar de la conexión principal</option>'];
+    for (const provider of list) {
+      options.push(`<option value="${esc(provider.id)}" ${provider.id === selectedId ? 'selected' : ''}>${esc(provider.name ?? provider.id)}</option>`);
+    }
+    if (selectedId && !list.some((provider) => provider.id === selectedId)) {
+      options.push(`<option value="${esc(selectedId)}" selected>${esc(providerName(selectedId))} (no disponible)</option>`);
+    }
+    return options.join('');
+  };
+
+  const roleCards = MODEL_TASKS.map(([taskId, label, description]) => {
+    const role = state.providerRoles[taskId];
+    const badge = role.provider ? (role.model || 'Sin modelo') : 'Hereda';
+    return `
+      <div class="card role-card" data-role-card="${taskId}">
+        <div class="role-head">
+          <h3>${esc(label)}</h3>
+          <span class="badge ${role.provider ? 'good' : ''}" data-role-badge="${taskId}">${esc(badge)}</span>
+        </div>
+        <p class="role-desc">${esc(description)}</p>
+        <div class="role-fields">
+          <label class="field"><span>Proveedor</span>
+            <select data-role-provider="${taskId}" aria-label="Proveedor para ${esc(label)}">${roleProviderOptions(taskId, role.provider)}</select>
+          </label>
+          <label class="field"><span>Modelo</span>
+            ${roleModelSelectMarkup(taskId, label, role.provider, role.model)}
+          </label>
+          <label class="field"><span>Otro modelo (ID exacto)</span>
+            <input data-role-custom="${taskId}" type="text" autocomplete="off" spellcheck="false" placeholder="Opcional: escribe el ID exacto" />
+          </label>
+        </div>
+        <div class="role-foot">
+          <button class="btn small" type="button" data-action="role-test" data-role="${taskId}">Probar</button>
+          <span class="role-result" data-role-result="${taskId}" role="status" aria-live="polite"></span>
+        </div>
+      </div>`;
+  }).join('');
+
+  const providerCards = regularProviders.map((provider) => {
+    const kinds = Array.isArray(provider.kinds) ? provider.kinds : [];
+    const baseUrl = provider.baseUrl ?? '';
+    const defaultBaseUrl = provider.defaultBaseUrl ?? '';
+    const hasKey = provider.hasKey === true;
+    const connected = provider.connected === true;
+    const isLocal = /localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]/i.test(String(baseUrl || defaultBaseUrl))
+      || ['ollama', 'lmstudio', 'local'].includes(provider.id);
+    const search = [
+      provider.name,
+      provider.id,
+      provider.api,
+      ...kinds,
+      baseUrl,
+      defaultBaseUrl,
+    ].filter(Boolean).join(' ').toLowerCase();
+    const keyField = provider.auth === 'none'
+      ? '<p class="field-hint">Este proveedor no requiere API key.</p>'
+      : `<label class="field"><span>API key</span>
+          <input name="apiKey" type="password" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="${hasKey ? 'Guardada — escribe para reemplazar' : 'Pega la API key'}" />
+        </label>`;
+    return `
+      <article class="card provider-card" data-provider-card="${esc(provider.id)}" data-search="${esc(search)}">
+        <div class="provider-head">
+          <div class="provider-title">
+            <h3>${esc(provider.name ?? provider.id)}</h3>
+            <span class="model-meta mono">${esc(provider.id)}</span>
+          </div>
+          <div class="provider-badges">
+            <span class="badge ${connected ? 'good' : 'warn'}">${connected ? 'Conectado' : 'Sin conectar'}</span>
+            ${isLocal ? '<span class="badge">Local</span>' : ''}
+            ${kinds.includes('image') ? '<span class="badge">Imágenes</span>' : ''}
+          </div>
+        </div>
+        ${provider.notes ? `<p class="provider-note">${esc(provider.notes)}</p>` : ''}
+        <details class="provider-details">
+          <summary>Configurar</summary>
+          <form class="stack provider-form" data-form="provider-save" data-provider-id="${esc(provider.id)}">
+            <label class="field"><span>URL base</span>
+              <input name="baseUrl" type="text" value="${esc(baseUrl)}" placeholder="${esc(defaultBaseUrl)}" autocomplete="off" spellcheck="false" />
+            </label>
+            ${keyField}
+            <div class="provider-actions">
+              <button class="btn small primary" type="submit">Guardar</button>
+              <button class="btn small" type="button" data-action="provider-test" data-id="${esc(provider.id)}">Probar</button>
+              ${connected ? `<button class="btn small danger" type="button" data-action="provider-disconnect" data-id="${esc(provider.id)}">Desconectar</button>` : ''}
+              ${provider.docsUrl ? `<a class="btn small ghost provider-link" href="${esc(provider.docsUrl)}" target="_blank" rel="noopener noreferrer">Conseguir clave</a>` : ''}
+            </div>
+            <span class="provider-result" data-provider-result="${esc(provider.id)}" role="status" aria-live="polite"></span>
+          </form>
+        </details>
+      </article>`;
+  }).join('');
+
+  const flow = state.copilotFlow;
+  const flowActive = Boolean(flow && Number(flow.deadline ?? 0) > Date.now());
+  if (flow && !flowActive) state.copilotFlow = null;
+
+  const copilotBody = copilotConnected
+    ? `<div class="row">
+        <span class="badge good">Conectado como @${esc(copilotLogin || 'usuario')}</span>
+        ${isOwner
+          ? '<button class="btn small danger" type="button" data-action="copilot-disconnect">Desconectar</button>'
+          : '<span class="hint">Solo el owner puede desconectar esta cuenta.</span>'}
+      </div>`
+    : isOwner
+      ? `<div class="row">
+          <button class="btn primary" type="button" data-action="copilot-connect">Conectar con GitHub</button>
+        </div>
+        <div class="copilot-flow" data-copilot-flow ${flowActive ? '' : 'hidden'}>
+          <p class="hint">Abre la página de verificación e introduce este código:</p>
+          <div class="copilot-code-row">
+            <code class="copilot-code" data-copilot-code>${esc(flowActive ? flow.userCode : '')}</code>
+            <button class="btn small" type="button" data-action="copilot-copy" data-code="${esc(flowActive ? flow.userCode : '')}">Copiar</button>
+          </div>
+          <p class="copilot-help">Cuando termines, esta página se actualizará sola.${flowActive && flow.verificationUri ? ` <a href="${esc(flow.verificationUri)}" target="_blank" rel="noopener noreferrer">Abrir verificación de GitHub</a>` : ''}</p>
+          <p class="copilot-status" data-copilot-status role="status" aria-live="polite">${flowActive ? 'Esperando autorización…' : ''}</p>
+        </div>`
+      : '<p class="hint">Solo el owner puede conectar o desconectar GitHub Copilot.</p>';
+
   main.innerHTML = `
     <div class="panel">
-      <h2>Catálogo de modelos</h2>
-      <p class="hint">Modelos compatibles con el bot. Elige uno y se aplicará a Conexiones con sus parámetros recomendados. La lista es ampliable desde <span class="mono">src/brain/catalog.ts</span>.</p>
-      <div class="filters">
-        <input id="model-search" type="search" placeholder="Buscar por nombre o proveedor…" />
-        <select id="model-provider">
-          <option value="">Todos los proveedores</option>
-          ${providers.map((provider) => `<option value="${esc(provider.id)}">${esc(provider.name)}</option>`).join('')}
-        </select>
-        <span class="chip" id="model-count">${models.length} modelos</span>
-      </div>
-      <table>
-        <thead><tr><th>Modelo</th><th>Proveedor</th><th>Contexto</th><th>Salida</th><th>Capacidades</th><th>Precio / MTok</th><th></th></tr></thead>
-        <tbody id="models-body">
-          ${models.map((model) => `
-            <tr data-model-row data-provider="${esc(model.provider)}" data-text="${esc((model.name + ' ' + model.id + ' ' + providerName(model.provider)).toLowerCase())}">
-              <td><div class="model-name">${esc(model.name)}</div><div class="model-meta mono">${esc(model.id)}</div></td>
-              <td><span class="chip">${esc(providerName(model.provider))}</span></td>
-              <td>${Number(model.context).toLocaleString()}</td>
-              <td>${Number(model.maxOutput).toLocaleString()}</td>
-              <td>${model.vision ? '<span class="badge">visión</span> ' : ''}${model.reasoning ? '<span class="badge">razonamiento</span>' : ''}${!model.vision && !model.reasoning ? '<span class="model-meta">texto</span>' : ''}</td>
-              <td>${model.pricing ? '$' + Number(model.pricing.inputPerMTok).toFixed(2) + ' / $' + Number(model.pricing.outputPerMTok).toFixed(2) : '—'}</td>
-              <td><button class="btn small primary" data-action="use-model" data-id="${esc(model.id)}">Usar</button></td>
-            </tr>`).join('')}
-        </tbody>
-      </table>
+      <h2>Un modelo para cada cosa</h2>
+      <p class="hint">Elige qué proveedor y modelo usa cada tarea. Si dejas el proveedor vacío, la tarea hereda la conexión principal de <b>Conexiones</b>. Puedes escribir un ID que no aparezca en la lista en «Otro modelo».</p>
+      <form data-form="model-roles">
+        <div class="grid roles">${roleCards}</div>
+        <div class="row role-save-row">
+          <button class="btn primary" type="submit">Guardar asignaciones</button>
+          <span class="hint">Solo se envían las tareas que hayan cambiado.</span>
+        </div>
+      </form>
     </div>
+
     <div class="panel">
       <h2>Proveedores</h2>
-      <p class="hint">Base URL que usa cada proveedor. En Conexiones puedes cambiarla si usas un proxy o un servidor local.</p>
-      <table>
-        <thead><tr><th>Proveedor</th><th>API</th><th>Base URL</th></tr></thead>
-        <tbody>${providers.map((provider) => `<tr><td>${esc(provider.name)}</td><td><span class="chip">${esc(provider.api)}</span></td><td class="mono">${esc(provider.baseUrl)}</td></tr>`).join('')}</tbody>
-      </table>
+      <p class="hint">Conecta una API con su URL base y su clave. Las claves se guardan cifradas, nunca se muestran y solo se envían al guardar. Los conectados aparecen primero.</p>
+      ${regularProviders.length ? `<div class="filters">
+        <label class="provider-search"><span class="sr-only">Buscar proveedor</span>
+          <input id="provider-search" type="search" placeholder="Buscar proveedor por nombre o tipo…" autocomplete="off" spellcheck="false" />
+        </label>
+        <span class="chip" id="provider-count">${regularProviders.length} proveedores</span>
+      </div>` : ''}
+      ${regularProviders.length
+        ? `<div class="grid providers" id="provider-grid">${providerCards}</div>`
+        : '<div class="empty">No hay proveedores de API disponibles. Añade uno en el backend o conecta GitHub Copilot.</div>'}
+    </div>
+
+    <div class="panel copilot-panel">
+      <div class="copilot-head">
+        <div>
+          <h2>GitHub Copilot</h2>
+          <p class="hint">Proveedor con inicio de sesión por dispositivo y cuenta personal.</p>
+        </div>
+        <span class="badge ${copilotConnected ? 'good' : 'warn'}">${copilotConnected ? 'Conectado' : 'Sin conectar'}</span>
+      </div>
+      <div class="notice warn">${icon('alert')}<span>GitHub Copilot no ofrece una API pública para bots. Esta conexión usa tu suscripción personal y GitHub podría considerarlo fuera de sus términos. Úsalo bajo tu responsabilidad. No genera imágenes.</span></div>
+      ${copilotBody}
     </div>`;
 
-  const search = document.getElementById('model-search');
-  const select = document.getElementById('model-provider');
-  const count = document.getElementById('model-count');
-  const filter = () => {
-    const term = (search?.value ?? '').toLowerCase().trim();
-    const provider = select?.value ?? '';
-    let visible = 0;
-    for (const row of document.querySelectorAll('[data-model-row]')) {
-      const match = (!provider || row.dataset.provider === provider) && (!term || row.dataset.text.includes(term));
-      row.style.display = match ? '' : 'none';
-      if (match) visible += 1;
-    }
-    if (count) count.textContent = visible + ' modelos';
-  };
-  search?.addEventListener('input', filter);
-  select?.addEventListener('change', filter);
+  const search = document.getElementById('provider-search');
+  const count = document.getElementById('provider-count');
+  if (search) {
+    search.addEventListener('input', () => {
+      const term = search.value.toLowerCase().trim();
+      const cards = [...document.querySelectorAll('[data-provider-card]')];
+      let visible = 0;
+      for (const card of cards) {
+        const match = !term || (card.dataset.search ?? '').includes(term);
+        card.hidden = !match;
+        if (match) visible += 1;
+      }
+      if (count) count.textContent = `${visible} de ${cards.length}`;
+    });
+  }
+
+  for (const [taskId] of MODEL_TASKS) {
+    const providerId = state.providerRoles[taskId]?.provider ?? '';
+    if (!providerId || Array.isArray(state.providerModels[providerId])) continue;
+    void getProviderModels(providerId).then(() => {
+      const select = document.querySelector(`[data-role-model="${taskId}"]`);
+      if (!select || select.dataset.provider !== providerId) return;
+      select.disabled = false;
+      select.innerHTML = roleModelOptions(taskId, providerId, state.providerModels[providerId], state.providerRoles[taskId]?.model ?? '');
+    }).catch(() => undefined);
+  }
+
+  if (flowActive && !state.copilotTimer) scheduleCopilotPolling();
 }
 
 // ---------------------------------------------------------------- settings
@@ -2975,6 +3336,126 @@ app.addEventListener('click', async (event) => {
       (await importFresh('servers'));
       return;
     }
+    if (action === 'role-test') {
+      const roleId = button.dataset.role ?? '';
+      const card = button.closest('[data-role-card]');
+      const result = card?.querySelector(`[data-role-result="${roleId}"]`) ?? null;
+      const providerId = card?.querySelector('[data-role-provider]')?.value ?? '';
+      const selectedModel = card?.querySelector('[data-role-model]')?.value ?? '';
+      const customModel = card?.querySelector('[data-role-custom]')?.value.trim() ?? '';
+      const model = customModel || selectedModel;
+      if (!providerId) {
+        if (result) {
+          result.className = 'role-result';
+          result.textContent = 'Esta tarea hereda la conexión principal.';
+        }
+        return;
+      }
+      if (result) {
+        result.className = 'role-result';
+        result.textContent = 'Probando…';
+      }
+      button.disabled = true;
+      try {
+        const response = await api(`/api/providers/${encodeURIComponent(providerId)}/test`, {
+          method: 'POST',
+          body: model ? { model } : {},
+        });
+        if (result) {
+          if (response?.ok) {
+            result.className = 'role-result ok';
+            result.textContent = `OK · ${Number(response.latencyMs ?? 0)} ms${response.model ? ` · ${response.model}` : ''}`;
+          } else {
+            result.className = 'role-result error';
+            result.textContent = response?.error || 'No se pudo probar el modelo.';
+          }
+        }
+      } catch (error) {
+        if (result) {
+          result.className = 'role-result error';
+          result.textContent = error.message || String(error);
+        }
+        flash(error.message || String(error), 'error');
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
+    if (action === 'provider-test') {
+      const result = document.querySelector(`[data-provider-result="${CSS.escape(id ?? '')}"]`);
+      if (result) {
+        result.className = 'provider-result';
+        result.textContent = 'Probando…';
+      }
+      button.disabled = true;
+      try {
+        const response = await api(`/api/providers/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} });
+        if (result) {
+          if (response?.ok) {
+            result.className = 'provider-result ok';
+            result.textContent = `OK · ${Number(response.latencyMs ?? 0)} ms${response.model ? ` · ${response.model}` : ''}`;
+          } else {
+            result.className = 'provider-result error';
+            result.textContent = response?.error || 'No se pudo probar el proveedor.';
+          }
+        }
+      } catch (error) {
+        if (result) {
+          result.className = 'provider-result error';
+          result.textContent = error.message || String(error);
+        }
+        flash(error.message || String(error), 'error');
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
+    if (action === 'provider-disconnect') {
+      const provider = (state.providers ?? []).find((entry) => entry.id === id);
+      const name = provider?.name ?? id;
+      if (!confirm(`¿Desconectar «${name}»? Se borrará su API key y las tareas que lo usaban pasarán a heredar.`)) return;
+      await api(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      delete state.providerModels[id];
+      flash('Proveedor desconectado.');
+      await loadTab();
+      return;
+    }
+    if (action === 'copilot-connect') {
+      stopCopilotPolling(true);
+      const data = await api('/api/providers/copilot/device/start', { method: 'POST', body: {} });
+      const expiresIn = Number(data?.expiresIn ?? 900);
+      const interval = Number(data?.interval ?? 5);
+      state.copilotFlow = {
+        flowId: data?.flowId ?? '',
+        userCode: data?.userCode ?? '',
+        verificationUri: data?.verificationUri ?? '',
+        interval: Number.isFinite(interval) && interval > 0 ? interval : 5,
+        deadline: Date.now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 900) * 1000,
+      };
+      if (!state.copilotFlow.flowId) throw new Error('El servidor no devolvió un flujo de autorización.');
+      await loadTab();
+      return;
+    }
+    if (action === 'copilot-copy') {
+      const code = button.dataset.code || state.copilotFlow?.userCode || '';
+      try {
+        await navigator.clipboard.writeText(code);
+        flash('Código copiado.');
+      } catch {
+        flash('No se pudo copiar. Selecciona el código manualmente.', 'error');
+      }
+      return;
+    }
+    if (action === 'copilot-disconnect') {
+      if (!confirm('¿Desconectar GitHub Copilot? Se borrará la sesión guardada.')) return;
+      const providerId = state.copilotProviderId || 'copilot';
+      await api(`/api/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
+      stopCopilotPolling(true);
+      delete state.providerModels[providerId];
+      flash('GitHub Copilot desconectado.');
+      await loadTab();
+      return;
+    }
     if (action === 'use-model') {
       const catalog = state.models?.length ? state.models : (await api('/api/models')).models ?? [];
       const providers = state.providers?.length ? state.providers : (await api('/api/models')).providers ?? [];
@@ -3347,6 +3828,54 @@ app.addEventListener('submit', async (event) => {
       );
       return;
     }
+    if (kind === 'model-roles') {
+      const changes = {};
+      for (const [taskId, label] of MODEL_TASKS) {
+        const providerSelect = form.querySelector(`[data-role-provider="${taskId}"]`);
+        const modelSelect = form.querySelector(`[data-role-model="${taskId}"]`);
+        const customInput = form.querySelector(`[data-role-custom="${taskId}"]`);
+        const provider = providerSelect?.value ?? '';
+        const model = provider ? (customInput?.value.trim() || modelSelect?.value || '') : '';
+        if (provider && !model) {
+          throw new Error(`Elige un modelo para «${label}» o escribe su ID exacto.`);
+        }
+        const previous = state.providerRoles[taskId] ?? { provider: '', model: '' };
+        if (provider !== previous.provider || model !== previous.model) {
+          changes[taskId] = { provider, model };
+        }
+      }
+      if (Object.keys(changes).length === 0) {
+        flash('No hay cambios que guardar.');
+        return;
+      }
+      const response = await api('/api/model-roles', { method: 'PUT', body: { roles: changes } });
+      if (response?.roles) {
+        state.providerRoles = {};
+        for (const [taskId] of MODEL_TASKS) {
+          const role = response.roles[taskId] ?? {};
+          state.providerRoles[taskId] = { provider: role.provider ?? '', model: role.model ?? '' };
+        }
+      }
+      flash('Asignaciones de modelos guardadas.');
+      await loadTab();
+      return;
+    }
+    if (kind === 'provider-save') {
+      const providerId = form.dataset.providerId;
+      const body = { baseUrl: form.elements.baseUrl?.value.trim() ?? '' };
+      const apiKeyField = form.elements.apiKey;
+      if (apiKeyField && apiKeyField.value.trim()) {
+        body.apiKey = apiKeyField.value.trim();
+        body.apiKeyAction = 'set';
+      }
+      const response = await api(`/api/providers/${encodeURIComponent(providerId)}`, { method: 'PUT', body });
+      if (apiKeyField) apiKeyField.value = '';
+      delete state.providerModels[providerId];
+      state.providerData = response;
+      flash('Proveedor guardado.');
+      await loadTab();
+      return;
+    }
     if (kind === 'password') {
       await api('/api/security/password', {
         method: 'POST',
@@ -3418,6 +3947,11 @@ app.addEventListener('submit', async (event) => {
 });
 
 app.addEventListener('change', async (event) => {
+  const roleProvider = event.target.closest('[data-role-provider]');
+  if (roleProvider) {
+    await loadRoleProviderModels(roleProvider.dataset.roleProvider, roleProvider.value);
+    return;
+  }
   const serverPicker = event.target.closest('[data-server-filter]');
   if (serverPicker) {
     state.guildId = serverPicker.value;

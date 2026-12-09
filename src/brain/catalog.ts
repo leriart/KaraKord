@@ -1,8 +1,21 @@
+// Catálogo de proveedores y modelos de IA de KaraKord.
+//
+// Fuente: https://models.dev/api.json (consultado en diciembre de 2026),
+// completado con la documentación oficial de cada proveedor para los IDs
+// que models.dev no publica (imágenes y proveedores retirados).
+// Actualiza con `tsx scripts/update-model-catalog.ts` cuando cambie el upstream.
+
+export type ProviderApi = 'openai-compatible' | 'anthropic' | 'openclaw' | 'copilot';
+export type ModelKind = 'chat' | 'image';
+
 export interface ModelProvider {
   id: string;
   name: string;
-  api: 'openai-compatible' | 'anthropic' | 'openclaw';
+  api: ProviderApi;
   baseUrl: string;
+  auth: 'apiKey' | 'none' | 'device';
+  kinds: ModelKind[];
+  docsUrl?: string;
   notes?: string;
 }
 
@@ -11,88 +24,245 @@ export interface ModelInfo {
   name: string;
   provider: string;
   baseUrl?: string;
+  kind: ModelKind;
   context: number;
   maxOutput: number;
   vision: boolean;
   reasoning: boolean;
+  tools: boolean;
   pricing?: { inputPerMTok: number; outputPerMTok: number };
   recommended?: { temperature?: number; topP?: number; maxTokens?: number };
   notes?: string;
 }
 
 export const MODEL_PROVIDERS: ModelProvider[] = [
-  { id: 'deepseek', name: 'DeepSeek', api: 'openai-compatible', baseUrl: 'https://api.deepseek.com' },
-  { id: 'openai', name: 'OpenAI', api: 'openai-compatible', baseUrl: 'https://api.openai.com/v1' },
-  { id: 'anthropic', name: 'Anthropic', api: 'anthropic', baseUrl: 'https://api.anthropic.com' },
-  { id: 'google', name: 'Google Gemini', api: 'openai-compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
-  { id: 'groq', name: 'Groq', api: 'openai-compatible', baseUrl: 'https://api.groq.com/openai/v1' },
-  { id: 'openrouter', name: 'OpenRouter', api: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1' },
-  { id: 'moonshot', name: 'Moonshot / Kimi', api: 'openai-compatible', baseUrl: 'https://api.moonshot.ai/v1' },
-  { id: 'minimax', name: 'MiniMax', api: 'openai-compatible', baseUrl: 'https://api.minimax.io/v1' },
-  { id: 'mistral', name: 'Mistral', api: 'openai-compatible', baseUrl: 'https://api.mistral.ai/v1' },
-  { id: 'ollama', name: 'Local (Ollama)', api: 'openai-compatible', baseUrl: 'http://127.0.0.1:11434/v1' },
-  { id: 'openclaw', name: 'OpenClaw Gateway', api: 'openclaw', baseUrl: 'http://127.0.0.1:18789' },
+  { id: 'deepseek', name: 'DeepSeek', api: 'openai-compatible', baseUrl: 'https://api.deepseek.com', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://platform.deepseek.com/api_keys' },
+  { id: 'openai', name: 'OpenAI', api: 'openai-compatible', baseUrl: 'https://api.openai.com/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://platform.openai.com/api-keys' },
+  { id: 'anthropic', name: 'Anthropic', api: 'anthropic', baseUrl: 'https://api.anthropic.com', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://console.anthropic.com/settings/keys' },
+  { id: 'google', name: 'Google Gemini', api: 'openai-compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://aistudio.google.com/apikey', notes: 'La API OpenAI-compatible usa la clave de Google AI Studio. Imagen fue retirado; usa los modelos Gemini con salida de imagen.' },
+  { id: 'xai', name: 'xAI', api: 'openai-compatible', baseUrl: 'https://api.x.ai/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://console.x.ai' },
+  { id: 'mistral', name: 'Mistral', api: 'openai-compatible', baseUrl: 'https://api.mistral.ai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://console.mistral.ai/api-keys' },
+  { id: 'groq', name: 'Groq', api: 'openai-compatible', baseUrl: 'https://api.groq.com/openai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://console.groq.com/keys' },
+  { id: 'openrouter', name: 'OpenRouter', api: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://openrouter.ai/keys' },
+  { id: 'together', name: 'Together AI', api: 'openai-compatible', baseUrl: 'https://api.together.ai/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://api.together.ai/settings/api-keys', notes: 'También acepta https://api.together.xyz/v1 como alias.' },
+  { id: 'fireworks', name: 'Fireworks AI', api: 'openai-compatible', baseUrl: 'https://api.fireworks.ai/inference/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://fireworks.ai/account/api-keys' },
+  { id: 'cerebras', name: 'Cerebras', api: 'openai-compatible', baseUrl: 'https://api.cerebras.ai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://cloud.cerebras.ai' },
+  { id: 'perplexity', name: 'Perplexity', api: 'openai-compatible', baseUrl: 'https://api.perplexity.ai', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://www.perplexity.ai/settings/api', notes: 'Sonar sigue aceptando Chat Completions; la Agent API nueva usa presets de esfuerzo en /v1.' },
+  { id: 'cohere', name: 'Cohere', api: 'openai-compatible', baseUrl: 'https://api.cohere.ai/compatibility/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://dashboard.cohere.com/api-keys' },
+  { id: 'moonshot', name: 'Moonshot / Kimi', api: 'openai-compatible', baseUrl: 'https://api.moonshot.ai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://platform.moonshot.ai/console/api-keys' },
+  { id: 'minimax', name: 'MiniMax', api: 'openai-compatible', baseUrl: 'https://api.minimax.io/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://platform.minimax.io/user-center/basic-information/interface-key' },
+  { id: 'zhipu', name: 'Z.ai / Zhipu (GLM)', api: 'openai-compatible', baseUrl: 'https://api.z.ai/api/paas/v4', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://docs.z.ai/guides/overview/quick-start', notes: 'Endpoint internacional de Z.ai; en China usa https://open.bigmodel.cn/api/paas/v4.' },
+  { id: 'alibaba', name: 'Alibaba Cloud (Qwen / DashScope)', api: 'openai-compatible', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://www.alibabacloud.com/help/en/model-studio/get-api-key' },
+  { id: 'nvidia', name: 'NVIDIA NIM', api: 'openai-compatible', baseUrl: 'https://integrate.api.nvidia.com/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://build.nvidia.com' },
+  { id: 'huggingface', name: 'Hugging Face', api: 'openai-compatible', baseUrl: 'https://router.huggingface.co/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://huggingface.co/settings/tokens' },
+  { id: 'github-models', name: 'GitHub Models', api: 'openai-compatible', baseUrl: 'https://models.github.ai/inference', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://docs.github.com/en/github-models', notes: 'Retirado por GitHub el 30 de julio de 2026; se conserva para configuraciones antiguas.' },
+  { id: 'copilot', name: 'GitHub Copilot', api: 'copilot', baseUrl: 'https://api.githubcopilot.com', auth: 'device', kinds: ['chat'], docsUrl: 'https://docs.github.com/en/copilot', notes: 'Requiere el flujo de dispositivo (device flow) de GitHub Copilot; no genera imágenes.' },
+  { id: 'azure-openai', name: 'Azure OpenAI', api: 'openai-compatible', baseUrl: 'https://example-resource.openai.azure.com/openai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://learn.microsoft.com/azure/ai-foundry/openai/', notes: 'Sustituye example-resource por el nombre de tu recurso Azure; los modelos se despliegan con nombres propios.' },
+  { id: 'ollama', name: 'Local (Ollama)', api: 'openai-compatible', baseUrl: 'http://127.0.0.1:11434/v1', auth: 'none', kinds: ['chat'], docsUrl: 'https://ollama.com', notes: 'Requiere Ollama en ejecución y los modelos descargados localmente.' },
+  { id: 'lmstudio', name: 'LM Studio', api: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1', auth: 'none', kinds: ['chat'], docsUrl: 'https://lmstudio.ai', notes: 'Requiere el servidor local de LM Studio y el modelo cargado.' },
+  { id: 'openclaw', name: 'OpenClaw Gateway', api: 'openclaw', baseUrl: 'http://127.0.0.1:18789', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://docs.openclaw.ai', notes: 'Gateway local; usa el token configurado en OpenClaw.' },
 ];
 
 export const MODEL_CATALOG: ModelInfo[] = [
-  // DeepSeek — proveedor compatible con OpenAI.
-  { id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', context: 128_000, maxOutput: 8_192, vision: false, reasoning: false, pricing: { inputPerMTok: 0.14, outputPerMTok: 0.28 }, recommended: { temperature: 0.7, topP: 1, maxTokens: 1024 } },
-  { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', provider: 'deepseek', context: 128_000, maxOutput: 8_192, vision: false, reasoning: false, pricing: { inputPerMTok: 0.14, outputPerMTok: 0.28 }, recommended: { temperature: 0.7, topP: 1, maxTokens: 2048 } },
-  { id: 'deepseek-v4-flash-vision-exp', name: 'DeepSeek V4 Flash Vision', provider: 'deepseek', context: 128_000, maxOutput: 8_192, vision: true, reasoning: false, pricing: { inputPerMTok: 0.14, outputPerMTok: 0.28 }, recommended: { temperature: 0.7, topP: 1, maxTokens: 2048 } },
-  { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', provider: 'deepseek', context: 128_000, maxOutput: 16_384, vision: false, reasoning: true, pricing: { inputPerMTok: 0.28, outputPerMTok: 0.42 }, recommended: { temperature: 0.6, topP: 0.95, maxTokens: 4096 } },
-  { id: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek', context: 128_000, maxOutput: 8_192, vision: false, reasoning: false, pricing: { inputPerMTok: 0.27, outputPerMTok: 1.1 } },
-  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', provider: 'deepseek', context: 128_000, maxOutput: 32_000, vision: false, reasoning: true, pricing: { inputPerMTok: 0.55, outputPerMTok: 2.19 }, recommended: { temperature: 0.3, maxTokens: 8192 } },
+  // DeepSeek
+  { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash 1017', provider: 'deepseek', kind: 'chat', context: 1_048_576, maxOutput: 393_216, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 }, recommended: { temperature: 0.7, topP: 1, maxTokens: 1024 } },
+  { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', provider: 'deepseek', kind: 'chat', context: 1_048_576, maxOutput: 393_216, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 }, recommended: { temperature: 0.7, topP: 1, maxTokens: 2048 }, notes: 'Marcado como obsoleto por el proveedor; se conserva por compatibilidad.' },
+  { id: 'deepseek-v4-flash-vision-exp', name: 'DeepSeek V4 Flash Vision Exp', provider: 'deepseek', kind: 'chat', context: 1_048_576, maxOutput: 393_216, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 }, recommended: { temperature: 0.7, topP: 1, maxTokens: 2048 }, notes: 'Experimental y marcado como obsoleto; se conserva por compatibilidad.' },
+  { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', provider: 'deepseek', kind: 'chat', context: 1_048_576, maxOutput: 393_216, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0.66, outputPerMTok: 1.98 }, recommended: { temperature: 0.6, topP: 0.95, maxTokens: 4096 } },
+  { id: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek', kind: 'chat', context: 128_000, maxOutput: 8_192, vision: false, reasoning: false, tools: true, pricing: { inputPerMTok: 0.27, outputPerMTok: 1.1 }, notes: 'Alias histórico conservado por compatibilidad.' },
+  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', provider: 'deepseek', kind: 'chat', context: 128_000, maxOutput: 32_000, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0.55, outputPerMTok: 2.19 }, recommended: { temperature: 0.3, maxTokens: 8192 }, notes: 'Alias histórico conservado por compatibilidad.' },
 
   // OpenAI
-  { id: 'gpt-4o-mini', name: 'GPT-4o mini', provider: 'openai', context: 128_000, maxOutput: 16_384, vision: true, reasoning: false, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 }, recommended: { temperature: 0.7, maxTokens: 1024 } },
-  { id: 'gpt-4o', name: 'GPT-4o', provider: 'openai', context: 128_000, maxOutput: 16_384, vision: true, reasoning: false, pricing: { inputPerMTok: 2.5, outputPerMTok: 10 } },
-  { id: 'gpt-4.1', name: 'GPT-4.1', provider: 'openai', context: 1_000_000, maxOutput: 32_768, vision: true, reasoning: false, pricing: { inputPerMTok: 2, outputPerMTok: 8 } },
-  { id: 'gpt-4.1-mini', name: 'GPT-4.1 mini', provider: 'openai', context: 1_000_000, maxOutput: 32_768, vision: true, reasoning: false, pricing: { inputPerMTok: 0.4, outputPerMTok: 1.6 } },
-  { id: 'o3-mini', name: 'o3-mini', provider: 'openai', context: 200_000, maxOutput: 100_000, vision: false, reasoning: true, pricing: { inputPerMTok: 1.1, outputPerMTok: 4.4 }, recommended: { temperature: 0.4, maxTokens: 4096 } },
-  { id: 'o4-mini', name: 'o4-mini', provider: 'openai', context: 200_000, maxOutput: 100_000, vision: true, reasoning: true },
+  { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', provider: 'openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 8, outputPerMTok: 40 } },
+  { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', provider: 'openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', provider: 'openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1, outputPerMTok: 5 } },
+  { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', provider: 'openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'gpt-6-luna', name: 'GPT-6 Luna', provider: 'openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.1, outputPerMTok: 0.5 } },
+  { id: 'gpt-6-sol', name: 'GPT-6 Sol', provider: 'openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna', provider: 'openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.2, outputPerMTok: 1.2 } },
+  { id: 'gpt-5.5', name: 'GPT-5.5', provider: 'openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 5, outputPerMTok: 30 } },
+  { id: 'gpt-image-2.6-sunburst', name: 'GPT Image 2.6 Sunburst', provider: 'openai', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Trabajo visual detallado; API de imágenes.' },
+  { id: 'gpt-image-2.6-flare', name: 'GPT Image 2.6 Flare', provider: 'openai', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Iteración rápida; API de imágenes.' },
+  { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst', provider: 'openai', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Máxima calidad y edición precisa; API de imágenes de OpenAI.' },
+  { id: 'gpt-image-2.5-flare', name: 'GPT Image 2.5 Flare', provider: 'openai', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Generación rápida para producción diaria; API de imágenes de OpenAI.' },
+  { id: 'gpt-image-2', name: 'GPT Image 2', provider: 'openai', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Modelo anterior, aún disponible en la API de imágenes.' },
 
   // Anthropic
-  { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', provider: 'anthropic', context: 200_000, maxOutput: 64_000, vision: true, reasoning: true, pricing: { inputPerMTok: 3, outputPerMTok: 15 }, recommended: { temperature: 0.7, maxTokens: 2048 } },
-  { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', provider: 'anthropic', context: 200_000, maxOutput: 32_000, vision: true, reasoning: true, pricing: { inputPerMTok: 15, outputPerMTok: 75 } },
-  { id: 'claude-3-5-haiku', name: 'Claude 3.5 Haiku', provider: 'anthropic', context: 200_000, maxOutput: 8_192, vision: true, reasoning: false, pricing: { inputPerMTok: 0.8, outputPerMTok: 4 } },
+  { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', provider: 'anthropic', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 8, outputPerMTok: 40 } },
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', provider: 'anthropic', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 4, outputPerMTok: 20 } },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', provider: 'anthropic', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', provider: 'anthropic', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.1, outputPerMTok: 0.5 } },
+  { id: 'claude-opus-5', name: 'Claude Opus 5', provider: 'anthropic', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 5, outputPerMTok: 25 } },
+  { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', provider: 'anthropic', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5 (latest)', provider: 'anthropic', kind: 'chat', context: 200_000, maxOutput: 64_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1, outputPerMTok: 5 } },
 
-  // Google
-  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', provider: 'google', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, pricing: { inputPerMTok: 1.25, outputPerMTok: 10 } },
-  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', provider: 'google', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, pricing: { inputPerMTok: 0.3, outputPerMTok: 2.5 } },
+  // Google Gemini
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', provider: 'google', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 3, outputPerMTok: 15 } },
+  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', provider: 'google', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.5, outputPerMTok: 7.5 } },
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', provider: 'google', kind: 'chat', context: 1_048_576, maxOutput: 32_768, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 4, outputPerMTok: 20 } },
+  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', provider: 'google', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.75, outputPerMTok: 3.75 } },
+  { id: 'gemini-3.6-flash', name: 'Gemini 3.6 Flash', provider: 'google', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.75, outputPerMTok: 3.75 } },
+  { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite', provider: 'google', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.3, outputPerMTok: 2.5 } },
+  { id: 'gemini-3.1-flash-lite-image', name: 'Nano Banana 2 Lite', provider: 'google', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Gemini con salida de imagen (Nano Banana 2 Lite).' },
+  { id: 'gemini-3-pro-image', name: 'Nano Banana Pro', provider: 'google', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Gemini con salida de imagen de alta calidad (Nano Banana Pro).' },
 
-  // Groq (modelos abiertos servidos rápido)
-  { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B (Groq)', provider: 'groq', context: 128_000, maxOutput: 32_768, vision: false, reasoning: false },
-  { id: 'qwen/qwen3-32b', name: 'Qwen3 32B (Groq)', provider: 'groq', context: 128_000, maxOutput: 16_384, vision: false, reasoning: true },
-  { id: 'moonshotai/kimi-k2-instruct', name: 'Kimi K2 (Groq)', provider: 'groq', context: 128_000, maxOutput: 16_384, vision: false, reasoning: false },
-
-  // OpenRouter
-  { id: 'deepseek/deepseek-chat-v3.1', name: 'DeepSeek Chat v3.1 (OpenRouter)', provider: 'openrouter', context: 163_840, maxOutput: 16_384, vision: false, reasoning: false },
-  { id: 'anthropic/claude-sonnet-4.5', name: 'Claude Sonnet 4.5 (OpenRouter)', provider: 'openrouter', context: 200_000, maxOutput: 64_000, vision: true, reasoning: true },
-  { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash (OpenRouter)', provider: 'openrouter', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true },
-  { id: 'meta-llama/llama-3.3-70b-instruct', name: 'Llama 3.3 70B (OpenRouter)', provider: 'openrouter', context: 131_072, maxOutput: 16_384, vision: false, reasoning: false },
-  { id: 'qwen/qwen3-235b-a22b', name: 'Qwen3 235B (OpenRouter)', provider: 'openrouter', context: 131_072, maxOutput: 16_384, vision: false, reasoning: true },
-
-  // Moonshot / Kimi
-  { id: 'kimi-k2-0905-preview', name: 'Kimi K2', provider: 'moonshot', context: 256_000, maxOutput: 16_384, vision: false, reasoning: false },
-  { id: 'moonshot-v1-128k', name: 'Moonshot v1 128k', provider: 'moonshot', context: 128_000, maxOutput: 8_192, vision: false, reasoning: false },
-
-  // MiniMax
-  { id: 'MiniMax-M2', name: 'MiniMax M2', provider: 'minimax', context: 204_800, maxOutput: 16_384, vision: false, reasoning: true },
-  { id: 'MiniMax-Text-01', name: 'MiniMax Text 01', provider: 'minimax', context: 1_000_000, maxOutput: 16_384, vision: false, reasoning: false },
+  // xAI
+  { id: 'grok-4.7', name: 'Grok 4.7', provider: 'xai', kind: 'chat', context: 500_000, maxOutput: 500_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 6 } },
+  { id: 'grok-4.6', name: 'Grok 4.6', provider: 'xai', kind: 'chat', context: 500_000, maxOutput: 500_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 6 } },
+  { id: 'grok-4.5', name: 'Grok 4.5', provider: 'xai', kind: 'chat', context: 500_000, maxOutput: 500_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 6 } },
+  { id: 'grok-4.3', name: 'Grok 4.3', provider: 'xai', kind: 'chat', context: 1_000_000, maxOutput: 30_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.25, outputPerMTok: 2.5 } },
+  { id: 'grok-4.20-0309-reasoning', name: 'Grok 4.20 (Reasoning)', provider: 'xai', kind: 'chat', context: 1_000_000, maxOutput: 30_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.25, outputPerMTok: 2.5 } },
+  { id: 'grok-imagine-image-2.0', name: 'Grok Imagine Image 2.0', provider: 'xai', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Generación y edición de imágenes; requiere API de imágenes de xAI.' },
+  { id: 'grok-imagine-image', name: 'Grok Imagine Image', provider: 'xai', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Modelo de imagen anterior, aún disponible.' },
 
   // Mistral
-  { id: 'mistral-large-latest', name: 'Mistral Large', provider: 'mistral', context: 128_000, maxOutput: 8_192, vision: false, reasoning: false },
-  { id: 'mistral-small-latest', name: 'Mistral Small', provider: 'mistral', context: 128_000, maxOutput: 8_192, vision: false, reasoning: false },
+  { id: 'mistral-large-latest', name: 'Mistral Large (latest)', provider: 'mistral', kind: 'chat', context: 1_048_576, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.7, outputPerMTok: 2.1 } },
+  { id: 'mistral-small-latest', name: 'Mistral Small (latest)', provider: 'mistral', kind: 'chat', context: 262_144, maxOutput: 256_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 } },
+  { id: 'ministral-14b-latest', name: 'Ministral 3 14B (latest)', provider: 'mistral', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: true, reasoning: false, tools: true, pricing: { inputPerMTok: 0.2, outputPerMTok: 0.2 } },
+  { id: 'ministral-8b-latest', name: 'Ministral 3 8B (latest)', provider: 'mistral', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: true, reasoning: false, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.15 } },
 
-  // Local
-  { id: 'llama3.2', name: 'Llama 3.2 (Ollama)', provider: 'ollama', context: 131_072, maxOutput: 8_192, vision: false, reasoning: false, notes: 'Requiere Ollama con el modelo descargado.' },
-  { id: 'qwen2.5:7b', name: 'Qwen 2.5 7B (Ollama)', provider: 'ollama', context: 32_768, maxOutput: 8_192, vision: false, reasoning: false },
-  { id: 'mistral:7b', name: 'Mistral 7B (Ollama)', provider: 'ollama', context: 32_768, maxOutput: 8_192, vision: false, reasoning: false },
+  // Groq
+  { id: 'openai/gpt-oss-120b', name: 'GPT OSS 120B', provider: 'groq', kind: 'chat', context: 131_072, maxOutput: 65_536, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0.33, outputPerMTok: 0.71 } },
+  { id: 'openai/gpt-oss-20b', name: 'GPT OSS 20B', provider: 'groq', kind: 'chat', context: 131_072, maxOutput: 65_536, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0.17, outputPerMTok: 0.36 } },
 
-  // OpenClaw
-  { id: 'openclaw/default', name: 'Agente por defecto (OpenClaw)', provider: 'openclaw', context: 200_000, maxOutput: 8_192, vision: false, reasoning: false },
+  // OpenRouter
+  { id: 'deepseek/deepseek-v4.1-flash-1017', name: 'DeepSeek V4.1 Flash 1017', provider: 'openrouter', kind: 'chat', context: 1_048_576, maxOutput: 384_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.02, outputPerMTok: 0.2 } },
+  { id: 'deepseek/deepseek-v4-pro', name: 'DeepSeek V4 Pro', provider: 'openrouter', kind: 'chat', context: 1_048_576, maxOutput: 393_216, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0.8688, outputPerMTok: 1.5217 } },
+  { id: 'openai/gpt-6.2-sol', name: 'GPT-6.2 Sol', provider: 'openrouter', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'openai/gpt-6.2-astra-pro', name: 'GPT-6.2 Astra Pro', provider: 'openrouter', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 8, outputPerMTok: 40 } },
+  { id: 'anthropic/claude-fable-5.2', name: 'Claude Fable 5.2', provider: 'openrouter', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 8, outputPerMTok: 40 } },
+  { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', provider: 'openrouter', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'google/gemini-4-neon', name: 'Gemini 4 Neon', provider: 'openrouter', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 3, outputPerMTok: 15 } },
+  { id: 'x-ai/grok-4.7', name: 'Grok 4.7', provider: 'openrouter', kind: 'chat', context: 500_000, maxOutput: 500_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 6 } },
+  { id: 'qwen/qwen4-35b-a3b', name: 'Qwen4 35B-A3B', provider: 'openrouter', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.024, outputPerMTok: 0.144 } },
+  { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', provider: 'openrouter', kind: 'chat', context: 1_048_576, maxOutput: 770_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.253, outputPerMTok: 8.1 } },
+  { id: 'minimax/minimax-m4', name: 'MiniMax-M4', provider: 'openrouter', kind: 'chat', context: 1_000_000, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.8, outputPerMTok: 3.1 } },
+  { id: 'google/gemini-nano-banana-3', name: 'Nano Banana 3 (OpenRouter)', provider: 'openrouter', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+  { id: 'google/gemini-nano-banana-2.1', name: 'Nano Banana 2.1 (OpenRouter)', provider: 'openrouter', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+  { id: 'google/gemini-3-pro-image', name: 'Nano Banana Pro (OpenRouter)', provider: 'openrouter', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+  { id: 'openai/gpt-5.4-image-2', name: 'GPT-5.4 Image 2 (OpenRouter)', provider: 'openrouter', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+
+  // Together AI
+  { id: 'stepfun-ai/Step-5', name: 'Step 5', provider: 'together', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1, outputPerMTok: 2.7 } },
+  { id: 'Qwen/Qwen4-Max', name: 'Qwen4 Max', provider: 'together', kind: 'chat', context: 1_000_000, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.5, outputPerMTok: 4.5 } },
+  { id: 'moonshotai/Kimi-K3.1-Pro', name: 'Kimi K3.1 Pro', provider: 'together', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', name: 'DeepSeek V4.1 Flash 1017', provider: 'together', kind: 'chat', context: 1_048_576, maxOutput: 384_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.3, outputPerMTok: 1.2 } },
+  { id: 'MiniMaxAI/MiniMax-M3.1-Flash', name: 'MiniMax-M3.1-Flash', provider: 'together', kind: 'chat', context: 1_048_576, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 } },
+  { id: 'Qwen/Qwen3.8-Flash', name: 'Qwen3.8 Flash', provider: 'together', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.47 } },
+  { id: 'black-forest-labs/FLUX.2-pro', name: 'FLUX.2 Pro (Together)', provider: 'together', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Alta fidelidad y referencias múltiples.' },
+  { id: 'black-forest-labs/FLUX.2-dev', name: 'FLUX.2 Dev (Together)', provider: 'together', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Open-weight; acepta guidance, steps y LoRAs.' },
+  { id: 'black-forest-labs/FLUX.2-max', name: 'FLUX.2 Max (Together)', provider: 'together', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'La variante FLUX.2 de mayor fidelidad.' },
+
+  // Fireworks AI
+  { id: 'accounts/fireworks/models/inkling-2-mini', name: 'Inkling 2 Mini', provider: 'fireworks', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.5 } },
+  { id: 'accounts/fireworks/models/qwen4-max', name: 'Qwen4 Max', provider: 'fireworks', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.5, outputPerMTok: 4.5 } },
+  { id: 'accounts/fireworks/models/kimi-k3p1-pro', name: 'Kimi K3.1 Pro', provider: 'fireworks', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'accounts/fireworks/models/minimax-m3p1-flash', name: 'MiniMax-M3.1-Flash', provider: 'fireworks', kind: 'chat', context: 1_048_576, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 } },
+  { id: 'accounts/fireworks/models/deepseek-v4p1-flash-1017', name: 'DeepSeek V4.1 Flash 1017', provider: 'fireworks', kind: 'chat', context: 1_048_576, maxOutput: 384_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.3, outputPerMTok: 1.2 } },
+  { id: 'accounts/fireworks/models/glm-5p3', name: 'GLM 5.3', provider: 'fireworks', kind: 'chat', context: 1_048_573, maxOutput: 262_144, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 1.4, outputPerMTok: 4.4 } },
+  { id: 'accounts/fireworks/models/flux-kontext-pro', name: 'FLUX.1 Kontext Pro (Fireworks)', provider: 'fireworks', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+  { id: 'accounts/fireworks/models/flux-kontext-max', name: 'FLUX.1 Kontext Max (Fireworks)', provider: 'fireworks', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+  { id: 'accounts/fireworks/models/flux-1-dev-fp8', name: 'FLUX.1 Dev FP8 (Fireworks)', provider: 'fireworks', kind: 'image', context: 0, maxOutput: 0, vision: false, reasoning: false, tools: false },
+
+  // Cerebras
+  { id: 'qwen-3.8-27b', name: 'Qwen3.8 27B', provider: 'cerebras', kind: 'chat', context: 131_072, maxOutput: 40_960, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.99, outputPerMTok: 1.49 } },
+  { id: 'gpt-oss-120b', name: 'GPT OSS 120B', provider: 'cerebras', kind: 'chat', context: 131_072, maxOutput: 40_960, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0.35, outputPerMTok: 0.75 } },
+
+  // Perplexity
+  { id: 'sonar', name: 'Perplexity Sonar', provider: 'perplexity', kind: 'chat', context: 128_000, maxOutput: 4_096, vision: false, reasoning: false, tools: false, pricing: { inputPerMTok: 1, outputPerMTok: 1 }, notes: 'Búsqueda web integrada; los antiguos sonar-pro y sonar-reasoning-pro ya no son enrutables.' },
+
+  // Cohere
+  { id: 'command-a-plus-05-2026', name: 'Command A Plus', provider: 'cohere', kind: 'chat', context: 128_000, maxOutput: 64_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'north-mini-code-1.0', name: 'North Mini Code', provider: 'cohere', kind: 'chat', context: 256_000, maxOutput: 64_000, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'command-a-reasoning-08-2025', name: 'Command A Reasoning', provider: 'cohere', kind: 'chat', context: 256_000, maxOutput: 32_000, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 2.5, outputPerMTok: 10 } },
+  { id: 'command-a-vision-07-2025', name: 'Command A Vision', provider: 'cohere', kind: 'chat', context: 128_000, maxOutput: 8_000, vision: true, reasoning: false, tools: false, pricing: { inputPerMTok: 2.5, outputPerMTok: 10 } },
+  { id: 'command-a-03-2025', name: 'Command A', provider: 'cohere', kind: 'chat', context: 256_000, maxOutput: 8_000, vision: false, reasoning: false, tools: true, pricing: { inputPerMTok: 2.5, outputPerMTok: 10 } },
+
+  // Moonshot / Kimi
+  { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', provider: 'moonshot', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed', provider: 'moonshot', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 4, outputPerMTok: 20 } },
+  { id: 'kimi-k3', name: 'Kimi K3', provider: 'moonshot', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 3, outputPerMTok: 15 } },
+
+  // MiniMax
+  { id: 'MiniMax-M4', name: 'MiniMax-M4', provider: 'minimax', kind: 'chat', context: 1_000_000, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.8, outputPerMTok: 3.1 } },
+  { id: 'MiniMax-M3.1-Flash', name: 'MiniMax-M3.1-Flash', provider: 'minimax', kind: 'chat', context: 1_000_000, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 } },
+  { id: 'MiniMax-M3', name: 'MiniMax-M3', provider: 'minimax', kind: 'chat', context: 1_000_000, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.3, outputPerMTok: 1.2 } },
+
+  // Z.ai / Zhipu (GLM)
+  { id: 'glm-5.4', name: 'GLM-5.4', provider: 'zhipu', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.4, outputPerMTok: 4.4 } },
+  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', provider: 'zhipu', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.5 } },
+  { id: 'glm-5.3', name: 'GLM-5.3', provider: 'zhipu', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 1.4, outputPerMTok: 4.4 } },
+  { id: 'glm-5.2', name: 'GLM-5.2', provider: 'zhipu', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 1.4, outputPerMTok: 4.4 } },
+  { id: 'glm-5v-turbo', name: 'GLM-5V-Turbo', provider: 'zhipu', kind: 'chat', context: 202_752, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.2, outputPerMTok: 4 } },
+  { id: 'glm-4.7', name: 'GLM-4.7', provider: 'zhipu', kind: 'chat', context: 202_752, maxOutput: 131_072, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0.6, outputPerMTok: 2.2 } },
+
+  // Alibaba Cloud (Qwen / DashScope)
+  { id: 'qwen4-35b-a3b', name: 'Qwen4 35B-A3B', provider: 'alibaba', kind: 'chat', context: 1_000_000, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.06, outputPerMTok: 0.36 } },
+  { id: 'qwen4-max', name: 'Qwen4 Max', provider: 'alibaba', kind: 'chat', context: 1_000_000, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.413, outputPerMTok: 4.24 } },
+  { id: 'qwen3.8-max', name: 'Qwen3.8 Max', provider: 'alibaba', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 6 } },
+  { id: 'qwen3.8-flash', name: 'Qwen3.8 Flash', provider: 'alibaba', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.113, outputPerMTok: 0.382 } },
+  { id: 'qwen3.8-omni-flash', name: 'Qwen3.8 Omni Flash', provider: 'alibaba', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.47 } },
+  { id: 'qwen3.7-plus', name: 'Qwen3.7 Plus', provider: 'alibaba', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.276, outputPerMTok: 1.101 } },
+  { id: 'qwen3.7-max', name: 'Qwen3.7 Max', provider: 'alibaba', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 2.5, outputPerMTok: 7.5 } },
+  { id: 'qwen3.6-flash', name: 'Qwen3.6 Flash', provider: 'alibaba', kind: 'chat', context: 1_000_000, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.25, outputPerMTok: 1.5 } },
+
+  // NVIDIA NIM
+  { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super VL 120B A12B', provider: 'nvidia', kind: 'chat', context: 1_048_576, maxOutput: 8_192, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'nvidia/nemotron-3-ultra-550b-a55b', name: 'Nemotron 3 Ultra 550B A55B', provider: 'nvidia', kind: 'chat', context: 1_000_000, maxOutput: 65_536, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 Lightning 30B A3B', provider: 'nvidia', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'nvidia/nemotron-3.5-bolt-e4b', name: 'Nemotron 3.5 Bolt E4B', provider: 'nvidia', kind: 'chat', context: 65_536, maxOutput: 65_536, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', provider: 'nvidia', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'minimaxai/minimax-m3.1-flash', name: 'MiniMax-M3.1-Flash', provider: 'nvidia', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+
+  // Hugging Face
+  { id: 'Qwen/Qwen4-35B-A3B', name: 'Qwen4 35B-A3B', provider: 'huggingface', kind: 'chat', context: 1_048_576, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.04, outputPerMTok: 0.3 } },
+  { id: 'thinkingmachines/Inkling-2-Mini', name: 'Inkling 2 Mini', provider: 'huggingface', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.06, outputPerMTok: 0.24 } },
+  { id: 'moonshotai/Kimi-K3.1-Pro', name: 'Kimi K3.1 Pro', provider: 'huggingface', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.253, outputPerMTok: 8.1 } },
+  { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', name: 'DeepSeek V4.1 Flash 1017', provider: 'huggingface', kind: 'chat', context: 1_048_576, maxOutput: 384_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.02, outputPerMTok: 0.2 } },
+  { id: 'MiniMaxAI/MiniMax-M3.1-Flash', name: 'MiniMax-M3.1-Flash', provider: 'huggingface', kind: 'chat', context: 1_048_576, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.1313, outputPerMTok: 0.525 } },
+  { id: 'meta-models/Muse-Spark-Open-816B-A42B', name: 'Muse Spark Open', provider: 'huggingface', kind: 'chat', context: 1_048_576, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.25, outputPerMTok: 4.25 } },
+
+  // GitHub Copilot
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', provider: 'copilot', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 3, outputPerMTok: 15 } },
+  { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', provider: 'copilot', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 8, outputPerMTok: 40 } },
+  { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', provider: 'copilot', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'claude-fable-5.2', name: 'Claude Fable 5.2', provider: 'copilot', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 8, outputPerMTok: 40 } },
+  { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', provider: 'copilot', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1, outputPerMTok: 5 } },
+  { id: 'claude-haiku-5.5', name: 'Claude Haiku 5.5', provider: 'copilot', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.1, outputPerMTok: 0.5 } },
+  { id: 'claude-sonnet-5.5', name: 'Claude Sonnet 5.5', provider: 'copilot', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'gpt-6-luna', name: 'GPT-6 Luna', provider: 'copilot', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.1, outputPerMTok: 0.5 } },
+  { id: 'mai-code-2', name: 'MAI Code 2', provider: 'copilot', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.5, outputPerMTok: 2.5 } },
+  { id: 'grok-4.7', name: 'Grok 4.7', provider: 'copilot', kind: 'chat', context: 500_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 6 } },
+
+  // Azure OpenAI
+  { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', provider: 'azure-openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 8, outputPerMTok: 40 } },
+  { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', provider: 'azure-openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', provider: 'azure-openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', provider: 'azure-openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 4, outputPerMTok: 20 } },
+  { id: 'gpt-5.4', name: 'GPT-5.4', provider: 'azure-openai', kind: 'chat', context: 1_050_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2.5, outputPerMTok: 15 } },
+
+  // Local (Ollama)
+  { id: 'llama3.2', name: 'Llama 3.2 (Ollama)', provider: 'ollama', kind: 'chat', context: 131_072, maxOutput: 8_192, vision: false, reasoning: false, tools: true, notes: 'Descarga el modelo con `ollama pull llama3.2`.' },
+  { id: 'qwen2.5:7b', name: 'Qwen 2.5 7B (Ollama)', provider: 'ollama', kind: 'chat', context: 32_768, maxOutput: 8_192, vision: false, reasoning: false, tools: true, notes: 'Descarga el modelo con `ollama pull qwen2.5:7b`.' },
+  { id: 'mistral:7b', name: 'Mistral 7B (Ollama)', provider: 'ollama', kind: 'chat', context: 32_768, maxOutput: 8_192, vision: false, reasoning: false, tools: true, notes: 'Descarga el modelo con `ollama pull mistral:7b`.' },
+
+  // LM Studio
+  { id: 'openai/gpt-oss-20b', name: 'GPT OSS 20B', provider: 'lmstudio', kind: 'chat', context: 131_072, maxOutput: 131_072, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'qwen/qwen3-coder-30b', name: 'Qwen3 Coder 30B', provider: 'lmstudio', kind: 'chat', context: 262_144, maxOutput: 65_536, vision: false, reasoning: false, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+  { id: 'qwen/qwen3-30b-a3b-2507', name: 'Qwen3 30B A3B 2507', provider: 'lmstudio', kind: 'chat', context: 262_144, maxOutput: 16_384, vision: false, reasoning: false, tools: true, pricing: { inputPerMTok: 0, outputPerMTok: 0 } },
+
+  // OpenClaw Gateway
+  { id: 'openclaw/default', name: 'Agente por defecto (OpenClaw)', provider: 'openclaw', kind: 'chat', context: 200_000, maxOutput: 8_192, vision: false, reasoning: false, tools: true, notes: 'El modelo real lo decide el gateway de OpenClaw.' },
 ];
 
 export function providerFor(id: string): ModelProvider | undefined {
   return MODEL_PROVIDERS.find((provider) => provider.id === id);
+}
+
+export function modelsFor(providerId: string, kind?: ModelKind): ModelInfo[] {
+  return MODEL_CATALOG.filter((model) => model.provider === providerId && (!kind || model.kind === kind));
+}
+
+export function findModel(providerId: string, modelId: string): ModelInfo | undefined {
+  return MODEL_CATALOG.find((model) => model.provider === providerId && model.id === modelId);
 }

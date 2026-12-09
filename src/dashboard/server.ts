@@ -8,6 +8,7 @@ import cookie from '@fastify/cookie';
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import type { Brain } from '../brain/types.js';
+import type { CopilotNetOptions } from '../brain/copilot.js';
 import { BrainRouter } from '../brain/router.js';
 import { buildDiscordMessages } from '../brain/context.js';
 import { MODEL_CATALOG, MODEL_PROVIDERS } from '../brain/catalog.js';
@@ -33,7 +34,9 @@ import type { VoiceManager } from '../voice/manager.js';
 import type { TtsService } from '../voice/tts.js';
 import type { SummaryService } from '../memory/summaries.js';
 import { JobsRepo } from '../scheduler/jobs.js';
+import { BondMemory } from '../memory/bonds.js';
 import { DashboardAuth, type DashboardSession } from './auth.js';
+import { registerProviderRoutes } from './providers.js';
 import {
   buildInsights,
   cancelJob,
@@ -71,6 +74,8 @@ export interface DashboardDeps {
   client?: Client;
   image?: ImageGenerationService;
   invalidateBrain?: () => void;
+  /** Solo para pruebas: inyecta `fetch` en el flujo de GitHub Copilot. */
+  copilotNet?: CopilotNetOptions;
   startedAt: number;
   version?: string;
 }
@@ -242,6 +247,13 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     const session = requireAuth(request, reply, auth);
     if (!session) return;
     return { providers: MODEL_PROVIDERS, models: MODEL_CATALOG };
+  });
+
+  registerProviderRoutes(app, deps, {
+    requireRole: (request, reply, role) => requireRole(request, reply, auth, role),
+    requireMutation: (request, reply, role) => requireMutation(request, reply, auth, role),
+    clientIp,
+    validationMessage,
   });
 
   // ------------------------------------------------------------- overview
@@ -1150,6 +1162,7 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     const params = z.object({ id: z.string().min(1).max(64) }).safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: 'Id invalido' });
     const result = deps.memory.deleteUserData(params.data.id);
+    new BondMemory(deps.db).purgeUser(params.data.id);
     // El borrado de memoria no debe dejar a la persona en listas de acceso.
     const access = deps.settings.get().access;
     const dmWhitelist = access.dmWhitelist.filter((id) => id !== params.data.id);

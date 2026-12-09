@@ -837,6 +837,174 @@ export const AGENT_TOOLS: ToolDefinition[] = [
       guildId: string('Servidor a consultar; en MD es necesario.'),
     }),
   },
+  {
+    name: 'remember_bond',
+    description:
+      'Guardar un vínculo con la gente: una broma interna, un apodo, un momento compartido, un ritual o una fecha que el grupo repite. No guardes cada chiste; solo lo que de verdad se vuelve parte del grupo. Respeta el consentimiento de memoria.',
+    parameters: object(
+      {
+        kind: {
+          type: 'string',
+          enum: ['inside_joke', 'nickname', 'shared_moment', 'ritual', 'date'],
+          description: 'Tipo de vínculo.',
+        },
+        title: string('Título breve y reconocible.'),
+        detail: string('Contexto o significado, si aporta.'),
+        userId: string('Persona principal del vínculo; por defecto el autor actual.'),
+        participants: strings('Otras personas que participan del vínculo.'),
+      },
+      ['kind', 'title'],
+    ),
+  },
+  {
+    name: 'recall_bonds',
+    description:
+      'Recuperar bromas internas, apodos, rituales o momentos compartidos relevantes para la persona o el servidor actual. Úsalos con naturalidad, sin repetirlos ni forzarlos.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      userId: string('Persona de la que recuperar vínculos; por defecto el autor actual.'),
+      query: string('Tema o palabras para priorizar vínculos relacionados.'),
+      limit: integer('Máximo de vínculos.', 1, 8),
+    }),
+  },
+  {
+    name: 'forget_bond',
+    description:
+      'Borrar un vínculo guardado por su id. Solo si pertenece al servidor actual y quien lo pide participa en él o es admin.',
+    parameters: object(
+      {
+        bondId: string('ID del vínculo.'),
+      },
+      ['bondId'],
+    ),
+  },
+  {
+    name: 'get_opinion',
+    description:
+      'Consultar tu postura propia sobre un tema. Si no tienes una, dilo; no inventes una opinión solo para responder.',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      {
+        topic: string('Tema del que quieres recordar tu postura.'),
+      },
+      ['topic'],
+    ),
+  },
+  {
+    name: 'set_opinion',
+    description:
+      'Fijar o cambiar tu postura sobre un tema ligero, con una razón breve y tu confianza. Puedes discrepar con respeto y cambiar de opinión; no fijes postura en temas sensibles.',
+    parameters: object(
+      {
+        topic: string('Tema.'),
+        stance: string('Tu postura, en una frase.'),
+        reason: string('Por qué piensas así.'),
+        confidence: number('Cuánta confianza tienes (0 a 1).', 0, 1),
+      },
+      ['topic', 'stance'],
+    ),
+  },
+  {
+    name: 'get_mood',
+    description: 'Ver tu ánimo actual: etiqueta, valencia, activación y causa si la hay.',
+    readOnly: true,
+    reply: true,
+    parameters: EMPTY,
+  },
+  {
+    name: 'note_life_event',
+    description:
+      'Apuntar en tu diario algo que hiciste de verdad (una charla, un juego, un dibujo). Solo en servidores; no inventes experiencias humanas.',
+    parameters: object(
+      {
+        kind: {
+          type: 'string',
+          enum: [
+            'conversation',
+            'music',
+            'drawing',
+            'game',
+            'voice',
+            'discovery',
+            'interest',
+            'milestone',
+          ],
+          description: 'Tipo de actividad.',
+        },
+        summary: string('Qué hiciste, breve y concreto.'),
+        detail: string('Detalle opcional.'),
+      },
+      ['kind', 'summary'],
+    ),
+  },
+  {
+    name: 'start_activity',
+    description:
+      'Empezar un juego, reto, plan o pregunta en el servidor actual. Úsalo cuando el ambiente lo pida, sin monopolizar el canal.',
+    parameters: object(
+      {
+        kind: {
+          type: 'string',
+          enum: ['game', 'challenge', 'plan', 'question'],
+          description: 'Tipo de actividad.',
+        },
+        title: string('Título breve de la actividad.'),
+        state: {
+          type: 'object',
+          description: 'Estado inicial (por ejemplo reglas, ronda o respuestas).',
+        },
+        channelId: string('Canal donde ocurre; por defecto el actual.'),
+        closesAt: integer('Cuándo cierra, en milisegundos epoch.', 0, 4_102_444_800_000),
+      },
+      ['kind', 'title'],
+    ),
+  },
+  {
+    name: 'update_activity',
+    description:
+      'Actualizar una actividad abierta: unirse, sumar puntos, cambiar el estado, el título o la hora de cierre.',
+    parameters: object(
+      {
+        activityId: string('ID de la actividad.'),
+        title: string('Título nuevo.'),
+        state: {
+          type: 'object',
+          description: 'Cambios de estado; se mezclan con el estado actual.',
+        },
+        closesAt: integer('Nueva hora de cierre en milisegundos epoch.', 0, 4_102_444_800_000),
+        join: boolean('Apuntarte a la actividad.'),
+        scoreDelta: {
+          type: 'number',
+          description: 'Puntos a sumar (entre -100 y 100).',
+          minimum: -100,
+          maximum: 100,
+        },
+      },
+      ['activityId'],
+    ),
+  },
+  {
+    name: 'list_activities',
+    description: 'Ver las actividades abiertas del servidor actual: tipo, título, participantes y cierre.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      channelId: string('Filtrar por canal.'),
+      limit: integer('Máximo de actividades.', 1, 10),
+    }),
+  },
+  {
+    name: 'close_activity',
+    description: 'Cerrar una actividad abierta del servidor actual por su id.',
+    parameters: object(
+      {
+        activityId: string('ID de la actividad.'),
+      },
+      ['activityId'],
+    ),
+  },
 ];
 
 /** Herramientas que se ofrecen al modelo como funciones nativas. */

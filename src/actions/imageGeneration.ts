@@ -4,6 +4,15 @@ import { newId } from '../util/ids.js';
 import type { Logger } from '../logger.js';
 import type { ImageConfig } from '../config.js';
 import { ComfyUiClient } from './comfyui.js';
+import {
+  ImageProviderError,
+  generateCloudImage,
+  imageApiStyleFor,
+  imageStyleAcceptsReferences,
+  type CloudImageTarget,
+} from './imageProviders.js';
+
+export type { CloudImageTarget } from './imageProviders.js';
 
 interface ImageRecord {
   id: string;
@@ -14,6 +23,8 @@ interface ImageRecord {
   /** Prompt final que recibió el generador (puede venir de visión). */
   promptUsed?: string;
   model: string;
+  /** Proveedor de nube elegido en el dashboard, si se usó uno. */
+  providerId?: string;
   path: string;
   parentId?: string;
   corrections: number;
@@ -50,6 +61,8 @@ export interface ImageGenerationResult {
   id: string;
   path: string;
   model: string;
+  /** Proveedor de nube elegido en el dashboard, si se usó uno. */
+  providerId?: string;
   prompt: string;
   corrections: number;
 }
@@ -81,6 +94,11 @@ export interface ImageGenerationDeps {
   onJobSettled?: (job: ImageJob) => void;
   /** Compone el prompt final mirando las referencias (modelo con visión). */
   composePrompt?: (request: string, references: Array<{ mime: string; base64: string }>) => Promise<string | null>;
+  /**
+   * Destino de nube elegido por el operador en el dashboard. Si falta o
+   * devuelve `null`, se mantiene el backend remoto clásico.
+   */
+  resolveCloudTarget?: () => CloudImageTarget | null;
 }
 
 /**
@@ -254,12 +272,19 @@ export class ImageGenerationService {
 
   private async generateInner(input: ImageGenerationRequest): Promise<ImageGenerationResult> {
     const config = this.deps.getConfig();
-    if (!config.enabled && !config.localEnabled) throw new Error('generación de imágenes desactivada');
+    // El worker local mantiene la preferencia actual: no consulta la nube.
+    const cloudTarget = config.localEnabled ? null : this.resolveCloudTarget();
+    if (!config.enabled && !config.localEnabled && !cloudTarget) {
+      throw new Error('generación de imágenes desactivada');
+    }
     const prompt = input.prompt.replace(/\s+/g, ' ').trim().slice(0, 1_200);
     if (!prompt) throw new Error('falta el prompt');
     this.assertPromptAllowed(prompt);
-    // Con el backend local habilitado no depende de Abacus ni de su API key.
-    if (!config.localEnabled && !config.apiKey) throw new Error('falta la API key de imágenes');
+    // Con el backend local habilitado no depende de Abacus ni de su API key;
+    // un destino de nube elegido tampoco usa la configuración clásica.
+    if (!config.localEnabled && !config.apiKey && !cloudTarget) {
+      throw new Error('falta la API key de imágenes');
+    }
     await mkdir(config.outputDir, { recursive: true });
     const state = await this.readState(config.outputDir);
     const parent = input.correctionOf
@@ -281,9 +306,11 @@ export class ImageGenerationService {
       if (composed) finalPrompt = composed;
     }
     const fullPrompt = this.buildPrompt(finalPrompt, Boolean(parent), references.length);
-    const { data, model } = config.localEnabled
+    const { data, model, providerId } = config.localEnabled
       ? await this.requestLocal(config, fullPrompt, references, input.engineOverride)
-      : await this.requestImage(config, fullPrompt, references);
+      : cloudTarget
+        ? await this.requestCloud(config, cloudTarget, fullPrompt, references)
+        : await this.requestImage(config, fullPrompt, references);
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);
     const path = join(config.outputDir, `${id}${extension}`);
@@ -296,6 +323,7 @@ export class ImageGenerationService {
       prompt,
       promptUsed: finalPrompt,
       model,
+      ...(providerId ? { providerId } : {}),
       path,
       ...(parent ? { parentId: parent.id } : {}),
       corrections,
@@ -304,17 +332,77 @@ export class ImageGenerationService {
     state.records.push(record);
     await this.writeState(config.outputDir, state);
     this.deps.logger.info(
-      { imageId: id, model, corrections },
+      { imageId: id, model, ...(providerId ? { providerId } : {}), corrections },
       'Dibujo generado',
     );
-    return { id, path, model, prompt, corrections };
+    return { id, path, model, ...(providerId ? { providerId } : {}), prompt, corrections };
+  }
+
+  /** Resuelve el destino del dashboard sin tumbar el servicio si falla. */
+  private resolveCloudTarget(): CloudImageTarget | null {
+    const resolve = this.deps.resolveCloudTarget;
+    if (!resolve) return null;
+    try {
+      const target = resolve();
+      if (!target || !target.baseUrl.trim() || !target.model.trim()) return null;
+      return target;
+    } catch (error) {
+      this.deps.logger.warn({ err: error }, 'No se pudo resolver el proveedor de imagen elegido');
+      return null;
+    }
+  }
+
+  /**
+   * Camino remoto con el proveedor/modelo elegido en el dashboard. Si el
+   * proveedor falla de forma reintentable y hay backend clásico configurado,
+   * se conserva el comportamiento anterior.
+   */
+  private async requestCloud(
+    config: ImageConfig,
+    target: CloudImageTarget,
+    prompt: string,
+    references: Array<{ mime: string; base64: string }>,
+  ): Promise<{
+    data: { bytes: Buffer; contentType: string; url?: string };
+    model: string;
+    providerId?: string;
+  }> {
+    const style = imageApiStyleFor(target.providerId, target.model);
+    const acceptedReferences = imageStyleAcceptsReferences(style, target.model) ? references : [];
+    try {
+      const result = await generateCloudImage(target, {
+        prompt,
+        timeoutMs: config.timeoutMs,
+        ...(acceptedReferences.length > 0 ? { references: acceptedReferences } : {}),
+        fetchImpl: this.fetchImpl,
+      });
+      return {
+        data: { bytes: result.data, contentType: result.mime },
+        model: result.model,
+        providerId: target.providerId,
+      };
+    } catch (error) {
+      const retryable = error instanceof ImageProviderError && error.retryable;
+      if (retryable && config.enabled) {
+        this.deps.logger.warn(
+          { err: error, providerId: target.providerId, model: target.model },
+          'El proveedor de imagen elegido falló; se usa el backend remoto clásico',
+        );
+        return this.requestImage(config, prompt, references);
+      }
+      throw error;
+    }
   }
 
   private async requestImage(
     config: ImageConfig,
     prompt: string,
     references: Array<{ mime: string; base64: string }>,
-  ): Promise<{ data: { bytes: Buffer; contentType: string; url?: string }; model: string }> {
+  ): Promise<{
+    data: { bytes: Buffer; contentType: string; url?: string };
+    model: string;
+    providerId?: string;
+  }> {
     const models = [...new Set([config.model, ...config.fallbackModels])];
     let lastError: unknown;
     for (const model of models) {
@@ -367,7 +455,11 @@ export class ImageGenerationService {
     prompt: string,
     references: Array<{ mime: string; base64: string }>,
     engineOverride?: 'flux2' | 'flux2-nsfw' | 'sdxl' | 'kontext' | 'qwen',
-  ): Promise<{ data: { bytes: Buffer; contentType: string; url?: string }; model: string }> {
+  ): Promise<{
+    data: { bytes: Buffer; contentType: string; url?: string };
+    model: string;
+    providerId?: string;
+  }> {
     const client = new ComfyUiClient(() => config, { logger: this.deps.logger, fetchImpl: this.fetchImpl });
     // Las referencias se mandan de verdad a ComfyUI (IPAdapter), no solo
     // descritas en el prompt: así se replica la técnica y la paleta reales.

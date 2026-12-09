@@ -1,0 +1,534 @@
+import { fetchPublicResource } from './links.js';
+
+/**
+ * Cliente de generación de imágenes multi-proveedor.
+ *
+ * El operador elige proveedor y modelo en el dashboard; este módulo traduce esa
+ * elección al formato real de cada API. No depende de SDKs: usa `fetch`
+ * inyectable para poder probar sin red.
+ *
+ * Reglas de seguridad:
+ * - La clave viaja solo en cabeceras, nunca en la URL ni en los errores.
+ * - Los mensajes de error no incluyen el cuerpo completo del proveedor.
+ * - Las URL de imagen se descargan con `fetchPublicResource` (SSRF y bytes).
+ * - El resultado debe ser una imagen real (firma PNG/JPEG/WEBP/GIF).
+ */
+
+export type ImageApiStyle = 'openai-images' | 'gemini' | 'openrouter-chat';
+
+export interface CloudImageTarget {
+  /** Id del catálogo: 'openai', 'google', 'xai', 'together', 'fireworks', 'openrouter', ... */
+  providerId: string;
+  /** URL base compatible con OpenAI del proveedor (configurada por el operador). */
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+}
+
+export interface CloudImageRequest {
+  prompt: string;
+  /** Tamaño pedido, p. ej. '1024x1024'. Solo lo usan los estilos que lo admiten. */
+  size?: string;
+  /** Imágenes de referencia opcionales (mime + base64 sin prefijo data:). */
+  references?: Array<{ mime: string; base64: string }>;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
+
+export interface CloudImageResult {
+  mime: string;
+  data: Buffer;
+  model: string;
+}
+
+/** Error normalizado de un proveedor de imágenes. */
+export class ImageProviderError extends Error {
+  readonly status?: number;
+  readonly retryable: boolean;
+
+  constructor(message: string, options: { status?: number; retryable?: boolean } = {}) {
+    super(message);
+    this.name = 'ImageProviderError';
+    if (options.status !== undefined) this.status = options.status;
+    this.retryable = options.retryable === true;
+  }
+}
+
+const DEFAULT_TIMEOUT_MS = 120_000;
+const maxTimeoutMs = 10 * 60_000;
+const MAX_RESPONSE_BYTES = 30 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+const MAX_ERROR_MESSAGE_CHARS = 300;
+const ERROR_BODY_CHARS = 200;
+
+/**
+ * Elige el formato de API según el proveedor y el modelo.
+ *
+ * - OpenRouter expone la generación de imágenes por `chat/completions`.
+ * - Google usa la API nativa de Gemini (`generateContent`) o de Imagen
+ *   (`:predict`); ambas encajan en el estilo `gemini`.
+ * - El resto (OpenAI, xAI, Together, Fireworks y compatibles) usa
+ *   `/images/generations` compatible con OpenAI.
+ */
+export function imageApiStyleFor(providerId: string, _model: string): ImageApiStyle {
+  const provider = providerId.trim().toLowerCase();
+  if (provider === 'openrouter') return 'openrouter-chat';
+  if (provider === 'google' || provider === 'gemini') return 'gemini';
+  return 'openai-images';
+}
+
+/**
+ * Indica si el estilo puede recibir imágenes de referencia en la misma
+ * petición. `/images/generations` no las admite (las ediciones van por
+ * `/images/edits` multipart), Imagen tampoco y Gemini/OpenRouter sí.
+ */
+export function imageStyleAcceptsReferences(style: ImageApiStyle, model = ''): boolean {
+  if (style === 'openai-images') return false;
+  if (style === 'gemini') return !/^imagen/i.test(model.trim().replace(/^models\//i, ''));
+  return true;
+}
+
+export async function generateCloudImage(
+  target: CloudImageTarget,
+  request: CloudImageRequest,
+): Promise<CloudImageResult> {
+  const style = imageApiStyleFor(target.providerId, target.model);
+  const fetchImpl = request.fetchImpl ?? fetch;
+  const timeoutMs = clampTimeout(request.timeoutMs);
+  const signal = combineSignals(request.signal, AbortSignal.timeout(timeoutMs));
+
+  try {
+    const prepared = prepareRequest(style, target, request);
+    const response = await fetchImpl(prepared.url, {
+      method: 'POST',
+      headers: prepared.headers,
+      body: JSON.stringify(prepared.body),
+      signal,
+    });
+
+    if (!response.ok) {
+      const detail = sanitize(await readErrorBody(response), target.apiKey);
+      throw new ImageProviderError(
+        detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`,
+        {
+          status: response.status,
+          retryable: response.status === 429 || response.status >= 500,
+        },
+      );
+    }
+
+    const raw = await readLimitedBody(response, MAX_RESPONSE_BYTES);
+    let payload: unknown;
+    try {
+      payload = JSON.parse(Buffer.from(raw).toString('utf8'));
+    } catch {
+      throw new ImageProviderError('respuesta JSON inválida del proveedor de imagen');
+    }
+
+    const extracted = extractImagePayload(style, payload, target.model);
+    const image =
+      extracted.kind === 'url'
+        ? await downloadImage(extracted.url, timeoutMs)
+        : decodeBase64Image(extracted.base64);
+    return { mime: image.mime, data: image.data, model: target.model };
+  } catch (error) {
+    throw normalizeError(error, target.apiKey);
+  }
+}
+
+interface PreparedRequest {
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+}
+
+function prepareRequest(
+  style: ImageApiStyle,
+  target: CloudImageTarget,
+  request: CloudImageRequest,
+): PreparedRequest {
+  if (style === 'gemini') return prepareGemini(target, request);
+  if (style === 'openrouter-chat') return prepareOpenRouter(target, request);
+  return prepareOpenAiImages(target, request);
+}
+
+function prepareOpenAiImages(
+  target: CloudImageTarget,
+  request: CloudImageRequest,
+): PreparedRequest {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (target.apiKey) headers.authorization = `Bearer ${target.apiKey}`;
+  const body: Record<string, unknown> = {
+    model: target.model,
+    prompt: request.prompt,
+    n: 1,
+  };
+  if (request.size) body.size = request.size;
+  return { url: endpointUrl(target.baseUrl, 'images/generations'), headers, body };
+}
+
+function prepareGemini(target: CloudImageTarget, request: CloudImageRequest): PreparedRequest {
+  const model = nativeModelName(target.model);
+  const base = nativeGoogleBase(target.baseUrl);
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (target.apiKey) headers['x-goog-api-key'] = target.apiKey;
+  const encodedModel = encodeURIComponent(model);
+
+  if (/^imagen/i.test(model)) {
+    // Imagen no usa generateContent: recibe `instances` y devuelve
+    // `predictions[].bytesBase64Encoded`.
+    return {
+      url: `${base}/models/${encodedModel}:predict`,
+      headers,
+      body: {
+        instances: [{ prompt: request.prompt }],
+        parameters: { sampleCount: 1 },
+      },
+    };
+  }
+
+  const parts: Array<Record<string, unknown>> = [{ text: request.prompt }];
+  for (const reference of request.references ?? []) {
+    parts.push({ inlineData: { mimeType: reference.mime, data: reference.base64 } });
+  }
+  return {
+    url: `${base}/models/${encodedModel}:generateContent`,
+    headers,
+    body: {
+      contents: [{ role: 'user', parts }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+    },
+  };
+}
+
+function prepareOpenRouter(
+  target: CloudImageTarget,
+  request: CloudImageRequest,
+): PreparedRequest {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (target.apiKey) headers.authorization = `Bearer ${target.apiKey}`;
+  const references = request.references ?? [];
+  const content: unknown =
+    references.length === 0
+      ? request.prompt
+      : [
+          { type: 'text', text: request.prompt },
+          ...references.map((reference) => ({
+            type: 'image_url',
+            image_url: { url: `data:${reference.mime};base64,${reference.base64}` },
+          })),
+        ];
+  return {
+    url: endpointUrl(target.baseUrl, 'chat/completions'),
+    headers,
+    body: {
+      model: target.model,
+      messages: [{ role: 'user', content }],
+      modalities: ['image', 'text'],
+    },
+  };
+}
+
+type ExtractedImage =
+  | { kind: 'base64'; base64: string }
+  | { kind: 'url'; url: string };
+
+function extractImagePayload(
+  style: ImageApiStyle,
+  payload: unknown,
+  model: string,
+): ExtractedImage {
+  if (style === 'gemini') return extractGeminiImage(payload, model);
+  if (style === 'openrouter-chat') return extractOpenRouterImage(payload);
+  return extractOpenAiImage(payload);
+}
+
+function extractOpenAiImage(payload: unknown): ExtractedImage {
+  const data = asRecord(payload).data;
+  if (Array.isArray(data)) {
+    for (const entry of data) {
+      const item = asRecord(entry);
+      const base64 = firstString(item.b64_json, item.b64Json);
+      if (base64) return { kind: 'base64', base64: stripDataUrl(base64) };
+      const url = firstString(item.url);
+      if (url) return { kind: 'url', url };
+    }
+  }
+  throw new ImageProviderError('respuesta sin imagen del proveedor');
+}
+
+function extractGeminiImage(payload: unknown, model: string): ExtractedImage {
+  const record = asRecord(payload);
+  if (/^imagen/i.test(nativeModelName(model))) {
+    const predictions = record.predictions;
+    if (Array.isArray(predictions)) {
+      for (const entry of predictions) {
+        const item = asRecord(entry);
+        const base64 = firstString(item.bytesBase64Encoded, item.bytes_base64_encoded);
+        if (base64) return { kind: 'base64', base64: stripDataUrl(base64) };
+        const url = firstString(item.url);
+        if (url) return { kind: 'url', url };
+      }
+    }
+    throw new ImageProviderError('respuesta sin imagen de Imagen');
+  }
+
+  const candidates = record.candidates;
+  if (Array.isArray(candidates)) {
+    for (const candidate of candidates) {
+      const parts = asRecord(asRecord(candidate).content).parts;
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts) {
+        const item = asRecord(part);
+        const inline = asRecord(item.inlineData ?? item.inline_data);
+        const base64 = firstString(inline.data);
+        if (base64) return { kind: 'base64', base64: stripDataUrl(base64) };
+        const file = asRecord(item.fileData ?? item.file_data);
+        const url = firstString(file.fileUri, file.file_uri);
+        if (url) return { kind: 'url', url };
+      }
+    }
+  }
+  throw new ImageProviderError('respuesta sin imagen de Gemini');
+}
+
+function extractOpenRouterImage(payload: unknown): ExtractedImage {
+  const choices = asRecord(payload).choices;
+  const firstChoice = Array.isArray(choices) ? asRecord(choices[0]) : {};
+  const assistant = asRecord(firstChoice.message);
+  const images = assistant.images;
+  if (Array.isArray(images)) {
+    for (const entry of images) {
+      const item = asRecord(entry);
+      const url = firstString(
+        asRecord(item.image_url).url,
+        asRecord(item.imageUrl).url,
+        item.url,
+      );
+      if (url) return url.startsWith('data:') ? { kind: 'base64', base64: stripDataUrl(url) } : { kind: 'url', url };
+    }
+  }
+  const content = assistant.content;
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      const item = asRecord(part);
+      const url = firstString(asRecord(item.image_url).url, asRecord(item.imageUrl).url);
+      if (url) return url.startsWith('data:') ? { kind: 'base64', base64: stripDataUrl(url) } : { kind: 'url', url };
+    }
+  }
+  throw new ImageProviderError('respuesta sin imagen de OpenRouter');
+}
+
+async function downloadImage(url: string, timeoutMs: number): Promise<{ mime: string; data: Buffer }> {
+  if (url.startsWith('data:')) {
+    const decoded = decodeBase64Image(url);
+    if (decoded.data.length > MAX_DOWNLOAD_BYTES) {
+      throw new ImageProviderError('imagen de respuesta demasiado grande');
+    }
+    return decoded;
+  }
+
+  // Nunca `fetch` directo: una URL del proveedor también pasa por SSRF y
+  // límite de bytes.
+  const loaded = await fetchPublicResource(url, {
+    timeoutMs,
+    maxBytes: MAX_DOWNLOAD_BYTES,
+    headers: { accept: 'image/*' },
+  });
+  if (!loaded.ok || !loaded.body) {
+    throw new ImageProviderError(`no se pudo descargar la imagen: ${loaded.error ?? loaded.status}`, {
+      ...(loaded.status > 0 ? { status: loaded.status } : {}),
+      retryable: loaded.status === 429 || loaded.status >= 500,
+    });
+  }
+  if (!(loaded.contentType ?? '').startsWith('image/')) {
+    throw new ImageProviderError('la descarga del proveedor no es una imagen');
+  }
+  const data = Buffer.from(loaded.body);
+  const mime = sniffImageMime(data);
+  if (!mime) throw new ImageProviderError('la descarga del proveedor no es una imagen válida');
+  return { mime, data };
+}
+
+function decodeBase64Image(value: string): { mime: string; data: Buffer } {
+  const clean = stripDataUrl(value).replace(/\s+/g, '');
+  if (!clean) throw new ImageProviderError('imagen base64 vacía');
+  const data = Buffer.from(clean, 'base64');
+  if (data.length === 0) throw new ImageProviderError('imagen base64 inválida');
+  if (data.length > MAX_RESPONSE_BYTES) throw new ImageProviderError('imagen de respuesta demasiado grande');
+  const mime = sniffImageMime(data);
+  if (!mime) throw new ImageProviderError('la respuesta del proveedor no es una imagen válida');
+  return { mime, data };
+}
+
+/** Detecta el tipo real por firma de bytes; la cabecera del proveedor no basta. */
+function sniffImageMime(data: Buffer): string | null {
+  if (
+    data.length >= 8 &&
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47 &&
+    data[4] === 0x0d &&
+    data[5] === 0x0a &&
+    data[6] === 0x1a &&
+    data[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (data.length >= 6) {
+    const head = data.toString('ascii', 0, 6);
+    if (head === 'GIF87a' || head === 'GIF89a') return 'image/gif';
+  }
+  if (data.length >= 12) {
+    if (data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP') {
+      return 'image/webp';
+    }
+  }
+  return null;
+}
+
+async function readLimitedBody(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ImageProviderError('respuesta del proveedor demasiado grande');
+  }
+  if (!response.body) {
+    const buffer = new Uint8Array(await response.arrayBuffer());
+    if (buffer.byteLength > maxBytes) throw new ImageProviderError('respuesta del proveedor demasiado grande');
+    return buffer;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value || value.byteLength === 0) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ImageProviderError('respuesta del proveedor demasiado grande');
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+async function readErrorBody(response: Response): Promise<string> {
+  try {
+    const raw = await readLimitedBody(response, MAX_ERROR_BODY_BYTES);
+    return Buffer.from(raw).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function normalizeError(error: unknown, apiKey?: string): ImageProviderError {
+  if (error instanceof ImageProviderError) {
+    return new ImageProviderError(redact(error.message, apiKey).slice(0, MAX_ERROR_MESSAGE_CHARS), {
+      ...(error.status !== undefined ? { status: error.status } : {}),
+      retryable: error.retryable,
+    });
+  }
+  if (isAbortError(error)) {
+    return new ImageProviderError('tiempo de espera agotado', { retryable: true });
+  }
+  const detail = redact(error instanceof Error ? error.message : String(error), apiKey)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_ERROR_MESSAGE_CHARS);
+  return new ImageProviderError(detail ? `fallo del proveedor de imagen: ${detail}` : 'fallo del proveedor de imagen', {
+    retryable: true,
+  });
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError' || error.name === 'TimeoutFailure')
+  );
+}
+
+/** Recorta y elimina cualquier aparición de la clave antes de exponer el error. */
+function sanitize(value: string, apiKey?: string): string {
+  return redact(value, apiKey).replace(/\s+/g, ' ').trim().slice(0, ERROR_BODY_CHARS);
+}
+
+function redact(value: string, apiKey?: string): string {
+  if (!apiKey) return value;
+  return value.split(apiKey).join('[redactado]');
+}
+
+function clampTimeout(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_TIMEOUT_MS;
+  return Math.max(1, Math.min(maxTimeoutMs, Math.trunc(value)));
+}
+
+function combineSignals(...signals: Array<AbortSignal | undefined>): AbortSignal {
+  const active = signals.filter((signal): signal is AbortSignal => Boolean(signal));
+  const anySignal = (AbortSignal as typeof AbortSignal & { any?: (items: AbortSignal[]) => AbortSignal }).any;
+  if (active.length === 0) return new AbortController().signal;
+  if (active.length === 1) return active[0]!;
+  if (anySignal) return anySignal(active);
+
+  const controller = new AbortController();
+  for (const signal of active) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+function endpointUrl(baseUrl: string, suffix: string): string {
+  const base = baseUrl.trim().replace(/\/+$/, '');
+  if (base.endsWith(`/${suffix}`)) return base;
+  return `${base}/${suffix}`;
+}
+
+function nativeModelName(model: string): string {
+  return model.trim().replace(/^models\//i, '');
+}
+
+/**
+ * Deriva la base nativa de Google a partir de la base compatible con OpenAI:
+ * `.../v1beta/openai` -> `.../v1beta`, y añade `/v1beta` si falta versión.
+ */
+function nativeGoogleBase(baseUrl: string): string {
+  let base = baseUrl.trim().replace(/\/+$/, '');
+  base = base.replace(/\/openai$/i, '');
+  if (!/\/v\d+(?:beta|alpha)?$/i.test(base)) base = `${base}/v1beta`;
+  return base;
+}
+
+function stripDataUrl(value: string): string {
+  const match = /^data:[^;,]+;base64,(.*)$/s.exec(value);
+  return match?.[1] ?? value;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return undefined;
+}

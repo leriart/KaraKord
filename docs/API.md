@@ -39,6 +39,8 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
 | `GET /api/servers` | lista de guilds con estado, actividad, stats y acceso |
 | `GET /api/settings` | settings efectivos (identidad, participación, acceso, conexiones, búsqueda web) |
 | `GET /api/connections` | conexión IA/Discord sin secretos + estado de seguridad |
+| `GET /api/providers` | proveedores del catálogo, roles de modelo y estado de Copilot (admin) |
+| `GET /api/providers/:id/models` | modelos del proveedor, en vivo si está conectado o solo catálogo (admin) |
 | `GET /api/channels?guildId=&limit=` | canales y políticas, filtrable por servidor |
 | `GET /api/capabilities` | capacidades, propuestas y ejecuciones |
 | `GET /api/voice` | disponibilidad, sesiones, TTS/STT |
@@ -67,6 +69,12 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
 | POST | `/api/jobs/:id/retry` | admin |
 | PUT | `/api/privacy/users/:id/consent` `{guildId?,memory?,dm?,proactive?}` | admin |
 | PUT | `/api/connections` | admin |
+| PUT | `/api/providers/:id` `{baseUrl?,apiKey?,apiKeyAction?}` | admin |
+| DELETE | `/api/providers/:id` | admin |
+| POST | `/api/providers/:id/test` `{model?}` | admin |
+| PUT | `/api/model-roles` `{roles}` | admin |
+| POST | `/api/providers/copilot/device/start` | owner |
+| POST | `/api/providers/copilot/device/poll` `{flowId}` | owner |
 | POST | `/api/connections/test/ai` | admin |
 | POST | `/api/connections/test/discord` | admin |
 | POST | `/api/connections/reload` | admin |
@@ -128,6 +136,63 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
   `apiKeyConfigured` / `tokenConfigured`.
 - Cambiar el token de Discord devuelve `restartRequired: true`; reinicia el
   proceso.
+
+## Proveedores de IA y modelos por tarea
+
+- `GET /api/providers` (admin) → `{ providers: [{ id, name, api, auth, kinds,
+  defaultBaseUrl, baseUrl, connected, hasKey, docsUrl?, notes? }], roles:
+  { reply, judge, agent, vision, voice, summary, extraction, image }, copilot:
+  { connected, login? } }`. `baseUrl` es la URL configurada (`''` = usar la del
+  catálogo). `connected` exige estar en `connections.providers` y, en
+  proveedores con `auth: apiKey|device`, tener secreto. Nunca se devuelven
+  claves ni tokens.
+- `PUT /api/providers/:id` (admin + CSRF) body `{ baseUrl?, apiKey?,
+  apiKeyAction?: 'keep'|'set'|'clear' }` → misma forma que el GET. `404` si el
+  id no existe; `400` si `baseUrl` no es una URL `http`/`https` válida (máx.
+  500, sin credenciales embebidas), si la clave no mide 4-500 caracteres o si
+  se intenta enviar `apiKey` a `copilot` (se conecta con el flujo de
+  dispositivo). Guarda la clave cifrada y audita `providers.update` con
+  `{ id, baseUrlChanged, keyAction }` (sin la clave).
+- `DELETE /api/providers/:id` (admin + CSRF) → misma forma que el GET. Borra el
+  secreto, quita el proveedor de `connections.providers` y deja en
+  `{ provider: '', model: '' }` los roles que lo usaban. Audita
+  `providers.disconnect`.
+- `POST /api/providers/:id/test` (admin + CSRF) body `{ model? }` →
+  `{ ok, latencyMs?, model?, error? }`. Envía un mensaje mínimo al proveedor de
+  chat (timeout 20 s) y devuelve errores genéricos (`HTTP <código>` o
+  `sin respuesta`), sin URL interna, clave ni stack. Límite: 10 pruebas por
+  minuto por sesión. Audita `providers.test` con `{ id, model, ok }`.
+- `GET /api/providers/:id/models` (admin) → `{ models: [{ id, name, kind:
+  'chat'|'image', vision?, reasoning?, tools? }], source: 'live'|'catalog' }`.
+  Intenta la lista en vivo para Copilot (`listCopilotModels`) y para
+  proveedores OpenAI-compatible conectados (`GET {baseUrl}/models`, timeout
+  8 s, máximo 2 MB); los metadatos del catálogo ganan y los ids desconocidos
+  entran como `chat`. Los modelos de imagen del catálogo siempre aparecen.
+  Cachea en memoria 5 min por proveedor + baseUrl. Si la consulta falla o el
+  proveedor no está conectado, devuelve el catálogo. La URL puede ser local:
+  la decide el operador, pero debe usar `http`/`https`.
+- `PUT /api/model-roles` (admin + CSRF) body `{ roles: { <rol>: { provider,
+  model } } }` → `{ roles }` con el mapa completo. Roles válidos: `reply`,
+  `judge`, `agent`, `vision`, `voice`, `summary`, `extraction`, `image`.
+  `{ provider: '', model: '' }` hereda la conexión principal. El proveedor debe
+  existir y estar conectado; `image` exige un proveedor con capacidad de
+  imagen. Audita `models.roles.update`.
+
+### GitHub Copilot (solo owner)
+
+- `POST /api/providers/copilot/device/start` → `{ flowId, userCode,
+  verificationUri, expiresIn, interval }`. El `deviceCode` nunca sale del
+  servidor. Máximo 3 flujos activos y 5 inicios por hora por owner (`429`).
+- `POST /api/providers/copilot/device/poll` body `{ flowId }` → `{ status:
+  'pending'|'slow_down'|'ok'|'expired'|'denied', login? }`. Solo el owner que
+  inició el flujo puede sondearlo (`404` en cualquier otro caso). Respeta el
+  intervalo y, con `ok`, guarda el token OAuth cifrado, conecta `copilot` y
+  audita `providers.copilot.connect` con `{ login }` (sin token).
+
+> Advertencia: conectar GitHub Copilot usa la **suscripción personal** del
+> owner y su flujo OAuth de dispositivo. No es una API pública para bots ni
+> debe compartirse entre varias personas o servidores; cada owner debe conectar
+> su propia cuenta y respetar los términos de GitHub Copilot.
 
 ## Operación, privacidad y auditoría
 

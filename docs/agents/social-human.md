@@ -97,6 +97,29 @@ actualiza con `set_focus`, `remember_moment`, `note_thought`, `set_energy`,
   (`catchUpMaxActions`, 2 por defecto). Solo procesa menciones o respuestas al
   bot; no revive conversaciones frías.
 
+## Vida propia
+
+Controlada por `humanity.life` (`enabled`, `routine`, `emotions`, `opinions`,
+`bonds`, `activities`). Tablas en la migración v16.
+
+- **Ánimo** (`src/human/emotions.ts`): valencia/activación por ámbito, con
+  decaimiento hacia neutro (semivida 6 h) y suelo de valencia en -0.6. Solo
+  matiza el tono; nunca se usa para presionar o reprochar.
+- **Opiniones** (`src/human/opinions.ts`): una postura por tema y ámbito, con
+  historial de cambios. `set` rechaza política, religión, etnia, orientación e
+  identidad, salud, finanzas, temas legales y personas concretas.
+- **Rutina y diario** (`src/human/life.ts`): fase del día y un diario de cosas
+  que ocurrieron de verdad (dibujos, juegos, música). No se registra nada de un
+  MD y no se inventan experiencias humanas.
+- **Vínculos** (`src/memory/bonds.ts`): bromas internas, apodos y momentos.
+  Exigen consentimiento de memoria de todos los participantes, no cruzan
+  servidores, lo de un MD solo vuelve a ese MD, y se borran con «olvídame».
+- **Actividades** (`src/community/activities.ts`): juegos, retos y planes
+  abiertos por servidor.
+
+`src/index.ts` une todo en `lifeContext`, que el respondedor añade al prompt
+solo cuando la memoria personal está permitida.
+
 ## Iniciativa
 
 Hay dos capas:

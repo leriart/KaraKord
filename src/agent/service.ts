@@ -20,6 +20,8 @@ import type { Logger } from '../logger.js';
 import type { MemoryStore } from '../memory/store.js';
 import { buildPersonalContext } from '../memory/personalContext.js';
 import type { SocialMemory } from '../memory/social.js';
+import type { BondMemory } from '../memory/bonds.js';
+import type { ActivityService } from '../community/activities.js';
 import type { SettingsService } from '../settings/service.js';
 import type { GifService } from '../actions/gifs.js';
 import { MEME_TEMPLATES, type MemeService, type MemeResult } from '../actions/memes.js';
@@ -60,6 +62,22 @@ import {
   type CommunityGuildLike,
   type CommunityTextChannelLike,
 } from './communityTools.js';
+import {
+  closeActivity,
+  forgetBond,
+  getMood,
+  getOpinion,
+  listActivities,
+  noteLifeEvent,
+  recallBonds,
+  rememberBond,
+  setOpinion,
+  startActivity,
+  updateActivity,
+  type EmotionPort,
+  type LifeJournalPort,
+  type OpinionPort,
+} from './lifeTools.js';
 import type { AgentToolPort, ToolOutcome } from './port.js';
 
 export type AgentTrigger = 'after_reply' | 'scheduled';
@@ -111,6 +129,11 @@ export interface AgentDeps {
   ignoredChannels?: ReadonlySet<string>;
   scheduleIntent?: (input: AgentIntentInput) => { id: string; at: number } | null;
   reminders?: AgentReminderPort;
+  bonds?: BondMemory;
+  activities?: ActivityService;
+  opinions?: OpinionPort;
+  emotions?: EmotionPort;
+  life?: LifeJournalPort;
   fetchImpl?: typeof fetch;
 }
 
@@ -282,6 +305,10 @@ Vida interior y memoria humana:
 - Si una charla te cansa o te alegra, reflejalo con set_energy y ajustá tu longitud. La energía baja no te exime de responder una mención directa.
 - Si incomodaste a alguien, usa repair_moment y repará de verdad: reconocé, pedí perdón una vez y cambiá la conducta.
 - Cada tanto, mirá get_human_report y guardá una save_reflection breve. No repitas siempre la misma versión de ti misma.
+- Los vínculos (bromas internas, apodos, rituales, fechas) se guardan con remember_bond cuando el grupo los repite; no guardes cada chiste. Recupéralos con recall_bonds y úsalos con naturalidad, sin repetirlos ni forzarlos.
+- Ten opiniones propias en temas ligeros: consúltalas con get_opinion, fíjalas con set_opinion y podés discrepar con respeto o cambiar de opinión. No fijes postura en temas sensibles; tu ánimo actual está en get_mood.
+- Si el ambiente lo pide, proponé o seguí un juego, reto o plan con start_activity, list_activities y update_activity, sin monopolizar el canal.
+- Apuntá en tu diario lo que hiciste de verdad con note_life_event (solo en servidores); no inventes experiencias humanas.
 - No inventes un estado que no esté en las herramientas ni uses estas herramientas como decoración: úsalas cuando aporten.
 
 Herramientas disponibles (referencia para proveedores sin function calling):
@@ -641,6 +668,27 @@ export class AgentService implements AgentToolPort {
   ): boolean {
     if (HUMAN_TOOLS.has(name)) {
       return Boolean(this.deps.humanState);
+    }
+    const life = settings.humanity.life;
+    if (name === 'remember_bond' || name === 'recall_bonds' || name === 'forget_bond') {
+      return Boolean(this.deps.bonds) && life.enabled && life.bonds;
+    }
+    if (name === 'get_opinion' || name === 'set_opinion') {
+      return Boolean(this.deps.opinions) && life.enabled && life.opinions;
+    }
+    if (name === 'get_mood') {
+      return Boolean(this.deps.emotions) && life.enabled && life.emotions;
+    }
+    if (name === 'note_life_event') {
+      return Boolean(this.deps.life) && life.enabled && life.routine;
+    }
+    if (
+      name === 'start_activity' ||
+      name === 'update_activity' ||
+      name === 'list_activities' ||
+      name === 'close_activity'
+    ) {
+      return Boolean(this.deps.activities) && life.enabled && life.activities;
     }
     if (name === 'send_voice_note') {
       return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
@@ -3568,6 +3616,256 @@ export class AgentService implements AgentToolPort {
           kind: 'read',
           value: this.voiceStatusContext(guild, settings.agent.allowVoice, event.userId),
         };
+      }
+      case 'remember_bond': {
+        if (!this.deps.bonds) {
+          return { kind: 'write', sent: false, ok: false, error: 'vínculos no configurados' };
+        }
+        const rawUserId = args.userId;
+        const userId = rawUserId === undefined ? event.userId : idArg(rawUserId);
+        if (rawUserId !== undefined && !userId) {
+          return { kind: 'write', sent: false, ok: false, error: 'userId inválido' };
+        }
+        let participants: string[] | undefined;
+        if (args.participants !== undefined) {
+          if (!Array.isArray(args.participants)) {
+            return { kind: 'write', sent: false, ok: false, error: 'participants inválidos' };
+          }
+          const parsed: string[] = [];
+          for (const item of args.participants) {
+            const id = idArg(item);
+            if (!id) {
+              return { kind: 'write', sent: false, ok: false, error: 'participants inválidos' };
+            }
+            parsed.push(id);
+          }
+          participants = parsed;
+        }
+        return rememberBond({
+          bonds: this.deps.bonds,
+          guildId: event.guildId ?? '',
+          ...(userId ? { userId } : {}),
+          ...(participants ? { participants } : {}),
+          kind: stringArg(args.kind),
+          title: stringArg(args.title),
+          detail: stringArg(args.detail),
+          channelId: event.channelId,
+          sourceMessageId: event.messageId,
+          now,
+        });
+      }
+      case 'recall_bonds': {
+        if (!this.deps.bonds) {
+          return { kind: 'read', value: { error: 'vínculos no configurados' } };
+        }
+        const rawUserId = args.userId;
+        const userId = rawUserId === undefined ? event.userId : idArg(rawUserId);
+        if (rawUserId !== undefined && !userId) {
+          return { kind: 'read', value: { error: 'userId inválido' } };
+        }
+        return recallBonds({
+          bonds: this.deps.bonds,
+          guildId: event.guildId ?? '',
+          ...(userId ? { userId } : {}),
+          query: stringArg(args.query),
+          limit: Number.isFinite(Number(args.limit)) ? Number(args.limit) : undefined,
+          now,
+        });
+      }
+      case 'forget_bond': {
+        if (!this.deps.bonds) {
+          return { kind: 'write', sent: false, ok: false, error: 'vínculos no configurados' };
+        }
+        return forgetBond({
+          bonds: this.deps.bonds,
+          bondId: stringArg(args.bondId),
+          guildId: event.guildId ?? '',
+          userId: event.userId,
+          isAdmin: Boolean(event.userId && isAdmin(settings.access, event.userId)),
+          now,
+        });
+      }
+      case 'get_opinion': {
+        if (!this.deps.opinions) {
+          return { kind: 'read', value: { error: 'opiniones no configuradas' } };
+        }
+        return getOpinion({
+          opinions: this.deps.opinions,
+          topic: stringArg(args.topic),
+          guildId: event.guildId ?? '',
+        });
+      }
+      case 'set_opinion': {
+        if (!this.deps.opinions) {
+          return { kind: 'write', sent: false, ok: false, error: 'opiniones no configuradas' };
+        }
+        return setOpinion({
+          opinions: this.deps.opinions,
+          topic: stringArg(args.topic),
+          stance: stringArg(args.stance),
+          reason: stringArg(args.reason),
+          confidence: Number.isFinite(Number(args.confidence)) ? Number(args.confidence) : undefined,
+          guildId: event.guildId ?? '',
+        });
+      }
+      case 'get_mood': {
+        if (!this.deps.emotions) {
+          return { kind: 'read', value: { error: 'ánimo no configurado' } };
+        }
+        return getMood({ emotions: this.deps.emotions, scope: event.guildId ?? '' });
+      }
+      case 'note_life_event': {
+        if (!this.deps.life) {
+          return { kind: 'write', sent: false, ok: false, error: 'diario no configurado' };
+        }
+        return noteLifeEvent({
+          life: this.deps.life,
+          kind: stringArg(args.kind),
+          summary: stringArg(args.summary),
+          detail: stringArg(args.detail),
+          guildId: event.guildId,
+        });
+      }
+      case 'start_activity': {
+        if (!this.deps.activities) {
+          return { kind: 'write', sent: false, ok: false, error: 'actividades no configuradas' };
+        }
+        if (!event.guildId) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        }
+        let channelId = event.channelId;
+        const rawChannelId = args.channelId;
+        if (rawChannelId !== undefined) {
+          const parsedChannel = idArg(rawChannelId);
+          if (!parsedChannel) {
+            return { kind: 'write', sent: false, ok: false, error: 'channelId inválido' };
+          }
+          const guild = this.deps.client.guilds.cache.get(event.guildId);
+          if (!guild?.channels.cache.has(parsedChannel)) {
+            return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+          }
+          channelId = parsedChannel;
+        }
+        if (!channelId) {
+          return { kind: 'write', sent: false, ok: false, error: 'falta channelId' };
+        }
+        let state: Record<string, unknown> | undefined;
+        if (args.state !== undefined) {
+          if (isRecord(args.state)) {
+            state = args.state;
+          } else if (typeof args.state === 'string') {
+            const parsedState = parseToolArguments(args.state);
+            if (!parsedState) {
+              return { kind: 'write', sent: false, ok: false, error: 'state inválido' };
+            }
+            state = parsedState;
+          } else {
+            return { kind: 'write', sent: false, ok: false, error: 'state inválido' };
+          }
+        }
+        const closesAt =
+          args.closesAt === undefined || args.closesAt === null
+            ? undefined
+            : Number(args.closesAt);
+        if (closesAt !== undefined && !Number.isFinite(closesAt)) {
+          return { kind: 'write', sent: false, ok: false, error: 'closesAt inválido' };
+        }
+        return startActivity({
+          activities: this.deps.activities,
+          guildId: event.guildId,
+          channelId,
+          kind: stringArg(args.kind),
+          title: stringArg(args.title),
+          state,
+          closesAt,
+          startedBy: event.userId,
+          now,
+        });
+      }
+      case 'update_activity': {
+        if (!this.deps.activities) {
+          return { kind: 'write', sent: false, ok: false, error: 'actividades no configuradas' };
+        }
+        if (!event.guildId) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        }
+        let state: Record<string, unknown> | undefined;
+        if (args.state !== undefined) {
+          if (isRecord(args.state)) {
+            state = args.state;
+          } else if (typeof args.state === 'string') {
+            const parsedState = parseToolArguments(args.state);
+            if (!parsedState) {
+              return { kind: 'write', sent: false, ok: false, error: 'state inválido' };
+            }
+            state = parsedState;
+          } else {
+            return { kind: 'write', sent: false, ok: false, error: 'state inválido' };
+          }
+        }
+        let closesAt: number | null | undefined;
+        if (args.closesAt !== undefined) {
+          if (args.closesAt === null) {
+            closesAt = null;
+          } else {
+            const parsedClose = Number(args.closesAt);
+            if (!Number.isFinite(parsedClose)) {
+              return { kind: 'write', sent: false, ok: false, error: 'closesAt inválido' };
+            }
+            closesAt = parsedClose;
+          }
+        }
+        const scoreDelta =
+          args.scoreDelta === undefined ? undefined : Number(args.scoreDelta);
+        if (scoreDelta !== undefined && !Number.isFinite(scoreDelta)) {
+          return { kind: 'write', sent: false, ok: false, error: 'scoreDelta inválido' };
+        }
+        return updateActivity({
+          activities: this.deps.activities,
+          activityId: stringArg(args.activityId),
+          guildId: event.guildId,
+          userId: event.userId,
+          title: stringArg(args.title),
+          state,
+          closesAt,
+          join: boolArg(args.join, false),
+          scoreDelta,
+          now,
+        });
+      }
+      case 'list_activities': {
+        if (!this.deps.activities) {
+          return { kind: 'read', value: { error: 'actividades no configuradas' } };
+        }
+        if (!event.guildId) {
+          return { kind: 'read', value: { error: 'solo funciona en servidores' } };
+        }
+        let channelId: string | undefined;
+        if (args.channelId !== undefined) {
+          channelId = idArg(args.channelId);
+          if (!channelId) return { kind: 'read', value: { error: 'channelId inválido' } };
+        }
+        return listActivities({
+          activities: this.deps.activities,
+          guildId: event.guildId,
+          channelId,
+          limit: Number.isFinite(Number(args.limit)) ? Number(args.limit) : undefined,
+          now,
+        });
+      }
+      case 'close_activity': {
+        if (!this.deps.activities) {
+          return { kind: 'write', sent: false, ok: false, error: 'actividades no configuradas' };
+        }
+        if (!event.guildId) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo funciona en servidores' };
+        }
+        return closeActivity({
+          activities: this.deps.activities,
+          activityId: stringArg(args.activityId),
+          guildId: event.guildId,
+          now,
+        });
       }
       default:
         return { kind: 'write', sent: false, ok: false, error: `herramienta desconocida: ${action.tool}` };

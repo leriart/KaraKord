@@ -80,6 +80,28 @@ Límites destacados (no los inventes; están en el schema):
 - `connections.ai.maxTokens` 1–32.000; timeout 1.000–120.000 ms.
 - `access.guildWhitelist` máximo 500 IDs; `dmWhitelist` máximo 5.000.
 
+## Modelos por tarea
+
+`connections.providers` guarda los proveedores conectados (id del catálogo →
+`baseUrl`; las claves van en `SecretStore` como `provider.<id>.apiKey`) y
+`connections.roles` asigna `{ provider, model }` a `reply`, `judge`, `agent`,
+`vision`, `voice`, `summary`, `extraction` e `image`. Un rol con `provider`
+vacío hereda `connections.ai` (o `judgeAi`). `BrainRouter` resuelve cada rol
+en vivo (`src/brain/roles.ts`); los turnos con imágenes van al rol `vision`
+cuando está asignado (`src/brain/visionSwitch.ts`). El catálogo vive en
+`src/brain/catalog.ts` y se compara con models.dev mediante
+`npx tsx scripts/update-model-catalog.ts`.
+
+GitHub Copilot (`src/brain/copilot.ts`) se conecta con código de dispositivo y
+usa la suscripción personal del owner: no es una API pública para bots y
+GitHub podría considerarlo fuera de sus términos. Se identifica con el cliente
+OAuth de un editor; se puede cambiar con `KARAKORD_COPILOT_CLIENT_ID`. No
+genera imágenes. Con el worker local de imágenes activo, este tiene prioridad
+sobre el rol `image`.
+
+`SettingsService.replace` existe para quitar claves de un registro, algo que
+`update` no puede hacer porque mezcla.
+
 ## Precedencia env/DB
 
 1. `loadConfig()` valida `.env` y produce `AppConfig`.
