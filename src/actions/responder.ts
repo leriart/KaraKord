@@ -39,6 +39,8 @@ import { createInvite, createNativePoll, forwardMessage, pinMessage } from './di
 import { isSafeMediaUrl } from './media.js';
 import { avatarRecognitionCues, getAvatarSnapshot, matchImageToAvatar } from './selfImage.js';
 import { referenceContext } from './reference.js';
+import { listDmContacts } from './dmContacts.js';
+import { isAdmin } from '../security/access.js';
 import type { SttService } from '../voice/stt.js';
 import { detectStyle, type SpeechStyle } from '../voice/prosody.js';
 import { SendQueue } from './queue.js';
@@ -111,6 +113,8 @@ export type ResponseVerdict = 'reply' | 'chime' | 'mention';
 const TEXTUAL_DELIVERY_TOOLS = new Set([
   'send_voice_note',
   'send_media',
+  'send_image',
+  'forward_files',
   'create_poll',
   'react',
 ]);
@@ -185,6 +189,9 @@ export class ResponseService {
       message.author.globalName ??
       message.author.displayName ??
       message.author.username;
+    const dmContacts = isAdmin(settings.access, authorId)
+      ? await listDmContacts(message.client, settings.access, 20)
+      : [];
     let stickerId =
       options.stickerId && /^\d{15,25}$/.test(options.stickerId) ? options.stickerId : undefined;
     let mediaUrl = isSafeMediaUrl(options.memeUrl)
@@ -458,6 +465,12 @@ export class ResponseService {
       })),
       insideJokes,
       mentionedContext,
+      dmContacts: dmContacts.map((contact) => ({
+        id: contact.id,
+        name: contact.displayName ?? contact.username ?? contact.id,
+        ...(contact.username ? { username: contact.username } : {}),
+        allowed: contact.allowed,
+      })),
       disclosure: settings.humanity.disclosure,
       attachments: [...message.attachments.values()].map((attachment) => ({
         name: attachment.name,
@@ -610,6 +623,22 @@ export class ResponseService {
       }
       if (available.has('send_media')) {
         hints.push('si pide un sticker, GIF o meme, llama a send_media');
+      }
+      if (available.has('send_image')) {
+        hints.push(
+          'para mandar un dibujo por MD usa send_image con recipientUserId de dmContacts; no digas que no tienes el ID',
+        );
+      }
+      if (available.has('forward_files')) {
+        hints.push('para reenviar archivos por MD usa forward_files con recipientUserId');
+      }
+      if (available.has('request_dm')) {
+        hints.push(
+          'si el destinatario está en dmContacts, usa su ID con request_dm o send_message; no pidas el ID',
+        );
+      }
+      if (available.has('list_dm_contacts')) {
+        hints.push('si no sabes el ID de alguien autorizado, usa list_dm_contacts');
       }
       if (available.has('group_snapshot')) {
         hints.push('si hay varias personas hablando, usa group_snapshot antes de contestar');
@@ -817,7 +846,9 @@ export class ResponseService {
             const deliverable =
               call.name === 'send_voice_note' ||
               call.name === 'send_media' ||
-              call.name === 'create_poll';
+              call.name === 'create_poll' ||
+              call.name === 'send_image' ||
+              call.name === 'forward_files';
             if (
               deliverable &&
               (held() || (options.beforeSend && !(await options.beforeSend())))
@@ -863,7 +894,14 @@ export class ResponseService {
                 if (typeof id === 'string') actionMessageIds.push(id);
               }
               if (outcome.ok && call.name === 'send_voice_note') actionVoice = true;
-              if (outcome.ok && call.name === 'send_media') actionMedia = true;
+              if (
+                outcome.ok &&
+                (call.name === 'send_media' ||
+                  call.name === 'send_image' ||
+                  call.name === 'forward_files')
+              ) {
+                actionMedia = true;
+              }
               if (!outcome.ok) {
                 toolErrors.push(`${call.name}: ${outcome.error ?? 'error'}`);
               }
@@ -1179,7 +1217,14 @@ export class ResponseService {
           if (typeof id === 'string') actionMessageIds.push(id);
         }
         if (outcome.ok && call.name === 'send_voice_note') actionVoice = true;
-        if (outcome.ok && call.name === 'send_media') actionMedia = true;
+        if (
+          outcome.ok &&
+          (call.name === 'send_media' ||
+            call.name === 'send_image' ||
+            call.name === 'forward_files')
+        ) {
+          actionMedia = true;
+        }
         if (!outcome.ok) {
           toolErrors.push(`${call.name}: ${outcome.error ?? 'error'}`);
         }

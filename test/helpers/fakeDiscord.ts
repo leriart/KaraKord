@@ -28,7 +28,11 @@ export interface FakeMessageOptions {
 
 export interface FakeDiscord {
   message: Message;
-  client: { user: { id: string; username: string }; guilds: { cache: Map<string, unknown> } };
+  client: {
+    user: { id: string; username: string };
+    guilds: { cache: Map<string, unknown> };
+    users: unknown;
+  };
   sent: SentMessage[];
   threadSent: SentMessage[];
   reactions: string[];
@@ -46,6 +50,20 @@ export interface FakeDiscord {
  */
 export function createFakeMessage(options: FakeMessageOptions = {}): FakeDiscord {
   const bot = { id: '999999999999999999', username: 'KaraKord', bot: true };
+  const client = {
+    user: bot,
+    guilds: { cache: new Map<string, unknown>() },
+    users: {
+      cache: new Map<string, unknown>(),
+      fetch: async (id: string) => ({
+        id,
+        username: `user-${id}`,
+        globalName: `User ${id}`,
+        displayName: `User ${id}`,
+        send: async () => ({ id: `dm-${id}`, channelId: `dm-${id}` }),
+      }),
+    },
+  };
   const sent: SentMessage[] = [];
   const threadSent: SentMessage[] = [];
   const reactions: string[] = [];
@@ -135,7 +153,7 @@ export function createFakeMessage(options: FakeMessageOptions = {}): FakeDiscord
           name: 'Test Guild',
           channels: { cache: new Map([[channel.id, channel]]) },
         },
-    client: { user: bot, guilds: { cache: new Map() } },
+    client,
     mentions: {
       users: mentionedUsers,
       members: {
@@ -188,7 +206,7 @@ export function createFakeMessage(options: FakeMessageOptions = {}): FakeDiscord
 
   return {
     message: message as unknown as Message,
-    client: { user: bot, guilds: { cache: new Map() } },
+    client,
     sent,
     threadSent,
     reactions,

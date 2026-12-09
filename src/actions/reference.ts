@@ -37,6 +37,7 @@ export async function referenceContext(message: Message, deps: ReferenceDeps): P
     'Contenido citado de ' + referenced.author.username + ' (' + referenced.author.id + '):',
     referenced.content?.trim() || '[sin texto]',
   );
+  lines.push(`ID del mensaje citado: ${referenced.id}. Úsalo con forward_files si te piden reenviar sus archivos.`);
 
   const attachments = [...referenced.attachments.values()];
   const images = attachments.filter((attachment) =>

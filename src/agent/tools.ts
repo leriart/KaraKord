@@ -493,8 +493,9 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'list_dm_contacts',
     description:
-      'Ver las personas con permiso para recibir tus MDs, con nombre, ID y origen del permiso.',
+      'Ver las personas con permiso para recibir tus MDs, con nombre, ID y origen del permiso. Úsalo si te piden escribir a alguien autorizado y no sabes su ID.',
     readOnly: true,
+    reply: true,
     parameters: EMPTY,
   },
   {

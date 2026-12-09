@@ -7,6 +7,7 @@ import type { GifService } from '../src/actions/gifs.js';
 import type { MemeService } from '../src/actions/memes.js';
 import type { WebSearchPort } from '../src/actions/webSearch.js';
 import type { VoiceManager } from '../src/voice/manager.js';
+import type { ImageGenerationService } from '../src/actions/imageGeneration.js';
 import { CostService } from '../src/observability/cost.js';
 import { Metrics } from '../src/observability/metrics.js';
 import { logger } from '../src/logger.js';
@@ -101,6 +102,7 @@ function build(
     voice?: VoiceManager;
     tts?: AgentTtsPort;
     humanState?: HumanStateService;
+    image?: ImageGenerationService;
   } = {},
 ) {
   env = createTestEnv();
@@ -238,6 +240,7 @@ function build(
     voice: options.voice,
     tts: options.tts,
     humanState,
+    image: options.image,
     scheduleIntent: scheduleIntent
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
@@ -503,6 +506,57 @@ describe('agente autónomo', () => {
     });
     expect(result.sent).toBe(true);
     expect(dms.map((entry) => entry.userId)).toEqual(['222']);
+  });
+
+  it('manda un dibujo por MD a una persona de la whitelist', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const image = {
+      findImage: async () => ({ id: 'img-1', path: '/tmp/fake.png' }),
+      markDelivered: async () => undefined,
+      gallery: async () => [],
+    } as unknown as ImageGenerationService;
+    const { agent, dms, dmPayloads } = build(
+      sent,
+      '{"thought":"entrego","actions":[{"tool":"send_image","args":{"imageId":"img-1","recipientUserId":"222","caption":"Ahí va"}}]}',
+      undefined,
+      { image },
+    );
+    env.settings.update({
+      access: { dmWhitelist: ['222'] },
+      humanity: { actions: { imageGeneration: true } },
+    });
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(result.sent).toBe(true);
+    expect(dms.map((entry) => entry.userId)).toEqual(['222']);
+    expect(dmPayloads[0]?.files).toHaveLength(1);
+  });
+
+  it('expone los contactos autorizados de MD al owner', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain('{"thought":"no aporta","actions":[]}');
+    const { agent } = build(sent, '', undefined, { brain });
+    env.settings.update({
+      access: { ownerUsers: ['user-1'], dmWhitelist: ['222'] },
+    });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    const payload = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as {
+      dmContacts?: Array<{ id: string }>;
+    };
+    expect(payload.dmContacts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: '222' })]),
+    );
   });
 
   it('pide aprobación al owner para un MD a alguien no autorizado', async () => {

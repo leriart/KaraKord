@@ -40,9 +40,10 @@ import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { truncate } from '../util/text.js';
 import { stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
-import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin } from '../security/access.js';
+import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isDmAllowed } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
+import { formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import type { AgentToolPort, ToolOutcome } from './port.js';
 
@@ -212,7 +213,7 @@ Reglas:
 - Respeta límites y canales. Antes de actuar, piensa si de verdad aporta: revisa el contexto, lo que quedó pendiente y lo que preocupa a la gente. Si aporta, actúa; si no, termina sin llamar a nada.
 - En canales de servidor, si ves algo pendiente o algo que le preocupa a alguien, puedes mencionarlo o preguntarle con naturalidad, sin convertirlo en vigilancia ni en terapia.
 - Si alguien menciona algo pendiente (un examen, una cita, un problema) y te importa, guárdalo con remember (commitment y when) y retómalo más tarde en el canal o con schedule_intent. No conviertas cada charla en un seguimiento.
-- Con quien ya está autorizado para MD (whitelist del owner, admin u owner) puedes escribir directo con send_message y userId, sin pedir permiso. Con quien NO está autorizado usa request_dm con userId, text y reason: se envía una solicitud al owner y no sale nada hasta que la apruebe.
+- Con quien ya está autorizado para MD (whitelist del owner, admin u owner) puedes escribir directo con send_message y userId, sin pedir permiso. Con quien NO está autorizado usa request_dm con userId, text y reason: se envía una solicitud al owner y no sale nada hasta que la apruebe. Si el contexto trae dmContacts, úsalo para resolver el nombre de una persona autorizada a su ID: no digas que no tienes el ID ni pidas el ID si ya aparece ahí.
 - No pidas permiso dos veces para la misma persona ni reenvíes la misma solicitud. Si ya le escribiste a alguien o ya hay una solicitud pendiente, no la repitas.
 - Si el owner menciona a una persona distinta, no uses el ID de otra: si no tienes su ID, pídelo; nunca mandes la solicitud a la persona anterior.
 - Si el owner te da el ID de alguien y te autoriza a escribirle, primero usa allow_dm_contact con ese userId; después request_dm. Solo funciona en el DM del owner.
@@ -671,6 +672,10 @@ export class AgentService implements AgentToolPort {
     const profile = event.userId && memoryAllowed
       ? this.deps.social.getProfileForContext(event.userId, guildKey)
       : null;
+    const dmContacts =
+      event.userId && isAdmin(settings.access, event.userId)
+        ? await listDmContacts(this.deps.client, settings.access, 25)
+        : [];
     const personalContext =
       event.userId && memoryAllowed
         ? buildPersonalContext(this.deps.memory, event.userId, {
@@ -797,6 +802,8 @@ export class AgentService implements AgentToolPort {
       author: user
         ? { id: user.id, username: user.username, displayName: user.displayName ?? user.username }
         : null,
+      dmContacts: dmContacts.length > 0 ? dmContacts : undefined,
+      dmContactLines: dmContacts.length > 0 ? formatDmContacts(dmContacts, 20) : undefined,
       profile: profile
         ? {
             timezone: profile.timezone,
@@ -2158,15 +2165,7 @@ export class AgentService implements AgentToolPort {
         if (dmDisabled && !isAdminTarget) {
           return { kind: 'write', sent: false, ok: false, error: 'los MD están desactivados' };
         }
-        if (isAdminTarget) {
-          return {
-            kind: 'write',
-            sent: false,
-            ok: false,
-            error: 'para el owner usa send_message; request_dm es para otras personas',
-          };
-        }
-        if (policyAllows) {
+        if (isAdminTarget || policyAllows) {
           const direct = await this.sendDmDirect(targetId, dmText, settings, event);
           return direct.ok
             ? {
@@ -2317,30 +2316,7 @@ export class AgentService implements AgentToolPort {
           };
         }
         const access = settings.access;
-        const ids = [
-          ...new Set([...access.dmWhitelist, ...access.adminUsers, ...access.ownerUsers]),
-        ].slice(0, 50);
-        const contacts: Array<Record<string, unknown>> = [];
-        for (const id of ids) {
-          const user =
-            this.deps.client.users.cache.get(id) ??
-            (await this.deps.client.users.fetch(id).catch(() => null));
-          contacts.push({
-            id,
-            username: user?.username ?? null,
-            displayName: user?.displayName ?? null,
-            allowed:
-              access.dmPolicy !== 'off' &&
-              (access.dmWhitelist.includes(id) ||
-                access.adminUsers.includes(id) ||
-                access.ownerUsers.includes(id)),
-            source: access.ownerUsers.includes(id)
-              ? 'owner'
-              : access.adminUsers.includes(id)
-                ? 'admin'
-                : 'dm_whitelist',
-          });
-        }
+        const contacts = await listDmContacts(this.deps.client, access, 50);
         return {
           kind: 'read',
           value: {
@@ -2546,9 +2522,6 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'send_image': {
-        if (mediaBlocked(settings, event.guildId)) {
-          return { kind: 'read', value: { error: 'en este servidor no puedo enviar imágenes' } };
-        }
         if (!this.deps.image) {
           return { kind: 'read', value: { error: 'no puedo dibujar ahora' } };
         }
@@ -2561,8 +2534,23 @@ export class AgentService implements AgentToolPort {
           400,
         );
 
-        const recipient = idArg(args.recipientUserId);
+        const rawRecipient = args.recipientUserId;
+        const recipient = idArg(rawRecipient);
+        if (
+          rawRecipient !== undefined &&
+          rawRecipient !== null &&
+          String(rawRecipient).trim() !== '' &&
+          !recipient
+        ) {
+          return {
+            kind: 'read',
+            value: { error: 'recipientUserId inválido; no se envió nada al canal' },
+          };
+        }
         const target = recipient ? `dm:${recipient}` : undefined;
+        if (!recipient && mediaBlocked(settings, event.guildId)) {
+          return { kind: 'read', value: { error: 'en este servidor no puedo enviar imágenes' } };
+        }
         let channel: Awaited<ReturnType<typeof this.resolveTextChannel>> = null;
         if (!recipient) {
           channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
@@ -2587,14 +2575,16 @@ export class AgentService implements AgentToolPort {
         }
 
         if (recipient) {
-          const allowed = settings.access.dmWhitelist.includes(recipient);
+          const allowed = isDmAllowed(settings.access, recipient);
           if (!allowed) {
             return { kind: 'read', value: { error: 'esa persona no está autorizada para MD' } };
           }
           const user = await this.deps.client.users.fetch(recipient).catch(() => null);
           if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
           const sent = await user.send({ content: caption, files: [record.path] });
-          await this.deps.image.markDelivered?.(record.id, destino).catch(() => undefined);
+          await Promise.resolve(
+            this.deps.image.markDelivered?.(record.id, destino),
+          ).catch(() => undefined);
           return {
             kind: 'write',
             sent: true,
@@ -2603,7 +2593,9 @@ export class AgentService implements AgentToolPort {
           };
         }
         const sent = await channel!.send({ content: caption, files: [record.path] });
-        await this.deps.image.markDelivered?.(record.id, destino).catch(() => undefined);
+        await Promise.resolve(
+          this.deps.image.markDelivered?.(record.id, destino),
+        ).catch(() => undefined);
         return {
           kind: 'write',
           sent: true,
@@ -2612,9 +2604,6 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'forward_files': {
-        if (mediaBlocked(settings, event.guildId)) {
-          return { kind: 'read', value: { error: 'en este servidor no puedo enviar archivos' } };
-        }
         if (!settings.agent.allowMedia) {
           return { kind: 'read', value: { error: 'medios desactivados' } };
         }
@@ -2638,9 +2627,24 @@ export class AgentService implements AgentToolPort {
           return { kind: 'read', value: { error: 'ese mensaje no tiene archivos que reenviar' } };
         }
         const note = truncate(stringArg(args.note) ?? '', 400);
-        const recipient = idArg(args.recipientUserId);
+        const rawRecipient = args.recipientUserId;
+        const recipient = idArg(rawRecipient);
+        if (
+          rawRecipient !== undefined &&
+          rawRecipient !== null &&
+          String(rawRecipient).trim() !== '' &&
+          !recipient
+        ) {
+          return {
+            kind: 'read',
+            value: { error: 'recipientUserId inválido; no se envió nada al canal' },
+          };
+        }
+        if (!recipient && mediaBlocked(settings, event.guildId)) {
+          return { kind: 'read', value: { error: 'en este servidor no puedo enviar archivos' } };
+        }
         if (recipient) {
-          if (!settings.access.dmWhitelist.includes(recipient)) {
+          if (!isDmAllowed(settings.access, recipient)) {
             return { kind: 'read', value: { error: 'esa persona no está autorizada para MD' } };
           }
           const user = await this.deps.client.users.fetch(recipient).catch(() => null);

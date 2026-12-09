@@ -148,6 +148,19 @@ describe('ResponseService', () => {
     expect(system?.content).toContain('<:pog:111111111111111111>');
   });
 
+  it('incluye los contactos de MD del owner para resolver un nombre a un ID', async () => {
+    const brain = new FakeBrain('Hola.');
+    const { responder } = build('', { brain });
+    env.settings.update({
+      access: { ownerUsers: ['user-1'], dmWhitelist: ['222'] },
+    });
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    const system = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
+    expect(system?.content).toContain('Contactos autorizados para MD');
+    expect(system?.content).toContain('222');
+  });
+
   it('entiende que una mención a otra persona no es para el bot', async () => {
     const brain = new FakeBrain('Entendido.');
     const { responder } = build('', { brain });

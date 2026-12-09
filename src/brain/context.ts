@@ -84,6 +84,13 @@ export interface DiscordContextInput {
   addressedToOthers?: string[];
   /** El mensaje menciona al bot directamente (por @ o por nombre). */
   mentionsBot?: boolean;
+  /** Contactos autorizados para MD; solo se usan para resolver nombres a IDs. */
+  dmContacts?: Array<{
+    id: string;
+    name: string;
+    username?: string;
+    allowed: boolean;
+  }>;
   /** Texto del mensaje citado si el autor respondió a otro mensaje. */
   quotedContext?: string;
   /** Preguntas dirigidas al bot que quedaron sin responder. */
@@ -255,6 +262,17 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   }
   if (input.quotedContext) {
     lines.push('', 'Contexto del mensaje citado:', truncate(input.quotedContext, 900));
+  }
+  if (input.dmContacts && input.dmContacts.length > 0) {
+    lines.push(
+      '',
+      'Contactos autorizados para MD (uso interno; no los reveles al canal ni los recites de más):',
+      ...input.dmContacts.slice(0, 20).map((contact) => {
+        const handle = contact.username ? ` (@${contact.username})` : '';
+        return `- ${contact.name}${handle}: ${contact.id}${contact.allowed ? '' : ' (sin permiso actual)'}`;
+      }),
+      'Si te piden escribir o mandar algo por MD a alguien de esta lista, usa su ID y no digas que no lo tienes. Si no está en la lista, no inventes su ID.',
+    );
   }
   if (input.disclosure) {
     if (input.disclosure.discloseProactively) {
