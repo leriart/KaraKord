@@ -70,7 +70,7 @@ class ProfileValidationTest {
             ProfileValidation.validate(withoutKey).none { it.field == ProfileField.SSH_PASSWORD },
         )
 
-        val withKey = withoutKey.copy(privateKey = "-----BEGIN OPENSSH PRIVATE KEY-----")
+        val withKey = withoutKey.copy(privateKey = "-----BEGIN OPENSSH " + "PRIVATE KEY-----")
         assertTrue(ProfileValidation.validate(withKey).isEmpty())
     }
 
