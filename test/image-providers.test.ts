@@ -520,3 +520,48 @@ describe('proveedor con cabeceras dinámicas (GitHub Copilot)', () => {
     expect(seen[0]?.body).toMatchObject({ model: 'gpt-image-2.5-flare', prompt: 'un círculo rojo' });
   });
 });
+
+describe('Abacus (RouteLLM)', () => {
+  it('pide la imagen por chat con el formato del backend clásico', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    let seenUrl = '';
+    let seenBody: Record<string, unknown> = {};
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(url);
+      seenBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                images: [{ image_url: { url: `data:image/png;base64,${png.toString('base64')}` } }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    expect(imageApiStyleFor('abacus', 'flux2_pro')).toBe('openrouter-chat');
+    const result = await generateCloudImage(
+      {
+        providerId: 'abacus',
+        baseUrl: 'https://routellm.abacus.ai/v1',
+        apiKey: 'clave-de-prueba',
+        model: 'flux2_pro',
+      },
+      { prompt: 'un gato', fetchImpl },
+    );
+    expect(result.mime).toBe('image/png');
+    expect(seenUrl).toBe('https://routellm.abacus.ai/v1/chat/completions');
+    expect(seenBody).toMatchObject({
+      model: 'flux2_pro',
+      modalities: ['image'],
+      image_config: { num_images: 1, rewrite_prompt: false },
+    });
+  });
+});

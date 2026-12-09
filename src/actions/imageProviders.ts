@@ -79,7 +79,8 @@ const ERROR_BODY_CHARS = 200;
  */
 export function imageApiStyleFor(providerId: string, _model: string): ImageApiStyle {
   const provider = providerId.trim().toLowerCase();
-  if (provider === 'openrouter') return 'openrouter-chat';
+  // Abacus (RouteLLM) también entrega las imágenes por chat.
+  if (provider === 'openrouter' || provider === 'abacus') return 'openrouter-chat';
   if (provider === 'google' || provider === 'gemini') return 'gemini';
   return 'openai-images';
 }
@@ -232,7 +233,9 @@ function prepareOpenRouter(
     body: {
       model: target.model,
       messages: [{ role: 'user', content }],
-      modalities: ['image', 'text'],
+      ...(target.providerId.trim().toLowerCase() === 'abacus'
+        ? { modalities: ['image'], image_config: { num_images: 1, rewrite_prompt: false } }
+        : { modalities: ['image', 'text'] }),
     },
   };
 }
@@ -324,7 +327,7 @@ function extractOpenRouterImage(payload: unknown): ExtractedImage {
       if (url) return url.startsWith('data:') ? { kind: 'base64', base64: stripDataUrl(url) } : { kind: 'url', url };
     }
   }
-  throw new ImageProviderError('respuesta sin imagen de OpenRouter');
+  throw new ImageProviderError('respuesta sin imagen del proveedor');
 }
 
 async function downloadImage(url: string, timeoutMs: number): Promise<{ mime: string; data: Buffer }> {

@@ -43,6 +43,7 @@ export const MODEL_PROVIDERS: ModelProvider[] = [
   { id: 'xai', name: 'xAI', api: 'openai-compatible', baseUrl: 'https://api.x.ai/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://console.x.ai' },
   { id: 'mistral', name: 'Mistral', api: 'openai-compatible', baseUrl: 'https://api.mistral.ai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://console.mistral.ai/api-keys' },
   { id: 'groq', name: 'Groq', api: 'openai-compatible', baseUrl: 'https://api.groq.com/openai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://console.groq.com/keys' },
+  { id: 'abacus', name: 'Abacus.AI (RouteLLM)', api: 'openai-compatible', baseUrl: 'https://routellm.abacus.ai/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://abacus.ai/help/api', notes: 'Un solo endpoint para modelos de varios laboratorios; `route-llm` elige el modelo por ti. Las imágenes se piden por chat.' },
   { id: 'openrouter', name: 'OpenRouter', api: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://openrouter.ai/keys' },
   { id: 'together', name: 'Together AI', api: 'openai-compatible', baseUrl: 'https://api.together.ai/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://api.together.ai/settings/api-keys', notes: 'También acepta https://api.together.xyz/v1 como alias.' },
   { id: 'fireworks', name: 'Fireworks AI', api: 'openai-compatible', baseUrl: 'https://api.fireworks.ai/inference/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://fireworks.ai/account/api-keys' },
@@ -254,6 +255,27 @@ export const MODEL_CATALOG: ModelInfo[] = [
 
   // OpenClaw Gateway
   { id: 'openclaw/default', name: 'Agente por defecto (OpenClaw)', provider: 'openclaw', kind: 'chat', context: 200_000, maxOutput: 8_192, vision: false, reasoning: false, tools: true, notes: 'El modelo real lo decide el gateway de OpenClaw.' },
+
+  // Abacus.AI (RouteLLM)
+  { id: 'route-llm', name: 'RouteLLM (Abacus)', provider: 'abacus', kind: 'chat', context: 128_000, maxOutput: 64_000, vision: true, reasoning: false, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol (Abacus)', provider: 'abacus', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 4, outputPerMTok: 20 } },
+  { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna (Abacus)', provider: 'abacus', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.2, outputPerMTok: 1.2 } },
+  { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini (Abacus)', provider: 'abacus', kind: 'chat', context: 400_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.75, outputPerMTok: 4.5 } },
+  { id: 'claude-opus-5', name: 'Claude Opus 5 (Abacus)', provider: 'abacus', kind: 'chat', context: 1_000_000, maxOutput: 128_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 5, outputPerMTok: 25 } },
+  { id: 'claude-sonnet-5', name: 'Claude Sonnet 5 (Abacus)', provider: 'abacus', kind: 'chat', context: 1_000_000, maxOutput: 64_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5 (Abacus)', provider: 'abacus', kind: 'chat', context: 200_000, maxOutput: 64_000, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1, outputPerMTok: 5 } },
+  { id: 'gemini-3.7-flash', name: 'Gemini 3.7 Flash (Abacus)', provider: 'abacus', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.75, outputPerMTok: 3.75 } },
+  { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite (Abacus)', provider: 'abacus', kind: 'chat', context: 1_048_576, maxOutput: 65_536, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.3, outputPerMTok: 2.5 } },
+  { id: 'grok-4.6', name: 'Grok 4.6 (Abacus)', provider: 'abacus', kind: 'chat', context: 500_000, maxOutput: 32_768, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 6 } },
+  { id: 'qwen3.8-max', name: 'Qwen3.8 Max (Abacus)', provider: 'abacus', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 6 } },
+  { id: 'moonshotai/Kimi-K3', name: 'Kimi K3 (Abacus)', provider: 'abacus', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 3, outputPerMTok: 15 } },
+  { id: 'MiniMaxAI/MiniMax-M3', name: 'MiniMax-M3 (Abacus)', provider: 'abacus', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.3, outputPerMTok: 1.2 } },
+  { id: 'openai/gpt-oss-120b', name: 'GPT OSS 120B (Abacus)', provider: 'abacus', kind: 'chat', context: 128_000, maxOutput: 16_384, vision: false, reasoning: true, tools: true, pricing: { inputPerMTok: 0.037, outputPerMTok: 0.17 } },
+  { id: 'gemini-3-pro-image', name: 'Nano Banana Pro (Abacus)', provider: 'abacus', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+  { id: 'gemini-2.5-flash-image', name: 'Nano Banana (Abacus)', provider: 'abacus', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+  { id: 'grok_imagine_image_quality', name: 'Grok Imagine Quality (Abacus)', provider: 'abacus', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Modelo por defecto del backend clásico de imágenes.' },
+  { id: 'grok_imagine_image', name: 'Grok Imagine (Abacus)', provider: 'abacus', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
+  { id: 'flux2_pro', name: 'FLUX.2 Pro (Abacus)', provider: 'abacus', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false },
 ];
 
 export function providerFor(id: string): ModelProvider | undefined {
