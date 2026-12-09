@@ -291,11 +291,12 @@ export class ImageGenerationService {
       prompt,
       references.map((reference) => ({ mime: reference.mime, base64: reference.base64 })),
     );
+    const engine = config.localEngine;
     this.deps.logger.info(
-      { model: config.localChromaModel, references: references.length },
+      { engine, references: references.length },
       'Dibujo generado en local',
     );
-    return { data: result, model: `local:chroma` };
+    return { data: result, model: `local:${engine}` };
   }
 
   private async fetchImage(

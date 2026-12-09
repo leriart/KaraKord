@@ -63,8 +63,97 @@ export class ComfyUiClient {
       this.deps.logger.warn('Ninguna referencia de estilo se pudo usar; se genera sin ellas');
     }
 
-    const workflow = this.kontextWorkflow(prompt, config, uploaded);
+    const workflow =
+      config.localEngine === 'qwen'
+        ? this.qwenWorkflow(prompt, config, uploaded)
+        : this.kontextWorkflow(prompt, config, uploaded);
     return this.runWorkflow(base, config, workflow);
+  }
+
+  /**
+   * Workflow Qwen-Image 2.1 (turbo). Es el motor con mejor anatomía de manos
+   * del momento y además entiende texto dentro de la imagen. El nodo de
+   * codificado devuelve condicionamiento positivo, negativo y un latent, así
+   * que no hace falta duplicar el encoder.
+   */
+  private qwenWorkflow(
+    prompt: string,
+    config: ImageConfig,
+    referenceImages: string[],
+  ): Record<string, ComfyWorkflowNode> {
+    const styledPrompt = referenceImages.length
+      ? `${prompt}. Conserva la técnica de dibujo de la referencia: tipo de línea, paleta y proporciones del personaje. Composición nueva.`
+      : prompt;
+    const negative =
+      'manos deformes, dedos de más, dedos de menos, dedos fusionados, muñecas rotas, ' +
+      'pies deformes, anatomía incorrecta, texto ilegible, marca de agua, baja calidad, borroso';
+
+    const nodes: Record<string, ComfyWorkflowNode> = {
+      '1': {
+        class_type: 'UNETLoader',
+        inputs: { unet_name: config.localQwenModel, weight_dtype: 'default' },
+      },
+      '2': {
+        class_type: 'CLIPLoader',
+        inputs: { clip_name: config.localQwenTextEncoder, type: 'qwen_image' },
+      },
+      '3': { class_type: 'VAELoader', inputs: { vae_name: config.localQwenVae } },
+      '4': {
+        class_type: 'TextEncodeQwenImage21',
+        inputs: {
+          clip: ['2', 0],
+          prompt: styledPrompt,
+          negative_prompt: negative,
+          resolution: Math.max(config.localWidth, config.localHeight),
+          images: {},
+        },
+      },
+      '5': {
+        class_type: 'EmptySD3LatentImage',
+        inputs: { width: config.localWidth, height: config.localHeight, batch_size: 1 },
+      },
+    };
+
+    // Referencias opcionales: entran al codificador como latents.
+    referenceImages.forEach((image, index) => {
+      const id = `4${index}`;
+      nodes[id] = { class_type: 'LoadImage', inputs: { image } };
+      (nodes['4'].inputs.images as Record<string, unknown>)[`image_${index + 1}`] = [id, 0];
+    });
+
+    nodes['30'] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed: randomSeed(),
+        steps: config.localQwenSteps,
+        cfg: 1,
+        sampler_name: 'euler',
+        scheduler: 'simple',
+        denoise: 1,
+        model: ['1', 0],
+        positive: ['4', 0],
+        negative: ['4', 1],
+        latent_image: ['5', 0],
+      },
+    };
+    nodes['31'] = { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['3', 0] } };
+    if (config.signature && config.signature.trim()) {
+      nodes['33'] = {
+        class_type: 'KarakordSignature',
+        inputs: {
+          images: ['31', 0],
+          text: config.signature.trim(),
+          size: config.signatureSize,
+          opacity: config.signatureOpacity,
+          margin: config.signatureMargin,
+        },
+      };
+    }
+    nodes['32'] = {
+      class_type: 'SaveImage',
+      inputs: { filename_prefix: 'karakord', images: [config.signature ? '33' : '31', 0] },
+    };
+    return nodes;
   }
 
   /**
