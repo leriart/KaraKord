@@ -287,12 +287,25 @@ function canManage() {
   return state.user?.role === 'admin' || state.user?.role === 'owner';
 }
 
+// Pestañas cuyas rutas exigen admin: un visor no las ve en el menú.
+const ADMIN_TABS = new Set([
+  'jobs',
+  'privacy',
+  'models',
+  'dms',
+  'connections',
+  'memory',
+  'logs',
+  'audit',
+  'playground',
+]);
+
 function visibleTabs() {
   const admin = canManage();
   return TABS
     .filter(([id]) => {
       if (id === 'users') return state.user?.role === 'owner';
-      if (id === 'jobs' || id === 'privacy' || id === 'models') return admin;
+      if (ADMIN_TABS.has(id)) return admin;
       return true;
     })
     .map(([id, label]) => ({
@@ -1105,6 +1118,29 @@ async function loadTab() {
   } catch (error) {
     main.innerHTML = `<div class="panel"><div class="notice error">${esc(error.message || String(error))}</div></div>`;
   }
+  applyReadOnly(main);
+}
+
+/**
+ * Un visor solo consulta: los formularios se muestran con sus valores, pero
+ * sin poder enviarse, y un aviso explica por qué. El servidor sigue siendo
+ * quien decide; esto solo evita errores 403 confusos.
+ */
+function applyReadOnly(main) {
+  if (canManage() || !state.user) return;
+  const forms = main.querySelectorAll('form[data-form]');
+  if (forms.length === 0) return;
+  for (const form of forms) {
+    for (const control of form.querySelectorAll('input, select, textarea, button')) {
+      control.disabled = true;
+    }
+  }
+  if (!main.querySelector('.readonly-notice')) {
+    main.insertAdjacentHTML(
+      'afterbegin',
+      `<div class="notice readonly-notice" role="note">${icon('lock')}<span>Tu cuenta es de solo lectura: puedes consultar esta sección, pero no cambiarla.</span></div>`,
+    );
+  }
 }
 
 // ----------------------------------------------------------------- galería
@@ -1222,7 +1258,7 @@ async function renderOverview(main) {
           <strong>Discord no está conectado</strong>
           <span class="hint">El proceso está vivo y el dashboard funciona, pero el gateway rechazó la conexión. La causa habitual es que falta activar <b>MESSAGE CONTENT INTENT</b> en el portal de Discord. Si el intent ya está activo, revisa el token en Conexiones y reinicia el servicio.</span>
           <div class="actions">
-            <button class="btn small primary" data-tab="connections">Revisar conexiones</button>
+            ${canManage() ? '<button class="btn small primary" data-tab="connections">Revisar conexiones</button>' : ''}
             <a class="btn small" href="https://discord.com/developers/applications/${esc(ai.applicationId ?? '')}/bot" target="_blank" rel="noreferrer">Abrir Developer Portal</a>
           </div>
         </div>
@@ -2602,8 +2638,10 @@ async function renderAccess(main) {
   await ensureServerList();
   const [data, guildsData, usersData] = await Promise.all([
     api('/api/settings'),
-    api('/api/discord/guilds').catch(() => ({ guilds: [] })),
-    api('/api/discord/users' + serverQuery()).catch(() => ({ users: [] })),
+    canManage() ? api('/api/discord/guilds').catch(() => ({ guilds: [] })) : { guilds: [] },
+    canManage()
+      ? api('/api/discord/users' + serverQuery()).catch(() => ({ users: [] }))
+      : { users: [] },
   ]);
   const s = data.settings;
   const a = s.access;

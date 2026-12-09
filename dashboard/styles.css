@@ -4244,3 +4244,8 @@ textarea.tall {
     align-items: flex-start;
   }
 }
+
+/* Aviso de cuenta de solo lectura (visor). */
+.readonly-notice {
+  margin-bottom: 16px;
+}

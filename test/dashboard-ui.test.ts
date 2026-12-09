@@ -74,7 +74,7 @@ describe('dashboard UI', () => {
     for (const route of ['/api/providers', '/api/model-roles', '/device/start', '/device/poll']) {
       expect(app).toContain(route);
     }
-    expect(app).toContain("id === 'models'");
+    expect(app).toMatch(/ADMIN_TABS = new Set\(\[[\s\S]*?'models'/);
   });
 
   it('define las ocho tareas de modelo', () => {
@@ -113,5 +113,21 @@ describe('dashboard UI', () => {
       const body = read(file);
       expect(body).not.toMatch(/\b\d{17,20}\b/);
     }
+  });
+});
+
+describe('dashboard: cuentas de solo lectura', () => {
+  const app = readFileSync(new URL('../dashboard/app.js', import.meta.url), 'utf8');
+
+  it('oculta al visor las pestañas cuyas rutas exigen admin', () => {
+    const block = /const ADMIN_TABS = new Set\(\[([\s\S]*?)\]\)/.exec(app)?.[1] ?? '';
+    for (const tab of ['jobs', 'privacy', 'models', 'dms', 'connections', 'memory', 'logs', 'audit', 'playground']) {
+      expect(block, tab).toContain(`'${tab}'`);
+    }
+  });
+
+  it('deshabilita los formularios para el visor', () => {
+    expect(app).toContain('function applyReadOnly(main)');
+    expect(app).toContain('applyReadOnly(main);');
   });
 });
