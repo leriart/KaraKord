@@ -131,3 +131,10 @@ describe('dashboard: cuentas de solo lectura', () => {
     expect(app).toContain('applyReadOnly(main);');
   });
 });
+
+describe('dashboard: Copilot en la asignación de modelos', () => {
+  it('ofrece los proveedores con inicio de sesión por dispositivo entre los conectados', () => {
+    const app = readFileSync(new URL('../dashboard/app.js', import.meta.url), 'utf8');
+    expect(app).toContain('const connectedProviders = providers.filter((provider) => provider.connected === true);');
+  });
+});

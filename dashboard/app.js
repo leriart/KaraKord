@@ -1927,7 +1927,9 @@ async function renderModels(main) {
   state.copilotProviderId = deviceProvider?.id ?? '';
   const copilotConnected = copilot.connected === true || deviceProvider?.connected === true;
   const copilotLogin = copilot.login ?? deviceProvider?.login ?? '';
-  const connectedProviders = providers.filter((provider) => provider.connected === true && provider.auth !== 'device');
+  // Copilot (auth por dispositivo) tiene su propia tarjeta, pero también se
+  // puede asignar a una tarea como cualquier proveedor conectado.
+  const connectedProviders = providers.filter((provider) => provider.connected === true);
   const regularProviders = providers
     .filter((provider) => provider.auth !== 'device')
     .sort((a, b) => (
