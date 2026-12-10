@@ -699,6 +699,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
         reason: string('Por qué lo programas.'),
         channelId: string('Canal donde retomarlo; por defecto el actual.'),
         userId: string('Persona relacionada; por defecto el autor actual.'),
+        imageId: string('Si la persona pidió que le entregues un dibujo concreto en ese momento, su ID (el que devolvió draw_image).'),
       },
       ['when', 'goal'],
     ),

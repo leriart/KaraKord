@@ -102,4 +102,26 @@ describe('HumanStateService', () => {
     expect(summary.self.energy).toBeCloseTo(0.4, 2);
     expect(state.stats('g1').reflections).toBe(1);
   });
+
+  it('en un servidor solo resume momentos de canales visibles desde el actual', () => {
+    const state = service();
+    state.rememberMoment({ userId: 'u1', guildId: 'g1', channelId: 'c1', text: 'momento del canal actual', kind: 'emotion' });
+    state.rememberMoment({ userId: 'u1', guildId: 'g1', channelId: 'privado', text: 'momento de un canal privado', kind: 'emotion' });
+    state.rememberMoment({ userId: 'u1', guildId: 'g1', channelId: 'publico', text: 'momento de un canal público', kind: 'emotion' });
+    state.rememberMoment({ userId: 'u1', guildId: 'g1', text: 'momento sin canal', kind: 'emotion' });
+
+    const porDefecto = state
+      .summary({ guildId: 'g1', channelId: 'c1', userId: 'u1' })
+      .memories.map((memory) => memory.text);
+    expect(porDefecto).toContain('momento del canal actual');
+    expect(porDefecto).toContain('momento sin canal');
+    expect(porDefecto).not.toContain('momento de un canal privado');
+    expect(porDefecto).not.toContain('momento de un canal público');
+
+    const conVisibles = state
+      .summary({ guildId: 'g1', channelId: 'c1', userId: 'u1', visibleChannelIds: new Set(['publico']) })
+      .memories.map((memory) => memory.text);
+    expect(conVisibles).toContain('momento de un canal público');
+    expect(conVisibles).not.toContain('momento de un canal privado');
+  });
 });

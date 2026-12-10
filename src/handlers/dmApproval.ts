@@ -76,6 +76,23 @@ export async function handleDmApprovalReply(
   const name = approval.targetName ?? approval.targetUserId;
   if (verdict === 'deny') {
     if (!deps.memory.resolveDmApproval(approval.id, 'denied', message.author.id)) {
+      // El envío ya arrancó: no se puede cancelar ni volver a reclamar la
+      // solicitud. Se registra la negativa y se responde con honestidad.
+      const current = deps.memory.getDmApproval(approval.id);
+      if (
+        current?.status === 'sending' &&
+        deps.memory.denyDmApprovalWhileSending(approval.id, message.author.id)
+      ) {
+        await message
+          .reply({
+            content: 'Uy, ya se estaba enviando; esta vez no pude detenerlo.',
+            allowedMentions: { parse: [] },
+          })
+          .catch((error: unknown) =>
+            deps.logger.debug({ err: error }, 'No se pudo avisar de la negativa tardía'),
+          );
+        return true;
+      }
       await message
         .reply({ content: 'Esa solicitud ya estaba resuelta.', allowedMentions: { parse: [] } })
         .catch(() => undefined);
@@ -223,6 +240,19 @@ export async function handleDmApprovalButton(
 
   if (action === 'deny') {
     if (!deps.memory.resolveDmApproval(approval.id, 'denied', interaction.user.id)) {
+      const current = deps.memory.getDmApproval(approval.id);
+      if (
+        current?.status === 'sending' &&
+        deps.memory.denyDmApprovalWhileSending(approval.id, interaction.user.id)
+      ) {
+        await interaction
+          .reply({
+            content: 'Ya se estaba enviando; esta vez no pude detenerlo.',
+            flags: MessageFlags.Ephemeral,
+          })
+          .catch(() => undefined);
+        return true;
+      }
       await interaction
         .reply({ content: 'Esta solicitud ya fue resuelta.', flags: MessageFlags.Ephemeral })
         .catch(() => undefined);

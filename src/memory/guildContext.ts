@@ -1,5 +1,6 @@
 import type { Guild } from 'discord.js';
 import type { MemoryStore } from './store.js';
+import { guildVisibleChannelIds, offPolicyChannelIds } from '../security/visibility.js';
 
 export interface GuildContextDeps {
   memory: MemoryStore;
@@ -79,8 +80,16 @@ export function buildGuildContext(guild: Guild | null | undefined, deps: GuildCo
   }
 
   // Panorama de temas del servidor sin exponer resúmenes de canales privados:
-  // solo etiquetas de tema ya resumidas por el sistema.
-  const allEpisodes = deps.memory.listEpisodes({ guildId: guild.id, limit: 24 });
+  // solo se recorren canales visibles desde el canal actual (y no `off`). El
+  // dossier se cachea por canal, así que cada prompt recibe solo su panorama.
+  const visibleChannels = guildVisibleChannelIds(guild, deps.channelId ?? '', {
+    excludeChannelIds: offPolicyChannelIds(deps.memory, guild.id),
+  });
+  const allEpisodes = deps.memory.listEpisodes({
+    guildId: guild.id,
+    channelIds: [...visibleChannels],
+    limit: 24,
+  });
   const topicCounts = new Map<string, { count: number; day: string }>();
   for (const episode of allEpisodes) {
     for (const topic of episode.topics) {

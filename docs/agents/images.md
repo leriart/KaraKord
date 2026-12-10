@@ -140,6 +140,13 @@ encuentre». En `event.type === 'scheduled'` o `event.autonomous === true`,
   como no pendientes pasado ese plazo);
 - el destino debe ser el canal o el MD donde se pidió el dibujo.
 
+La excepción es una **intención programada por una persona** con `imageId`
+explícito: llega como `type: 'scheduled'` sin `event.imageId` y con
+`imageId=<id>` en el `goal` (lo escribe `schedule_intent`). En ese caso la
+entrega se pidió para esa hora, así que se permite un dibujo más antiguo o ya
+entregado en otro destino, pero solo en el canal/MD del intent y sin saltarse la
+reserva `claimDelivery` (nunca dos veces al mismo destino).
+
 Si algo no se cumple, no se envía y el modelo recibe `notPending` para que use
 `no_action`. `resend` no salta esta regla en iniciativa. En el contexto,
 `recentImages` incluye `delivered` y `deliveredTo`; en iniciativa solo lista
@@ -205,7 +212,9 @@ y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
   explícito en un turno que responde a una persona.
 - **La iniciativa no rescata dibujos viejos.** Un turno programado solo entrega
   el dibujo de su aviso «imagen lista», sin entrega previa, reciente y en el
-  destino donde se pidió.
+  destino donde se pidió. La única excepción es un `imageId` pedido de forma
+  explícita con `schedule_intent`, que se entrega en el destino del intent y una
+  sola vez por destino.
 - **El job se crea antes de generar** y se actualiza a `done`/`error`; el agente
   puede consultar su estado.
 - **La generación no bloquea la conversación.** `draw_image` devuelve un jobId.

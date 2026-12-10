@@ -979,11 +979,7 @@ export class AgentService implements AgentToolPort {
             // En servidor solo se cita lo de canales visibles para todos desde
             // este canal; los privados del mismo guild quedan fuera.
             ...(event.guildId && event.channelId
-              ? {
-                  visibleChannelIds: guildVisibleChannelIds(guild, event.channelId, {
-                    excludeChannelIds: offPolicyChannelIds(this.deps.memory, event.guildId),
-                  }),
-                }
+              ? { visibleChannelIds: this.visibleChannelIdsFor(event) }
               : {}),
           })
         : undefined;
@@ -1243,6 +1239,7 @@ export class AgentService implements AgentToolPort {
             guildId: event.guildId,
             channelId: event.channelId,
             userId: event.userId,
+            visibleChannelIds: this.visibleChannelIdsFor(event),
           })
         : undefined,
       limits: {
@@ -1481,6 +1478,7 @@ export class AgentService implements AgentToolPort {
           channelId: event.channelId,
           guildId: event.guildId,
           userId: event.userId,
+          ...(event.guildId ? { visibleChannelIds: this.visibleChannelIdsFor(event) } : {}),
         });
         // Si el autor no consiente, no se devuelven recuerdos sobre esa persona.
         const authorConsented =
@@ -1507,6 +1505,7 @@ export class AgentService implements AgentToolPort {
         }
         const profile = this.deps.social.getProfileForContext(userId, event.guildId ?? '');
         const relationship = this.deps.social.getRelationshipForContext(userId, event.guildId ?? '');
+        const visibleChannels = this.visibleChannelIdsFor(event);
         const facts = [
           ...this.deps.memory.listFacts({
             userId,
@@ -1519,9 +1518,14 @@ export class AgentService implements AgentToolPort {
             const factGuild = this.deps.memory.getChannel(fact.channelId)?.guildId;
             return !factGuild || this.allowedGuildIdsFor(userId, event.guildId).has(factGuild);
           }),
-        ].filter(
-          (fact, index, all) => all.findIndex((candidate) => candidate.id === fact.id) === index,
-        );
+        ]
+          .filter(
+            (fact) =>
+              !visibleChannels || !fact.channelId || visibleChannels.has(fact.channelId),
+          )
+          .filter(
+            (fact, index, all) => all.findIndex((candidate) => candidate.id === fact.id) === index,
+          );
         return {
           kind: 'read',
           value: {
@@ -2238,6 +2242,7 @@ export class AgentService implements AgentToolPort {
           guildId: event.guildId,
           channelId: event.channelId,
           userId: event.userId,
+          visibleChannelIds: this.visibleChannelIdsFor(event),
         });
         if (
           event.userId &&
@@ -2362,16 +2367,24 @@ export class AgentService implements AgentToolPort {
         if (userId && !this.deps.social.canRemember(userId, event.guildId ?? '')) {
           return { kind: 'read', value: { error: 'sin consentimiento de memoria' } };
         }
+        const visibleChannels = this.visibleChannelIdsFor(event);
+        const memories = this.deps.humanState
+          .recallMoments({
+            userId,
+            guildId: event.guildId ?? '',
+            query: stringArg(args.query),
+            limit: Number(args.limit) || 8,
+          })
+          // Una memoria nacida en un canal privado no se cita desde otro canal.
+          // En MD solo se muestran las del propio MD o sin canal.
+          .filter((memory) => {
+            if (!memory.channelId) return true;
+            if (visibleChannels) return visibleChannels.has(memory.channelId);
+            return !event.guildId && memory.channelId === event.channelId;
+          });
         return {
           kind: 'read',
-          value: {
-            memories: this.deps.humanState.recallMoments({
-              userId,
-              guildId: event.guildId ?? '',
-              query: stringArg(args.query),
-              limit: Number(args.limit) || 8,
-            }),
-          },
+          value: { memories },
         };
       }
       case 'note_thought': {
@@ -2540,6 +2553,7 @@ export class AgentService implements AgentToolPort {
           guildId: event.guildId,
           channelId: event.channelId,
           userId: event.userId,
+          visibleChannelIds: this.visibleChannelIdsFor(event),
         });
         if (
           event.userId &&
@@ -3341,6 +3355,20 @@ export class AgentService implements AgentToolPort {
         const when = stringArg(args.when);
         const goal = stringArg(args.goal);
         if (!when || !goal) return { kind: 'write', sent: false, ok: false, error: 'faltan when/goal' };
+        const rawImageArg = args.imageId;
+        const scheduledImageId = stringArg(rawImageArg);
+        if (
+          rawImageArg !== undefined &&
+          rawImageArg !== null &&
+          String(rawImageArg).trim() !== '' &&
+          (!scheduledImageId || !/^[A-Za-z0-9_-]{1,100}$/.test(scheduledImageId))
+        ) {
+          return { kind: 'write', sent: false, ok: false, error: 'imageId inválido' };
+        }
+        // El id viaja en el goal porque el job lo guarda tal cual y el turno
+        // programado lo recupera con `goalImageId`; así `send_image` sabe que
+        // esa entrega concreta fue pedida y no es una imagen vieja cualquiera.
+        const scheduledGoal = scheduledImageId ? `${goal}\nimageId=${scheduledImageId}` : goal;
         let at: number;
         try {
           at = parseWhen(when, new Date(now), this.deps.memory.timezone).at;
@@ -3407,12 +3435,20 @@ export class AgentService implements AgentToolPort {
           guildId: scheduledGuildId,
           channelId: scheduledChannelId,
           userId: requestedUserId ?? event.userId,
-          goal,
+          goal: scheduledGoal,
           reason: stringArg(args.reason) ?? event.reason,
           at,
         });
         if (!scheduled) return { kind: 'write', sent: false, ok: false, error: 'no se pudo programar' };
-        return { kind: 'write', sent: false, ok: true, result: scheduled };
+        return {
+          kind: 'write',
+          sent: false,
+          ok: true,
+          result: {
+            ...scheduled,
+            ...(scheduledImageId ? { imageId: scheduledImageId } : {}),
+          },
+        };
       }
       case 'create_poll': {
         if (!settings.humanity.actions.polls) {
@@ -3643,6 +3679,13 @@ export class AgentService implements AgentToolPort {
         const destino = recipient ? `dm:${recipient}` : `channel:${channel!.id}`;
         const resend = boolArg(args.resend, false);
         const initiative = event.type === 'scheduled' || event.autonomous === true;
+        // Un intent programado por la propia persona puede llevar un imageId
+        // explícito en el goal (lo añade schedule_intent). Se distingue del
+        // aviso «imagen lista» porque ese llega con `event.imageId`.
+        const scheduledImageRequest =
+          event.type === 'scheduled' &&
+          !event.imageId &&
+          Boolean(goalImageId(event.goal) || goalImageId(event.reason));
         if (initiative) {
           // En un turno de iniciativa solo se entrega EL dibujo del aviso, una
           // sola vez, sin destino ni antigüedad dudosos. Es una regla dura, no
@@ -3659,14 +3702,26 @@ export class AgentService implements AgentToolPort {
           if (!expected || expected !== record.id) {
             return notPending('este turno no corresponde a ese dibujo');
           }
-          if (await this.deps.image.isDelivered(record.id)) {
-            return notPending('consta como ya entregado');
-          }
-          if (
-            typeof record.createdAt !== 'number' ||
-            Date.now() - record.createdAt > IMAGE_PENDING_WINDOW_MS
-          ) {
-            return notPending('es demasiado antiguo');
+          if (scheduledImageRequest) {
+            // Entrega pedida para una hora concreta: se permite uno más
+            // antiguo, pero solo en el canal/MD del intent. La reserva
+            // `claimDelivery` de abajo sigue impidiendo duplicados.
+            const intentDestination = recipient
+              ? !event.userId || recipient === event.userId
+              : channel!.id === event.channelId;
+            if (!intentDestination) {
+              return notPending('el destino no es el de la conversación programada');
+            }
+          } else {
+            if (await this.deps.image.isDelivered(record.id)) {
+              return notPending('consta como ya entregado');
+            }
+            if (
+              typeof record.createdAt !== 'number' ||
+              Date.now() - record.createdAt > IMAGE_PENDING_WINDOW_MS
+            ) {
+              return notPending('es demasiado antiguo');
+            }
           }
           const requestedHere = recipient
             ? record.userId === recipient &&
@@ -5323,6 +5378,19 @@ export class AgentService implements AgentToolPort {
     if (!member) return false;
     const permissions = channel.permissionsFor(member);
     return Boolean(permissions?.has(PermissionsBitField.Flags.ViewChannel));
+  }
+
+  /**
+   * Canales del guild desde los que este turno puede citar contenido. Incluye
+   * el actual y los que `@everyone` puede ver; excluye los de política `off`.
+   * En MD no hay conjunto (undefined) y no se filtra.
+   */
+  private visibleChannelIdsFor(event: AgentEvent): Set<string> | undefined {
+    if (!event.guildId || !event.channelId) return undefined;
+    const guild = this.deps.client.guilds.cache.get(event.guildId);
+    return guildVisibleChannelIds(guild, event.channelId, {
+      excludeChannelIds: offPolicyChannelIds(this.deps.memory, event.guildId),
+    });
   }
 
   private async resolveTextChannel(

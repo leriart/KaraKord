@@ -125,10 +125,10 @@ function hasEnoughLetters(topic: string): boolean {
 }
 
 const NON_ASSERTIVE =
-  /^(?:si\s|ojal[aá]\b|quiz[aá]s?\b|tal\s+vez\b|me\s+gustar[ií]a\b|quisiera\b|so[nñ][eé]\s+que\b|imagin\w*\s+que\b|supongamos\s+que\b|podr[ií]a\b|ser[ií]a\b)/i;
+  /^(?:si\s|ojal[aá](?![\p{L}\p{N}_])|quiz[aá]s?(?![\p{L}\p{N}_])|tal\s+vez\b|me\s+gustar[ií]a\b|quisiera\b|so[nñ][eé]\s+que\b|imagin\w*\s+que\b|supongamos\s+que\b|podr[ií]a\b|ser[ií]a\b)/iu;
 
 const REPORTED_SPEECH =
-  /\b(?:dijiste|dijo|dice|dicen|contaste|cont[oó]|cuenta|cuentan|escribiste|escribi[oó]|coment[oó]|comentaste)\s+que\b|\bme\s+(?:dijo|dijeron|cont[oó]|contaron)\b|\bseg[uú]n\b/i;
+  /\b(?:dijiste|dijo|dice|dicen|contaste|cont[oó](?![\p{L}\p{N}_])|cuenta|cuentan|escribiste|escribi[oó](?![\p{L}\p{N}_])|coment[oó](?![\p{L}\p{N}_])|comentaste)\s+que\b|\bme\s+(?:dijo|dijeron|cont[oó](?![\p{L}\p{N}_])|contaron)\b|\bseg[uú]n\b/iu;
 
 const ABOUT_OTHER = /\b(?:te\s+(?:gusta|gustan|encanta|encantan|aburre|aburren)|eres|t[uú]\s+eres|vos\s+eres)\b/i;
 
@@ -137,14 +137,14 @@ const ABOUT_OTHER = /\b(?:te\s+(?:gusta|gustan|encanta|encantan|aburre|aburren)|
  * se guarda: no queremos reforzar una vida inventada.
  */
 const HUMAN_EXPERIENCE: RegExp[] = [
-  /\b(?:comer|com[íi]|desayun[ée]|desayunar|almorc[ée]|almorzar|cen[ée]|cenar|merend[ée]|merendar|hambre|sed|beb(?:er|í|i))\b/i,
-  /\b(?:dorm(?:ir|í|i|ido)|duermo|acost\w*|cama|siesta|levant(?:arme|é|e)|despert\w*)\b/i,
-  /\b(?:m[eé]dic\w*|doctor\w*|hospital|enfermer\w*|cl[ií]nic\w*|dentista)\b/i,
-  /\b(?:familia|mam[aá]|pap[aá]|madre|padre|herman\w*|hij[oa]s?|abuel\w*|t[ií][oa]s?|prim[oa]s?|espos[ao]|marido|pareja|novi[oa])\b/i,
-  /\b(?:mi\s+trabajo|trabajo\s+(?:en|de|como)|oficina|presencial|jefe|compañer[oa]s\s+de\s+trabajo)\b/i,
-  /\b(?:tengo\s+\d{1,3}\s+a[nñ]os|cumplo\s+\d{1,3}|mi\s+edad|nac[íi])\b/i,
-  /\bsoy\s+(?:muy\s+)?(?:alt[oa]|baj[oa]|gord[oa]|delgad[oa]|rubi[oa]|pelirroj[oa]|calv[oa])\b/i,
-  /\b(?:cuerpo|manos?|pies?|ojos?|pelo|cabello|piel|brazos?|piernas?|cara|dientes?|espalda)\b/i,
+  /\b(?:comer|com[íi]|desayun[ée]|desayunar|almorc[ée]|almorzar|cen[ée]|cenar|merend[ée]|merendar|hambre|sed|beb(?:er|[íi]))(?![\p{L}\p{N}_])/iu,
+  /\b(?:dorm(?:ir|[íi]|ido)|duermo|acost\w*|cama|siesta|levant(?:arme|[ée])|despert\w*)(?![\p{L}\p{N}_])/iu,
+  /\b(?:m[eé]dic\w*|doctor\w*|hospital|enfermer\w*|cl[ií]nic\w*|dentista)(?![\p{L}\p{N}_])/iu,
+  /\b(?:familia|mam[aá]|pap[aá]|madre|padre|herman\w*|hij[oa]s?|abuel\w*|t[ií][oa]s?|prim[oa]s?|espos[ao]|marido|pareja|novi[oa])(?![\p{L}\p{N}_])/iu,
+  /\b(?:mi\s+trabajo|trabajo\s+(?:en|de|como)|oficina|presencial|jefe|compañer[oa]s\s+de\s+trabajo)(?![\p{L}\p{N}_])/iu,
+  /\b(?:tengo\s+\d{1,3}\s+a[nñ]os|cumplo\s+\d{1,3}|mi\s+edad|nac[íi])(?![\p{L}\p{N}_])/iu,
+  /\bsoy\s+(?:muy\s+)?(?:alt[oa]|baj[oa]|gord[oa]|delgad[oa]|rubi[oa]|pelirroj[oa]|calv[oa])(?![\p{L}\p{N}_])/iu,
+  /\b(?:cuerpo|manos?|pies?|ojos?|pelo|cabello|piel|brazos?|piernas?|cara|dientes?|espalda)(?![\p{L}\p{N}_])/iu,
 ];
 
 const PREFERENCE_RULES: Rule[] = [

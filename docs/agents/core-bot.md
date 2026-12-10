@@ -141,6 +141,11 @@ conversación.
   idempotencia; las respuestas tardías liberan el claim si no se envían.
 - **Un canal `off` no recibe respuestas**, ni siquiera proactivas.
 - **Un DM no autorizado no llega al cerebro.**
+- **Una aprobación de MD en curso no se cancela ni se reclama dos veces.** El
+  claim `pending → sending` es compare-and-set y su reserva dura 10 minutos
+  (solo para recuperar el claim de un proceso muerto). Si el owner dice «no»
+  mientras ya se está enviando, no se finge una cancelación: se registra la
+  negativa y se le responde que ya no se pudo detener.
 - **El bot no responde a su propio mensaje ni a otros bots.**
 - **Si la IA falla, no se inventa contenido.** El silencio es una salida válida.
 - **Las menciones están limitadas** a las personas resueltas y al autor; nunca

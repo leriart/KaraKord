@@ -424,6 +424,34 @@ describe('MemoryStore', () => {
     expect(env.memory.getUser('u1')).not.toBeNull();
   });
 
+  it('el borrado con guildId no elimina jobs de otros servidores ni MD', () => {
+    env = createTestEnv();
+    env.memory.ensureUser('u1', 'Alex');
+    env.memory.ensureChannel('c1', 'g1', 'general');
+    env.memory.ensureChannel('c2', 'g2', 'general');
+    env.memory.ensureChannel('dm-1', undefined, undefined);
+    const insertJob = (id: string, payload: Record<string, unknown>): void => {
+      env.db
+        .prepare(
+          `INSERT INTO jobs(id, type, run_at, payload, status, attempts, created_at, updated_at)
+           VALUES (?, 'reminder', ?, ?, 'pending', 0, ?, ?)`,
+        )
+        .run(id, Date.now() + 60_000, JSON.stringify(payload), Date.now(), Date.now());
+    };
+    insertJob('j-g1-intent', { userId: 'u1', guildId: 'g1', goal: 'retomar' });
+    insertJob('j-g1-reminder', { userId: 'u1', channelId: 'c1', text: 'beber agua' });
+    insertJob('j-g2-intent', { userId: 'u1', guildId: 'g2', goal: 'retomar' });
+    insertJob('j-dm-reminder', { userId: 'u1', channelId: 'dm-1', text: 'llamar' });
+    insertJob('j-otro-g1', { userId: 'u2', guildId: 'g1', goal: 'ajeno' });
+
+    const result = env.memory.deleteUserData('u1', { guildId: 'g1' });
+    expect(result.jobs).toBe(2);
+    const remaining = (
+      env.db.prepare('SELECT id FROM jobs ORDER BY id').all() as Array<{ id: string }>
+    ).map((row) => row.id);
+    expect(remaining).toEqual(['j-dm-reminder', 'j-g2-intent', 'j-otro-g1']);
+  });
+
   it('recall filtra por guild antes del LIMIT de hechos y episodios', async () => {
     env = createTestEnv();
     env.memory.ensureUser('u1', 'Alex');
@@ -477,6 +505,50 @@ describe('MemoryStore', () => {
     expect(
       result.hits.every((hit) => hit.kind !== 'episode' || hit.text.includes('azules')),
     ).toBe(true);
+  });
+
+  it('recall con visibleChannelIds filtra hechos y episodios de canales privados', async () => {
+    env = createTestEnv();
+    env.memory.ensureUser('u1', 'Alex');
+    env.memory.ensureChannel('c1', 'g1', 'general');
+    env.memory.ensureChannel('c2', 'g1', 'staff');
+    await env.memory.saveFacts('u1', extractFacts('me gustan los dragones verdes'), {
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    await env.memory.saveFacts('u1', extractFacts('me gustan los dragones secretos'), {
+      scope: 'guild',
+      channelId: 'c2',
+    });
+    env.memory.saveEpisode({
+      channelId: 'c1',
+      guildId: 'g1',
+      day: '2026-12-01',
+      summary: 'Hablamos de dragones verdes.',
+      topics: ['dragones'],
+      messageCount: 4,
+    });
+    env.memory.saveEpisode({
+      channelId: 'c2',
+      guildId: 'g1',
+      day: '2026-12-01',
+      summary: 'Hablamos de dragones secretos.',
+      topics: ['dragones'],
+      messageCount: 4,
+    });
+
+    const result = await env.memory.recall({
+      query: 'dragones',
+      topK: 20,
+      scope: 'guild',
+      guildId: 'g1',
+      channelId: 'c1',
+      userId: 'u1',
+      semantic: false,
+      visibleChannelIds: new Set(['c1']),
+    });
+    expect(result.hits.some((hit) => hit.text.includes('verdes'))).toBe(true);
+    expect(result.hits.some((hit) => hit.text.includes('secretos'))).toBe(false);
   });
 
   it('crea backups y auditoria', async () => {

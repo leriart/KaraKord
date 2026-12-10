@@ -1062,6 +1062,11 @@ describe('ResponseService', () => {
     await responder.respond(createFakeMessage({ isDM: true, id: 'm-dm' }).message, 'reply', {});
     const dmSystem = brain.calls[1]?.messages.find((entry) => entry.role === 'system');
     expect(dmSystem?.content).toContain('me mudé a Córdoba');
+    // La transcripción privada va UNA vez (bloque de MD) y no se repite en la
+    // memoria personal cross-canal: mismo dato, doble coste y riesgo de eco.
+    const personalBlock =
+      dmSystem?.content.split('Memoria personal del autor entre canales')[1] ?? '';
+    expect(personalBlock).not.toContain('me mudé a Córdoba');
   });
 
   it('no cita en un canal público lo que el autor dijo en un canal privado del mismo servidor', async () => {
@@ -1192,6 +1197,50 @@ describe('ResponseService', () => {
     expect(outcome.acted).toBe(true);
     expect(outcome.toolsUsed).toContain('remember');
     expect(fake.sent).toHaveLength(0);
+  });
+
+  it('un fallo del cerebro tras ejecutar una herramienta marca acted y no invita a reintentar', async () => {
+    const brain = new FakeBrain('');
+    brain.replies = [
+      {
+        text: '',
+        toolCalls: [{ id: 'call-1', name: 'remember', arguments: '{}' }],
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+    ];
+    vi.spyOn(brain, 'chat')
+      .mockImplementationOnce(async () => brain.replies.shift() as never)
+      .mockImplementationOnce(async () => {
+        throw new Error('proveedor caído');
+      });
+    const executeTool = vi.fn(async () => ({ kind: 'write' as const, sent: false, ok: true }));
+    const tools: AgentToolPort = {
+      replyTools: () => [toolSpec('remember')],
+      executeTool,
+    };
+    const { responder } = build('', { brain, tools });
+    env.settings.update({ agent: { enabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(executeTool).toHaveBeenCalledTimes(1);
+    expect(outcome.sent).toBe(false);
+    expect(outcome.acted).toBe(true);
+    expect(outcome.toolsUsed).toContain('remember');
+  });
+
+  it('un envío retenido por [[send:...]] se marca held', async () => {
+    const { responder } = build('[[send:#otro|hola]]');
+    const fake = createFakeMessage({ mentioned: true });
+    addSendableChannel(fake, 'otro', 'otro');
+    const outcome = await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      shouldHold: () => true,
+    });
+    expect(outcome.sent).toBe(false);
+    expect(outcome.held).toBe(true);
   });
 });
 

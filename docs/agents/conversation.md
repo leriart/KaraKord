@@ -69,17 +69,21 @@ autor está en llamada, pero el contenido de MD no se lee en voz alta.
 
 `buildPersonalContext()` recibe dos permisos explícitos, ambos **apagados por
 defecto**: `includeDms` (conversación privada del autor) e
-`includeOtherGuilds` (mensajes en otros servidores). El respondedor los activa
-solo cuando el turno ya ocurre por MD, así que un canal público nunca recibe en
-su prompt lo que la persona habló en privado ni en otro servidor.
+`includeOtherGuilds` (mensajes en otros servidores). El respondedor activa
+`includeOtherGuilds` solo cuando el turno ya ocurre por MD; `includeDms` queda
+siempre en `false` porque la transcripción privada ya viaja en `privateContext`
+y repetirla en el mismo prompt duplicaba coste y riesgo de eco. Así, un canal
+público nunca recibe en su prompt lo que la persona habló en privado ni en otro
+servidor.
 
-En servidor hay una tercera barrera: `visibleChannelIds`. El contexto personal
-solo cita contenido de otros canales del mismo servidor si son visibles desde el
-canal actual, es decir, si el rol `@everyone` tiene `ViewChannel` en ellos (o si
-son el propio canal actual). Si el llamador no pasa el conjunto, el valor por
-defecto es el seguro: solo el canal actual. Los canales con política `off` en la
-base también se excluyen. En MD no se aplica este filtro y el comportamiento no
-cambia. La regla y el adaptador de discord.js viven en
+En servidor hay una tercera barrera: `visibleChannelIds`. El contexto personal,
+la continuidad del autor (`buildAuthorContext`) y el recall de memoria solo citan
+contenido de otros canales del mismo servidor si son visibles desde el canal
+actual, es decir, si el rol `@everyone` tiene `ViewChannel` en ellos (o si son el
+propio canal actual). Si el llamador no pasa el conjunto, el valor por defecto es
+el seguro: solo el canal actual; `buildAuthorContext` sin conjunto no cita otros
+canales. Los canales con política `off` en la base también se excluyen. En MD no
+se aplica este filtro. La regla y el adaptador de discord.js viven en
 `src/security/visibility.ts`; el cálculo se cachea por guild durante 60 s con
 tamaño acotado. El bloque `privateContext` (transcripción reciente de MD) sigue
 la misma regla: solo se inyecta en MD.
@@ -205,10 +209,12 @@ proveedor no soporta herramientas. El sistema:
 - **La memoria no se usa si el perfil no consintió** (`memoryConsent`).
 - **El historial de MD no se mezcla con guild** y no se revela en canales.
   `buildPersonalContext()` excluye MD y otros servidores por defecto
-  (`includeDms: false`, `includeOtherGuilds: false`); solo el turno por MD los
-  habilita. En servidor, `visibleChannelIds` limita la continuidad a canales
-  visibles para todos desde el canal actual (privados y `off` quedan fuera). El
-  bloque `privateContext` también es exclusivo de MD.
+  (`includeDms: false`, `includeOtherGuilds: false`); solo el turno por MD habilita
+  otros servidores, y la transcripción de MD va únicamente en `privateContext`.
+  En servidor, `visibleChannelIds` limita la continuidad del autor, el recall y
+  la memoria personal a canales visibles para todos desde el canal actual
+  (privados y `off` quedan fuera). El bloque `privateContext` también es
+  exclusivo de MD.
 
 ## Comandos de verificación
 

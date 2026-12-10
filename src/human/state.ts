@@ -538,15 +538,31 @@ export class HumanStateService {
     }));
   }
 
-  summary(input: { guildId?: string; channelId?: string; userId?: string }): HumanSummary {
+  summary(input: {
+    guildId?: string;
+    channelId?: string;
+    userId?: string;
+    /** Canales del servidor cuyo contenido se puede citar desde el canal actual. */
+    visibleChannelIds?: ReadonlySet<string>;
+  }): HumanSummary {
     const guildId = input.guildId ?? '';
     const self = this.getSelf(guildId);
+    // En un servidor, un momento guardado en otro canal solo entra si ese
+    // canal es visible desde el actual; sin conjunto, solo el canal actual.
     const memories = input.userId
       ? this.recallMoments({
           userId: input.userId,
           guildId: input.guildId ?? '',
-          limit: 6,
+          limit: guildId ? 30 : 6,
         })
+          .filter(
+            (memory) =>
+              !guildId ||
+              !memory.channelId ||
+              memory.channelId === input.channelId ||
+              input.visibleChannelIds?.has(memory.channelId) === true,
+          )
+          .slice(0, 6)
       : [];
     const thoughts = this.listThoughts({
       guildId: input.guildId ?? '',

@@ -319,6 +319,15 @@ export class ResponseService {
       );
     const voiceForOther = requestsVoiceNoteForOther(content) && !explicitlyInChannel;
     const held = (): boolean => options.shouldHold?.() === true;
+    // Canales del guild desde los que este turno puede citar contenido. Se
+    // calcula una vez y alimenta recall, continuidad del autor y memoria
+    // personal: privados y `off` quedan fuera.
+    const visibleChannelIds =
+      guildId && message.inGuild()
+        ? guildVisibleChannelIds(message.guild, channelId, {
+            excludeChannelIds: offPolicyChannelIds(this.deps.memory, guildId),
+          })
+        : undefined;
     const personalMemoryAllowed =
       !this.deps.social || this.deps.social.canRemember(authorId, guildId ?? '');
     // Solo se puede mezclar contexto de servidores donde el autor está
@@ -339,6 +348,7 @@ export class ResponseService {
           channelId,
           guildId,
           userId: authorId,
+          ...(visibleChannelIds ? { visibleChannelIds } : {}),
         })
       : { context: '' };
 
@@ -424,7 +434,9 @@ export class ResponseService {
     const authorStyle = formatStyle(analyzeStyle(authorMessages));
     const authorContext =
       guildId && (!this.deps.social || this.deps.social.canRemember(authorId, guildKey))
-        ? buildAuthorContext(this.deps.memory, authorId, guildId, channelId)
+        ? buildAuthorContext(this.deps.memory, authorId, guildId, channelId, {
+            ...(visibleChannelIds ? { visibleChannelIds } : {}),
+          })
         : undefined;
     const globalContext = (() => {
       if (!personalMemoryAllowed) return undefined;
@@ -495,26 +507,14 @@ export class ResponseService {
             allowedGuildIds,
             maxChars: 5_200,
             botName: this.deps.settings.get().identity.name,
-            // Lo privado (MD y otros servidores) solo entra al prompt cuando la
-            // conversación actual ya es privada; en un canal público el modelo
-            // no debe poder citar lo hablado en otra superficie.
-            includeDms: isDM,
+            // En MD la transcripción ya va en `privateContext`; incluirla otra
+            // vez aquí la duplicaría en el mismo prompt (doble coste y riesgo
+            // de repetir). `includeDms` queda en false en todas las superficies.
+            includeDms: false,
             includeOtherGuilds: isDM,
             // En servidor tampoco se cita lo hablado en canales del mismo guild
             // que la gente del canal actual no puede ver (staff, privados...).
-            ...(isDM
-              ? {}
-              : {
-                  visibleChannelIds: guildVisibleChannelIds(
-                    message.guild,
-                    channelId,
-                    {
-                      excludeChannelIds: guildId
-                        ? offPolicyChannelIds(this.deps.memory, guildId)
-                        : undefined,
-                    },
-                  ),
-                }),
+            ...(visibleChannelIds ? { visibleChannelIds } : {}),
           })
         : undefined;
     const humanState = this.deps.humanState && personalMemoryAllowed
@@ -522,6 +522,7 @@ export class ResponseService {
           guildId,
           channelId,
           userId: authorId,
+          ...(visibleChannelIds ? { visibleChannelIds: new Set(visibleChannelIds) } : {}),
         })
       : undefined;
     const shape = this.computeReplyShape({
@@ -929,6 +930,20 @@ export class ResponseService {
     const actionMessageIds: string[] = [];
     const toolsUsed: string[] = [];
     const toolErrors: string[] = [];
+    // Cierre uniforme de los caminos que no envían texto: conserva lo que ya se
+    // ejecutó (para que el handler no reintente y repita herramientas con
+    // efecto) y marca `held` cuando la retención fue deliberada.
+    const unfinished = (extra: Partial<ResponseOutcome> = {}): ResponseOutcome => ({
+      sent: false,
+      text: '',
+      latencyMs: Date.now() - started,
+      messageIds: [],
+      voiceNote: false,
+      proposals: 0,
+      toolsUsed: [...toolsUsed],
+      acted: toolsUsed.length > 0,
+      ...extra,
+    });
     let replyCostRecorded = false;
     const throwIfAborted = (): void => {
       if (!options.abortSignal?.aborted) return;
@@ -1129,7 +1144,7 @@ export class ResponseService {
     } catch (error) {
       if (options.abortSignal?.aborted) {
         this.deps.logger.debug({ channelId }, 'Generacion cancelada: el autor sigue escribiendo');
-        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
+        return unfinished({ held: true });
       }
       this.deps.metrics.counter('karakord_brain_errors_total', {
         channel: isDM ? 'dm' : 'guild',
@@ -1138,23 +1153,16 @@ export class ResponseService {
         { err: error, channelId, userId: authorId },
         'Fallo el puente de IA; se mantiene el silencio',
       );
-      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+      return unfinished();
     }
 
     if (options.abortSignal?.aborted) {
       this.deps.logger.debug({ channelId }, 'Generacion cancelada antes de enviar');
-      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
+      return unfinished({ held: true });
     }
 
     if (!reply) {
-      return {
-        sent: false,
-        text: '',
-        latencyMs: Date.now() - started,
-        messageIds: [],
-        voiceNote: false,
-        proposals: 0,
-      };
+      return unfinished();
     }
 
     if (firstTokenMs !== undefined) {
@@ -1227,10 +1235,10 @@ export class ResponseService {
       } catch (error) {
         if (options.abortSignal?.aborted) {
           this.deps.logger.debug({ channelId }, 'Búsqueda cancelada: el autor sigue escribiendo');
-          return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+          return unfinished({ held: true });
         }
         this.deps.logger.warn({ err: error, channelId }, 'Fallo la respuesta tras la búsqueda web');
-        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+        return unfinished();
       }
     }
 
@@ -1271,15 +1279,7 @@ export class ResponseService {
         this.deps.logger.info({ channelId }, 'La respuesta repetía el mensaje anterior; se recorta la apertura');
         text = stripped;
         if (!text) {
-          return {
-            sent: false,
-            text: '',
-            latencyMs: Date.now() - started,
-            messageIds: [],
-            voiceNote: false,
-            proposals: 0,
-            held: true,
-          };
+          return unfinished({ held: true });
         }
       }
     }
@@ -1292,15 +1292,7 @@ export class ResponseService {
         .some((previous) => previous.replace(/\s+/g, ' ').trim().toLowerCase() === normalized);
       if (repeated) {
         this.deps.logger.info({ channelId }, 'Respuesta idéntica a una reciente; no se envía');
-        return {
-          sent: false,
-          text: '',
-          latencyMs: Date.now() - started,
-          messageIds: [],
-          voiceNote: false,
-          proposals: 0,
-          held: true,
-        };
+        return unfinished({ held: true });
       }
     }
 
@@ -1327,24 +1319,21 @@ export class ResponseService {
       // Si además pidió publicar en otro canal, se envía eso y se calla el resto.
       if (channelSends.sends.length > 0 && !held()) {
         const delivered = await this.sendToChannels(message, channelSends.sends);
-        return {
+        return unfinished({
           sent: delivered > 0,
-          text: '',
-          latencyMs: Date.now() - started,
-          messageIds: [],
-          voiceNote: false,
           proposals: extracted.proposals.length,
+          acted: delivered > 0 || toolsUsed.length > 0,
           ...(delivered === 0 ? { held: true } : {}),
-        };
+        });
       }
-      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
+      return unfinished({ held: true });
     } else if (looksLikeRawEnvelope(text)) {
       // Nunca enviar el sobre JSON crudo: si no se pudo reparar, se descarta.
       const marker = text.search(/\{\s*"text"\s*:/);
       text = marker > 0 ? text.slice(0, marker).trim() : '';
       this.deps.logger.warn({ channelId }, 'Se descartó un sobre JSON crudo del modelo');
       if (!text.trim()) {
-        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
+        return unfinished({ held: true });
       }
     }
     const resolvedMentions = envelope ? await resolveMentionIds(message, envelope.mentions) : new Map<string, string>();
@@ -1441,25 +1430,29 @@ export class ResponseService {
     text = stripReplyDirectives(voiceRequested.text);
     if (channelSends.sends.length > 0) {
       if (held() || options.abortSignal?.aborted) {
-        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
+        return unfinished({ held: true, proposals: extracted.proposals.length });
       }
       const delivered = await this.sendToChannels(message, channelSends.sends);
       if (!text.trim()) {
-        return {
+        return unfinished({
           sent: delivered > 0,
-          text: '',
-          latencyMs: Date.now() - started,
-          messageIds: [],
-          voiceNote: false,
           proposals: extracted.proposals.length,
+          acted: delivered > 0 || toolsUsed.length > 0,
           ...(delivered === 0 ? { held: true } : {}),
-        };
+        });
       }
     }
     const selfAction = parseSelfAction(text);
     if (selfAction) {
       const outcome = await this.applySelfAction(message, selfAction);
-      if (outcome) return { ...outcome, proposals: extracted.proposals.length };
+      if (outcome) {
+        return {
+          ...outcome,
+          proposals: extracted.proposals.length,
+          toolsUsed: [...toolsUsed],
+          acted: true,
+        };
+      }
       text = selfAction.text;
     }
     const pollDirective = extractPollDirective(text);
@@ -1598,7 +1591,7 @@ export class ResponseService {
         this.deps.logger.warn({ err: error, channelId }, 'TTS fallo; se envia texto');
       }
     }
-    if (canVoice && !voiceNote && /\b(audio|nota de voz|aqu[ií] va|lo mand[eé])\b/i.test(text)) {
+    if (canVoice && !voiceNote && /\b(?:audio|nota de voz|aqu[ií] va|lo mand[eé])(?![\p{L}\p{N}_])/iu.test(text)) {
       // El TTS falló: no dejamos que el texto afirme que el audio salió.
       text = 'No pude mandar el audio esta vez; el TTS no respondió. Te lo digo por texto.';
     }
@@ -1606,7 +1599,7 @@ export class ResponseService {
       // La nota era para otra persona y no se entregó con destinatario:
       // jamás se publica en el canal como si ya se la hubieran mandado.
       const alreadyHonest =
-        /\b(?:no pude|no puedo|no tengo|no encontr[eé]|no s[eé]|sin permiso|no autoriz|fall[oó]|imposible)\b/i.test(
+        /\b(?:no pude|no puedo|no tengo|no encontr[eé]|no s[eé]|sin permiso|no\s+autoriz\p{L}*|fall[oó]|imposible)(?![\p{L}\p{N}_])/iu.test(
           text,
         );
       if (!alreadyHonest) {

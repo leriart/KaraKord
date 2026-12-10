@@ -144,11 +144,11 @@ const TEMPORARY_MARKERS: Array<{ pattern: RegExp; ms: number }> = [
 
 /** Hipótesis, deseos y condicionales: no son afirmaciones sobre la persona. */
 const NON_ASSERTIVE_CLAUSE =
-  /^(?:si\b|ojal[aá]\b|quiz[aá]s?\b|tal\s+vez\b|me\s+gustar[ií]a\b|quisiera\b|so[nñ][eé]\s+que\b|imagin(?:o|emos)\s+que\b|supongamos\s+que\b)/i;
+  /^(?:si\b|ojal[aá](?![\p{L}\p{N}_])|quiz[aá]s?(?![\p{L}\p{N}_])|tal\s+vez\b|me\s+gustar[ií]a\b|quisiera\b|so[nñ][eé]\s+que\b|imagin(?:o|emos)\s+que\b|supongamos\s+que\b)/iu;
 
 /** Cita o habla de otra persona: no se guarda como hecho del autor. */
 const REPORTED_SPEECH =
-  /\b(?:dijo|dice|dicen|cont[oó]|cuenta|cuentan|escribi[oó]|coment[oó])\s+que\b/i;
+  /\b(?:dijo|dice|dicen|cont[oó](?![\p{L}\p{N}_])|cuenta|cuentan|escribi[oó](?![\p{L}\p{N}_])|coment[oó](?![\p{L}\p{N}_]))\s+que\b/iu;
 
 /** Risas o emojis que delatan una broma evidente. */
 const JOKE_MARKER = /\b(?:jaja+|jeje+|lol|lmao|xd)\b|[😂🤣😅]/i;
@@ -167,7 +167,7 @@ export function extractFacts(text: string, now = Date.now()): ExtractedFact[] {
   if (explicit) facts.push(explicit);
 
   // Una pregunta no afirma un hecho sobre el autor.
-  const isQuestion = /^[¿\s]*(qui[eé]n|qu[eé]|c[oó]mo|cu[aá]ndo|d[oó]nde|por qu[eé])\b/i.test(clean);
+  const isQuestion = /^[¿\s]*(qui[eé]n|qu[eé]|c[oó]mo|cu[aá]ndo|d[oó]nde|por qu[eé])(?![\p{L}\p{N}_])/iu.test(clean);
   if (!isQuestion) {
     for (const clause of splitClauses(clean)) {
       // Preguntas y bromas se descartan por cláusula: «me llamo Alex, ¿y tú?»

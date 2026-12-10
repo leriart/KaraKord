@@ -141,12 +141,44 @@ describe('aprobaciones de MD', () => {
     expect(env.memory.claimDmApproval(approval.id)).toBe(true);
     expect(env.memory.claimDmApproval(approval.id)).toBe(false);
     expect(env.memory.getDmApproval(approval.id)?.status).toBe('sending');
-    // La reserva caduca: un proceso que murió a mitad puede reintentarse.
+    // La reserva es larga: un envío real nunca dura 2 minutos, así que otro
+    // aprobador no puede reclamar y reenviar mientras sigue en curso.
     env.db
       .prepare('UPDATE dm_approvals SET resolved_at = ? WHERE id = ?')
-      .run(Date.now() - 10 * 60_000, approval.id);
+      .run(Date.now() - 2 * 60_000, approval.id);
+    expect(env.memory.claimDmApproval(approval.id)).toBe(false);
+    // Pasado el lease de 10 min se asume un proceso muerto y se puede recuperar.
+    env.db
+      .prepare('UPDATE dm_approvals SET resolved_at = ? WHERE id = ?')
+      .run(Date.now() - 11 * 60_000, approval.id);
     expect(env.memory.claimDmApproval(approval.id)).toBe(true);
     expect(env.memory.finalizeDmApproval(approval.id, 'sent', 'owner-1')).toBe(true);
     expect(env.memory.getDmApproval(approval.id)?.status).toBe('sent');
+  });
+
+  it('negar mientras se envía no cancela ni finge: deja constancia honesta', async () => {
+    env = createTestEnv();
+    const approval = env.memory.createDmApproval({
+      targetUserId: 'u6',
+      targetName: 'Flor',
+      content: 'Hola Flor',
+    });
+    expect(env.memory.claimDmApproval(approval.id)).toBe(true);
+    const { client, sent } = fakeClient();
+    const { message, replies } = fakeMessage(`no ${approval.id}`);
+    const handled = await handleDmApprovalReply(
+      message,
+      { client: client as never, memory: env.memory, logger },
+      ['owner-1'],
+    );
+    expect(handled).toBe(true);
+    expect(sent).toHaveLength(0);
+    const stored = env.memory.getDmApproval(approval.id);
+    expect(stored?.status).toBe('sending');
+    expect(stored?.error).toContain('no se pudo detener');
+    expect(replies[0]).toContain('ya se estaba enviando');
+    // El envío en curso puede terminar y conserva la nota de la negativa.
+    expect(env.memory.finalizeDmApproval(approval.id, 'sent', 'owner-1')).toBe(true);
+    expect(env.memory.getDmApproval(approval.id)?.error).toContain('no se pudo detener');
   });
 });

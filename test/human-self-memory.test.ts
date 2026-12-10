@@ -182,6 +182,17 @@ describe('extractSelfStatements: descartes', () => {
     }
   });
 
+  it('reconoce experiencias humanas con acentos al final de palabra', () => {
+    for (const text of [
+      'me gusta lo que comí ayer',
+      'prefiero lo que desayuné',
+      'me encanta lo que cené',
+      'me gusta cuando dormí bien',
+    ]) {
+      expect(kinds(text), text).toEqual([]);
+    }
+  });
+
   it('no guarda frases sin tema válido', () => {
     expect(kinds('me gusta')).toEqual([]);
     expect(kinds('me gusta a')).toEqual([]);

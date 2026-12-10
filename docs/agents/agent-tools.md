@@ -103,7 +103,7 @@ la redacción.
 | `react` | Reaccionar con un emoji |
 | `create_poll` | Crear una encuesta nativa |
 | `create_thread` | Abrir un hilo |
-| `schedule_intent` | Programar un retomado o seguimiento; el canal se valida al programar y solo un admin puede usar el `userId` de otra persona |
+| `schedule_intent` | Programar un retomado o seguimiento; el canal se valida al programar y solo un admin puede usar el `userId` de otra persona. Acepta `imageId` opcional para entregar un dibujo concreto en ese turno |
 | `set_reminder` | Apuntar un recordatorio para quien lo pide en el canal actual |
 | `edit_own_message` | Corregir un mensaje propio (solo en el turno del agente) |
 | `delete_own_message` | Borrar un mensaje propio (solo en el turno del agente) |
@@ -239,7 +239,11 @@ turno.
   política `off`. Un admin ve todo.
 - Momentos y recuerdos de otra persona (`recall_moments`, `remember_moment`)
   exigen admin o turno autónomo; los propios siguen libres. `search_memory`
-  omite los recuerdos del autor si retiró el consentimiento.
+  omite los recuerdos del autor si retiró el consentimiento. En un turno de
+  servidor, `search_memory`, `get_person` y `recall_moments` filtran hechos y
+  momentos por los canales visibles desde el canal actual: un canal privado no
+  se cita desde otro. Las lecturas dirigidas a un canal usan
+  `resolveTextChannel`/permisos del actor.
 - Cambiar o cerrar una actividad exige ser quien la inició o un admin; unirse y
   puntuar siguen abiertos.
 
@@ -286,7 +290,10 @@ MD, notas de voz, unirse a otro VC ni duplicar la voz.
   enviar, evita duplicados por destino (sin ventana de tiempo) y respeta
   `access.mediaBlockedGuilds`. `resend` solo se usa si la persona pide repetir
   una entrega ya hecha. En turnos de iniciativa solo entrega el dibujo del aviso
-  «imagen lista», reciente y sin entrega previa.
+  «imagen lista», reciente y sin entrega previa. La excepción es una intención
+  programada con `imageId` explícito (`schedule_intent`): esa entrega se pidió
+  para esa hora, puede ser de un dibujo más antiguo y debe ir al canal/MD del
+  intent, sin saltarse la reserva por destino.
 - `forward_files` reenvía archivos de un mensaje; no descarga contenido
   arbitrario fuera de Discord. Si reenvía una imagen generada conocida, registra
   el destino como entrega.
@@ -302,7 +309,8 @@ MD, notas de voz, unirse a otro VC ni duplicar la voz.
 - **Toda escritura se audita** (`agent.send_message`, `agent.send_dm`,
   `agent.send_voice_note`, etc.).
 - **Una imagen no se entrega dos veces al mismo destino**; la reserva se toma
-  antes de enviar y la iniciativa no rescata dibujos viejos.
+  antes de enviar. La iniciativa no rescata dibujos viejos salvo que una
+  intención programada con `imageId` los haya pedido para esa hora.
 - **Las herramientas de lectura no mutan estado**; las de escritura devuelven
   `kind: 'write'` y consumen el cupo.
 - **El bucle se corta** al alcanzar `maxMessagesPerRun` o al terminar sin

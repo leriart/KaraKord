@@ -122,6 +122,13 @@ recuerdos relevantes. Los índices que sostienen esas consultas son
 `idx_facts_channel`, `idx_facts_subject_scope`, `idx_episodes_guild_day` y la
 clave de `embeddings(owner_type, owner_id)`.
 
+`recall()` acepta además `visibleChannelIds` opcional. Cuando viene, los hechos y
+episodios con canal de origen fuera del conjunto se filtran en la misma consulta,
+también antes del `LIMIT`, y los hechos sin canal atribuible siguen entrando. Sin
+la opción el comportamiento no cambia (voz, dashboard y evaluación conservan sus
+consultas); los constructores de prompt de servidor del respondedor y del agente
+la pasan siempre.
+
 Reglas de privacidad:
 
 - En DM solo se exponen hechos `dm` del canal o globales del propio autor.
@@ -137,6 +144,10 @@ Reglas de privacidad:
   conjunto explícito (`visibleChannelIds`), el default es solo el canal actual;
   los canales con política `off` también se excluyen. En MD no se filtra. La
   regla y el adaptador viven en `src/security/visibility.ts`.
+- `buildAuthorContext()` usa el mismo criterio y el mismo default seguro: sin
+  `visibleChannelIds` no cita otros canales. El dossier de guild
+  (`buildGuildContext`) arma su panorama de temas solo con episodios de canales
+  visibles desde el canal actual y se cachea por canal.
 - Los MD no se inyectan en el contexto de guild.
 
 ### Resúmenes
@@ -203,7 +214,10 @@ Patrones de `extractConsentHints` (`src/human/signals.ts`):
     globales aprendidos allí (por su mensaje de origen), perfil, relación,
     compromisos, feedback, bromas internas, iniciativa, aprobaciones DM,
     `human_memories`, `human_thoughts`, eventos sociales, jobs que la mencionan
-    y `episodes` de los canales donde participó. Deja intactos otros servidores,
+    y `episodes` de los canales donde participó. Los jobs se filtran por el
+    `guildId` de su payload o, si no lo traen (recordatorios), por su `channelId`
+    dentro de ese servidor: nunca se borran jobs de otros servidores ni de MD.
+    Deja intactos otros servidores,
     los MD, `users`/`users.notes`, `relations` y los hechos globales aprendidos
     fuera de ese guild.
   - **Pedido por MD** (sin `scope`, igual que `DELETE /api/memory/users/:id`):

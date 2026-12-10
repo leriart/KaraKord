@@ -101,9 +101,16 @@ describe('persona y contexto por servidor', () => {
       messageCount: 10,
       createdAt: now - 3_600_000,
     });
-    const context = buildAuthorContext(env.memory, 'u-1', 'guild-1', 'channel-1', { now });
+    const context = buildAuthorContext(env.memory, 'u-1', 'guild-1', 'channel-1', {
+      now,
+      visibleChannelIds: ['channel-1', 'channel-2'],
+    });
     expect(context).toContain('#general');
     expect(context).toContain('boda');
+    // Sin conjunto explícito el valor por defecto es el seguro: no se cita
+    // ningún otro canal, ni siquiera uno que parezca público.
+    const hidden = buildAuthorContext(env.memory, 'u-1', 'guild-1', 'channel-1', { now });
+    expect(hidden).toBeUndefined();
   });
 
   it('guarda hechos globales de una persona entre servidores', async () => {
@@ -187,8 +194,13 @@ describe('persona y contexto por servidor', () => {
       id: 'guild-1',
       name: 'Casa',
       memberCount: 10,
-      channels: { cache: new Map() },
-      roles: { cache: new Map() },
+      channels: {
+        cache: new Map([
+          ['channel-1', { id: 'channel-1', isTextBased: () => true, permissionsFor: () => ({ has: () => true }) }],
+          ['channel-2', { id: 'channel-2', isTextBased: () => true, permissionsFor: () => ({ has: () => true }) }],
+        ]),
+      },
+      roles: { cache: new Map(), everyone: {} },
     };
     const text = buildGuildContext(guild as never, { memory: env.memory, channelId: 'channel-1' });
     expect(text).toContain('Temas recientes en todo el servidor');

@@ -33,18 +33,24 @@ describe('extracción de hechos por reglas', () => {
     expect(extractFacts('ojalá viviera en Madrid')).toEqual([]);
     expect(extractFacts('me gustaría vivir en Marte')).toEqual([]);
     expect(extractFacts('si me gusta el rock, te aviso')).toEqual([]);
+    // La frontera de palabra es Unicode: las formas acentuadas al final
+    // («ojalá», «quizá») no deben colarse como afirmaciones.
+    expect(extractFacts('ojalá me gusta el rock')).toEqual([]);
+    expect(extractFacts('quizá me gusta el rock')).toEqual([]);
   });
 
   it('no guarda citas de otra persona', () => {
     expect(extractFacts('él dijo que se llama Ana')).toEqual([]);
     expect(extractFacts('Ana dice que le gusta el anime')).toEqual([]);
     expect(extractFacts('Sam contó que vive en Lima')).toEqual([]);
+    expect(extractFacts('Sam comentó que vive en Lima')).toEqual([]);
   });
 
   it('no guarda preguntas', () => {
     expect(extractFacts('¿me llamo Ana?')).toEqual([]);
     expect(extractFacts('me gusta el rock?')).toEqual([]);
     expect(extractFacts('¿vivo en Madrid?')).toEqual([]);
+    expect(extractFacts('¿qué me gusta?')).toEqual([]);
   });
 
   it('conserva la afirmación cuando la pregunta va en otra cláusula', () => {

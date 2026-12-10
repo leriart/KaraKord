@@ -270,11 +270,43 @@ describe('entrega de dibujos en turnos de iniciativa', () => {
     const result = await agent.executeTool(
       'send_image',
       { imageId: IMAGE },
-      { ...initiative, goal: `El dibujo ${IMAGE} ya está listo. imageId=${IMAGE}` },
+      { ...initiative, imageId: IMAGE, goal: `El dibujo ${IMAGE} ya está listo. imageId=${IMAGE}` },
     );
     expect(sent).toHaveLength(0);
     expect(result.kind).toBe('read');
     if (result.kind === 'read') expect(result.value.notPending).toBe(true);
+  });
+
+  it('un aviso de imagen lista no entrega un dibujo antiguo aunque el goal lleve imageId', async () => {
+    const { agent, sent } = build({
+      records: { [IMAGE]: { createdAt: Date.now() - 3 * 60 * 60_000 } },
+    });
+    const result = await agent.executeTool(
+      'send_image',
+      { imageId: IMAGE },
+      { ...initiative, imageId: IMAGE, goal: `El dibujo ${IMAGE} ya está listo. imageId=${IMAGE}` },
+    );
+    expect(sent).toHaveLength(0);
+    expect(result.kind).toBe('read');
+    if (result.kind === 'read') expect(result.value.notPending).toBe(true);
+  });
+
+  it('una intención programada con imageId entrega un dibujo antiguo una sola vez', async () => {
+    const { agent, sent } = build({
+      records: { [IMAGE]: { createdAt: Date.now() - 3 * 60 * 60_000 } },
+    });
+    const scheduled = {
+      ...initiative,
+      reason: 'la persona pidió el dibujo para las 18:00',
+      goal: `Mándale el dibujo que pidió. imageId=${IMAGE}`,
+    };
+    const first = await agent.executeTool('send_image', { imageId: IMAGE }, scheduled);
+    expect(first.kind).toBe('write');
+    expect(sent).toHaveLength(1);
+    // La reserva por destino sigue vigente: no se entrega dos veces.
+    const second = await agent.executeTool('send_image', { imageId: IMAGE }, scheduled);
+    expect(second.kind).toBe('read');
+    expect(sent).toHaveLength(1);
   });
 
   it('el aviso «imagen lista» del dibujo recién terminado envía una sola vez', async () => {

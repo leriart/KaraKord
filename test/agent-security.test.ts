@@ -7,6 +7,7 @@ import { Metrics } from '../src/observability/metrics.js';
 import { logger } from '../src/logger.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 import { FakeBrain } from './helpers/fakeBrain.js';
+import { extractFacts } from '../src/memory/facts.js';
 
 const OWNER = '111111111111111111';
 const ADMIN = '222222222222222222';
@@ -25,7 +26,12 @@ function build(brain: FakeBrain = new FakeBrain('{"thought":"nada","actions":[]}
   const sent: unknown[] = [];
   env.memory.ensureChannel(CHANNEL, GUILD, 'canal-general');
   env.memory.ensureChannel(SECRET, GUILD, 'general-secreto');
-  const scheduled: Array<{ userId?: string; channelId?: string; guildId?: string }> = [];
+  const scheduled: Array<{
+    userId?: string;
+    channelId?: string;
+    guildId?: string;
+    goal?: string;
+  }> = [];
   const channel = (id: string, name: string, allowed: Set<string>, guildId: string = GUILD) => ({
     id,
     name,
@@ -97,7 +103,12 @@ function build(brain: FakeBrain = new FakeBrain('{"thought":"nada","actions":[]}
     humanState,
     activities,
     scheduleIntent: (input) => {
-      scheduled.push({ userId: input.userId, channelId: input.channelId, guildId: input.guildId });
+      scheduled.push({
+        userId: input.userId,
+        channelId: input.channelId,
+        guildId: input.guildId,
+        goal: input.goal,
+      });
       return { id: 'intent-1', at: input.at };
     },
   });
@@ -157,6 +168,33 @@ describe('schedule_intent: identidad y destino', () => {
     if (result.kind === 'write') expect(result.ok).toBe(true);
     expect(scheduled).toHaveLength(1);
     expect(scheduled[0]).toMatchObject({ userId: MEMBER, channelId: SECRET });
+  });
+
+  it('guarda el imageId pedido dentro del goal del intent', async () => {
+    const { agent, scheduled } = build();
+    const result = await agent.executeTool(
+      'schedule_intent',
+      { when: 'en 2 horas', goal: 'mandarle el dibujo del faro', imageId: 'img-faro' },
+      fromOwner,
+    );
+    expect(result.kind).toBe('write');
+    if (result.kind === 'write') {
+      expect(result.ok).toBe(true);
+      expect(result.result).toMatchObject({ imageId: 'img-faro' });
+    }
+    expect(scheduled[0]?.goal).toContain('imageId=img-faro');
+  });
+
+  it('rechaza un imageId con formato inválido', async () => {
+    const { agent, scheduled } = build();
+    const result = await agent.executeTool(
+      'schedule_intent',
+      { when: 'en 2 horas', goal: 'mandarle el dibujo', imageId: '../../etc/passwd' },
+      fromOwner,
+    );
+    expect(result.kind).toBe('write');
+    if (result.kind === 'write') expect(result.error).toMatch(/imageId inválido/);
+    expect(scheduled).toHaveLength(0);
   });
 });
 
@@ -256,6 +294,48 @@ describe('actividades con dueño', () => {
 });
 
 describe('memoria con consentimiento', () => {
+  it('search_memory no devuelve recuerdos de canales que el actor no ve', async () => {
+    const { agent } = build();
+    await env.memory.saveFacts('u-fact', extractFacts('me gustan los dragones verdes'), {
+      scope: 'guild',
+      channelId: CHANNEL,
+    });
+    await env.memory.saveFacts('u-fact', extractFacts('me gustan los dragones secretos'), {
+      scope: 'guild',
+      channelId: SECRET,
+    });
+    const result = await agent.executeTool('search_memory', { query: 'dragones' }, fromMember);
+    expect(result.kind).toBe('read');
+    if (result.kind === 'read') {
+      const text = JSON.stringify(result.value.hits);
+      expect(text).toContain('verdes');
+      expect(text).not.toContain('secretos');
+    }
+  });
+
+  it('recall_moments no cita momentos nacidos en un canal privado', async () => {
+    const { agent, humanState } = build();
+    humanState.rememberMoment({
+      userId: MEMBER,
+      guildId: GUILD,
+      channelId: CHANNEL,
+      text: 'hablamos de dragones verdes',
+    });
+    humanState.rememberMoment({
+      userId: MEMBER,
+      guildId: GUILD,
+      channelId: SECRET,
+      text: 'hablamos de dragones secretos',
+    });
+    const result = await agent.executeTool('recall_moments', {}, fromMember);
+    expect(result.kind).toBe('read');
+    if (result.kind === 'read') {
+      const text = JSON.stringify(result.value.memories);
+      expect(text).toContain('verdes');
+      expect(text).not.toContain('secretos');
+    }
+  });
+
   it('search_memory no devuelve recuerdos del autor si retiró el consentimiento', async () => {
     const { agent } = build();
     env.memory.recordMessage({

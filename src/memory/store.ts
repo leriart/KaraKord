@@ -159,6 +159,13 @@ export interface RecallOptions {
    * mensaje se encuentra a sí mismo y parece que «ya lo dijeron antes».
    */
   excludeMessageIds?: readonly string[];
+  /**
+   * Canales cuya memoria puede entrar en este recall. Cuando se pasa, los
+   * hechos y episodios con canal de origen fuera del conjunto se filtran en
+   * SQL (antes del LIMIT). Sin la opción el comportamiento no cambia: la voz,
+   * el dashboard y la evaluación siguen consultando como siempre.
+   */
+  visibleChannelIds?: ReadonlySet<string> | readonly string[];
 }
 
 export interface RecallResult {
@@ -198,10 +205,16 @@ export interface DmConversation {
 
 /**
  * `sending` es el estado intermedio del compare-and-set: una sola aprobación
- * puede reclamar la solicitud y enviar el MD. Si el proceso muere en medio, la
- * reserva caduca y otra aprobación puede reintentarlo.
+ * puede reclamar la solicitud y enviar el MD. La reserva solo caduca para
+ * recuperar el trabajo de un proceso muerto entre el claim y el envío; por eso
+ * el lease es deliberadamente largo (10 min), muy por encima de cualquier envío
+ * real de Discord, y una negativa durante `sending` no puede volver a reclamar
+ * la solicitud ni fingir que se canceló.
  */
 export type DmApprovalStatus = 'pending' | 'sending' | 'sent' | 'denied' | 'failed';
+
+/** Vigencia de la reserva `sending`; solo para recuperar claims huérfanos. */
+export const DM_APPROVAL_LEASE_MS = 10 * 60_000;
 
 export interface DmApproval {
   id: string;
@@ -885,10 +898,11 @@ export class MemoryStore {
   /**
    * Compare-and-set: mueve la solicitud de `pending` a `sending` para que solo
    * una aprobación (texto o botón) envíe el MD. Devuelve `false` si otra ya la
-   * reclamó o si ya estaba resuelta. La reserva caduca para permitir reintentar
-   * si el proceso murió entre el claim y el envío.
+   * reclamó o si ya estaba resuelta. La reserva solo caduca tras
+   * `DM_APPROVAL_LEASE_MS` (10 min), para recuperar un claim huérfano de un
+   * proceso muerto sin permitir que un envío real se reenvíe.
    */
-  claimDmApproval(id: string, leaseMs = 120_000): boolean {
+  claimDmApproval(id: string, leaseMs = DM_APPROVAL_LEASE_MS): boolean {
     const now = Date.now();
     const result = this.db
       .prepare(
@@ -900,7 +914,10 @@ export class MemoryStore {
     return result.changes > 0;
   }
 
-  /** Cierra una solicitud reclamada (`sending` → `sent`/`failed`). */
+  /**
+   * Cierra una solicitud reclamada (`sending` → `sent`/`failed`). Conserva una
+   * nota previa (por ejemplo una negativa que llegó tarde) si no se da `error`.
+   */
   finalizeDmApproval(
     id: string,
     status: 'sent' | 'failed',
@@ -909,9 +926,24 @@ export class MemoryStore {
   ): boolean {
     const result = this.db
       .prepare(
-        "UPDATE dm_approvals SET status = ?, resolved_at = ?, resolved_by = ?, error = ? WHERE id = ? AND status = 'sending'",
+        "UPDATE dm_approvals SET status = ?, resolved_at = ?, resolved_by = ?, error = coalesce(?, error) WHERE id = ? AND status = 'sending'",
       )
       .run(status, Date.now(), resolvedBy, error ?? null, id);
+    return result.changes > 0;
+  }
+
+  /**
+   * Registra una negativa que llega cuando el envío ya está en curso. No
+   * cambia el estado ni cancela el MD (ya no se puede detener): deja una nota
+   * para que el handler responda con honestidad. Devuelve `false` si la
+   * solicitud ya no está en `sending`.
+   */
+  denyDmApprovalWhileSending(id: string, resolvedBy: string): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE dm_approvals SET resolved_by = ?, error = ? WHERE id = ? AND status = 'sending'",
+      )
+      .run(resolvedBy, 'negativa pedida durante el envío; ya no se pudo detener', id);
     return result.changes > 0;
   }
 
@@ -1403,6 +1435,30 @@ export class MemoryStore {
       scoped
         ? { sql: `ifnull(${column}, '') = ?`, params: [guildId] }
         : { sql: '1 = 1', params: [] };
+    // Los jobs no tienen columna de guild: se deduce del payload. En ámbito de
+    // servidor solo caen los que declaran ese guild o, sin guild (recordatorios
+    // y similares), los que apuntan a un canal del servidor. Los de otros
+    // servidores y los MD se conservan.
+    const jobsMatch = `json_valid(payload) AND (
+       json_extract(payload, '$.userId') = ?
+       OR json_extract(payload, '$.authorId') = ?
+       OR json_extract(payload, '$.requestedBy') = ?
+     )`;
+    const jobsScope = scoped
+      ? ` AND (
+           json_extract(payload, '$.guildId') = ?
+           OR (
+             ifnull(json_extract(payload, '$.guildId'), '') = ''
+             AND json_extract(payload, '$.channelId') IN (
+               SELECT id FROM channels WHERE guild_id = ?
+             )
+           )
+         )`
+      : '';
+    const jobsWhere = `${jobsMatch}${jobsScope}`;
+    const jobsParams: unknown[] = scoped
+      ? [userId, userId, userId, guildId, guildId]
+      : [userId, userId, userId];
 
     return this.db.transaction(() => {
       const messageIds = (
@@ -1541,14 +1597,8 @@ export class MemoryStore {
           ...guildFilter('guild_id').params,
         ),
         jobs: count(
-          `SELECT COUNT(*) AS count FROM jobs WHERE json_valid(payload) AND (
-             json_extract(payload, '$.userId') = ?
-             OR json_extract(payload, '$.authorId') = ?
-             OR json_extract(payload, '$.requestedBy') = ?
-           )`,
-          userId,
-          userId,
-          userId,
+          `SELECT COUNT(*) AS count FROM jobs WHERE ${jobsWhere}`,
+          ...jobsParams,
         ),
         episodes: episodeIds.length,
       };
@@ -1588,14 +1638,8 @@ export class MemoryStore {
           .run(userId);
       }
       this.db
-        .prepare(
-          `DELETE FROM jobs WHERE json_valid(payload) AND (
-             json_extract(payload, '$.userId') = ?
-             OR json_extract(payload, '$.authorId') = ?
-             OR json_extract(payload, '$.requestedBy') = ?
-           )`,
-        )
-        .run(userId, userId, userId);
+        .prepare(`DELETE FROM jobs WHERE ${jobsWhere}`)
+        .run(...jobsParams);
       if (episodeIds.length > 0) {
         this.db
           .prepare(`DELETE FROM episodes WHERE id IN (${episodeIds.map(() => '?').join(',')})`)
@@ -1710,7 +1754,12 @@ export class MemoryStore {
     });
   }
 
-  listEpisodes(options: { channelId?: string; guildId?: string; limit?: number } = {}): EpisodeRecord[] {
+  listEpisodes(options: {
+    channelId?: string;
+    guildId?: string;
+    channelIds?: readonly string[];
+    limit?: number;
+  } = {}): EpisodeRecord[] {
     const conditions: string[] = [];
     const params: unknown[] = [];
     if (options.channelId) {
@@ -1720,6 +1769,13 @@ export class MemoryStore {
     if (options.guildId) {
       conditions.push('guild_id = ?');
       params.push(options.guildId);
+    }
+    if (options.channelIds) {
+      const ids = options.channelIds.slice(0, 900);
+      conditions.push(
+        ids.length === 0 ? '1 = 0' : `channel_id IN (${ids.map(() => '?').join(',')})`,
+      );
+      params.push(...ids);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const rows = this.db
@@ -1756,6 +1812,28 @@ export class MemoryStore {
   // ----------------------------------------------------------------- recall
 
   /**
+   * Condición SQL de privacidad por canal de origen: deja pasar lo que no
+   * tiene canal atribuible y lo de canales del conjunto visible. Se aplica en
+   * la misma consulta que el ámbito, antes del LIMIT.
+   */
+  private visibleChannelFilter(
+    options: RecallOptions,
+    column: string,
+  ): { sql: string; params: unknown[] } {
+    if (options.visibleChannelIds === undefined) return { sql: '', params: [] };
+    const ids = (
+      Array.isArray(options.visibleChannelIds)
+        ? options.visibleChannelIds
+        : [...options.visibleChannelIds]
+    ).slice(0, 900);
+    const sql =
+      ids.length === 0
+        ? ` AND ${column} IS NULL`
+        : ` AND (${column} IS NULL OR ${column} IN (${ids.map(() => '?').join(',')}))`;
+    return { sql, params: ids };
+  }
+
+  /**
    * Condición SQL de privacidad por ámbito. Se aplica ANTES del LIMIT para que
    * las filas de otros servidores no agoten el cupo y dejen sin recuerdos al
    * servidor actual.
@@ -1763,10 +1841,9 @@ export class MemoryStore {
    * - DM: hechos `dm` del canal (o sin canal) y los globales `user` del autor.
    * - Guild: hechos `guild` de canales de ese servidor y los globales `user`
    *   del autor. Los globales de terceros nunca se exponen.
-   * - all: sin filtro (herramientas internas/dashboard).
+   * - all: sin filtro de ámbito (herramientas internas/dashboard).
    */
   private factScopeFilter(options: RecallOptions): { sql: string; params: unknown[] } {
-    if (options.scope === 'all') return { sql: '', params: [] };
     const parts: string[] = [];
     const params: unknown[] = [];
     if (options.scope === 'dm') {
@@ -1776,21 +1853,25 @@ export class MemoryStore {
       } else {
         parts.push("f.scope = 'dm'");
       }
-    } else if (options.guildId) {
-      parts.push(
-        "(f.scope = 'guild' AND f.channel_id IN (SELECT id FROM channels WHERE guild_id = ?))",
-      );
-      params.push(options.guildId);
-    } else {
-      // Compatibilidad: llamadas de guild sin guildId (pruebas/herramientas)
-      // no pueden filtrar por canal y aceptan cualquier hecho de guild.
-      parts.push("f.scope = 'guild'");
+    } else if (options.scope === 'guild') {
+      if (options.guildId) {
+        parts.push(
+          "(f.scope = 'guild' AND f.channel_id IN (SELECT id FROM channels WHERE guild_id = ?))",
+        );
+        params.push(options.guildId);
+      } else {
+        // Compatibilidad: llamadas de guild sin guildId (pruebas/herramientas)
+        // no pueden filtrar por canal y aceptan cualquier hecho de guild.
+        parts.push("f.scope = 'guild'");
+      }
     }
-    if (options.userId) {
+    if (options.scope !== 'all' && options.userId) {
       parts.push("(f.scope = 'user' AND f.subject_id = ?)");
       params.push(options.userId);
     }
-    return { sql: ` AND (${parts.join(' OR ')})`, params };
+    const scopeSql = parts.length > 0 ? ` AND (${parts.join(' OR ')})` : '';
+    const visibility = this.visibleChannelFilter(options, 'f.channel_id');
+    return { sql: scopeSql + visibility.sql, params: [...params, ...visibility.params] };
   }
 
   async recall(options: RecallOptions): Promise<RecallResult> {
@@ -1921,14 +2002,17 @@ export class MemoryStore {
       }
       const episodeWhere =
         episodeFilter.length > 0 ? ` AND ${episodeFilter.join(' AND ')}` : '';
+      const episodeVisibility = this.visibleChannelFilter(options, 'e.channel_id');
       const rows = this.db
         .prepare(
           `SELECT e.*, bm25(episodes_fts) AS rank
            FROM episodes_fts JOIN episodes e ON e.rowid = episodes_fts.rowid
-           WHERE episodes_fts MATCH ?${episodeWhere}
+           WHERE episodes_fts MATCH ?${episodeWhere}${episodeVisibility.sql}
            ORDER BY rank LIMIT 15`,
         )
-        .all(ftsQuery, ...episodeParams) as Array<EpisodeRow & { rank: number }>;
+        .all(ftsQuery, ...episodeParams, ...episodeVisibility.params) as Array<
+        EpisodeRow & { rank: number }
+      >;
       for (const row of rows) {
         addHit({
           kind: 'episode',
