@@ -4125,8 +4125,8 @@ export class AgentService implements AgentToolPort {
         if (!this.deps.image) {
           return { kind: 'write', sent: false, ok: false, error: 'la generación de dibujos no está disponible' };
         }
-        const id = stringArg(args.id);
-        if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta id del dibujo' };
+        const id = stringArg(args.imageId) ?? stringArg(args.id);
+        if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta el id del dibujo' };
         const record = await this.deps.image.findImage(id);
         if (!record) {
           return { kind: 'write', sent: false, ok: false, error: 'no encontré ese dibujo; usa my_drawings para ver los ids' };
@@ -4134,7 +4134,7 @@ export class AgentService implements AgentToolPort {
         const caption = truncate(stringArg(args.caption) ?? '', 400);
         const attachment = new AttachmentBuilder(record.path, { name: 'dibujo.png' });
         const payload = { content: caption, files: [attachment] };
-        const dmTargetId = idArg(args.userId);
+        const dmTargetId = idArg(args.recipientUserId) ?? idArg(args.userId);
         try {
           if (dmTargetId && this.deps.client) {
             if (!isDmAllowed(settings.access, dmTargetId)) {
@@ -4158,7 +4158,7 @@ export class AgentService implements AgentToolPort {
           if (!channel || !('send' in channel)) {
             return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
           }
-          const mentionId = idArg(args.mentionUserId);
+          const mentionId = idArg(args.mentionUserId) ?? idArg(args.recipientUserId);
           const sentChannel = await channel.send({
             ...payload,
             ...(mentionId ? { content: `<@${mentionId}> ${caption}`.trim() } : {}),

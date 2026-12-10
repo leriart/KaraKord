@@ -835,22 +835,6 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     parameters: object({ limit: number('Cuántos dibujos devolver (1-40, por defecto 10).') }),
   },
   {
-    name: 'send_image',
-    description:
-      'Reenviar uno de tus dibujos ya guardados. Usa el id que devuelve my_drawings. Si es para una persona concreta, usa userId (MD); si debe quedar en el canal, mentionUserId.',
-    reply: true,
-    parameters: object(
-      {
-        id: string('Id del dibujo (por ejemplo image_...).'),
-        caption: string('Texto que acompaña al dibujo.'),
-        userId: string('ID de Discord para enviarlo por MD.'),
-        mentionUserId: string('ID de la persona a mencionar si se queda en el canal.'),
-        channelId: string('Canal destino; por defecto el actual.'),
-      },
-      ['id'],
-    ),
-  },
-  {
     name: 'voice_join',
     description:
       'Entrar a un canal de voz del servidor. Si no indicas canal, usa el canal de voz del usuario. Escuchar permite transcribir y responder por voz.',
