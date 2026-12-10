@@ -24,6 +24,8 @@ import { BondMemory } from './memory/bonds.js';
 import { PersonaVoice } from './human/personaVoice.js';
 import { SelfMemory } from './human/selfMemory.js';
 import { analyzeChatStyle, describeChatStyle, replyLengthBudget } from './human/mirror.js';
+import { detectHumor, humorLicense } from './human/humor.js';
+import { curiosityPromptBlock, decideCuriosity } from './human/curiosity.js';
 import { ActivityService } from './community/activities.js';
 import { ResponseService, type ResponseOptions } from './actions/responder.js';
 import { GifService } from './actions/gifs.js';
@@ -410,6 +412,58 @@ async function main(): Promise<void> {
           { guildId: input.guildId, isDm: input.isDm, text: input.text, flags: life },
         ),
       ];
+      const recent = memory.recentMessages(input.channelId, 20);
+      const lastBotMessage = [...recent].reverse().find((entry) => entry.role === 'assistant');
+      const relationship = social.getRelationshipForContext(input.userId, scope);
+      // Humor: leer si se está bromeando y si esta respuesta se presta.
+      if (life.humor) {
+        const humanTurns = lastBotMessage
+          ? recent
+              .slice(recent.indexOf(lastBotMessage) + 1)
+              .filter((entry) => entry.role === 'user').length
+          : recent.filter((entry) => entry.role === 'user').length;
+        const mood = emotions.get(scope);
+        const license = humorLicense({
+          incoming: input.text,
+          direct: input.direct,
+          warmth: relationship?.warmth ?? null,
+          familiarity: relationship?.familiarity ?? null,
+          moodValence: mood.valence,
+          moodArousal: mood.arousal,
+          humanTurns,
+          botJustJoked: Boolean(lastBotMessage && detectHumor(lastBotMessage.content).joking),
+        });
+        if (license.instruction) blocks.push(license.instruction);
+      }
+      // Curiosidad: preguntar de vuelta sin interrogar.
+      if (life.curiosity) {
+        const botAskedLast = Boolean(lastBotMessage && /[?¿]/.test(lastBotMessage.content));
+        let turnsSinceBotQuestion: number | undefined;
+        let turns = 0;
+        for (let index = recent.length - 1; index >= 0; index -= 1) {
+          const entry = recent[index];
+          if (!entry || entry.role !== 'assistant') continue;
+          if (/[?¿]/.test(entry.content)) {
+            turnsSinceBotQuestion = turns;
+            break;
+          }
+          turns += 1;
+        }
+        const profile = social.getProfileForContext(input.userId, scope);
+        const decision = decideCuriosity({
+          incoming: input.text,
+          direct: input.direct,
+          askedBot: input.direct && /[?¿]/.test(input.text),
+          botAskedLast,
+          ...(turnsSinceBotQuestion !== undefined ? { turnsSinceBotQuestion } : {}),
+          knownInterests: profile?.interests ?? [],
+          warmth: relationship?.warmth ?? null,
+          familiarity: relationship?.familiarity ?? null,
+          humans: input.isDm ? 1 : undefined,
+        });
+        const block = curiosityPromptBlock(decision);
+        if (block) blocks.push(block);
+      }
       if (life.bonds) {
         const query = { guildId: scope, userId: input.userId, text: input.text };
         const block = bonds.describe(query);

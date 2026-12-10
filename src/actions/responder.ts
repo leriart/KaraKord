@@ -112,6 +112,8 @@ export interface ResponseDeps {
     userId: string;
     isDm: boolean;
     text: string;
+    /** Mención, respuesta al bot o MD: la persona le habla a él. */
+    direct: boolean;
   }) => string;
   sessionPrefix?: string;
   onProposal?: (manifest: unknown, source: { userId: string; channelId: string; guildId?: string }) => void;
@@ -853,7 +855,14 @@ export class ResponseService {
 
     if (systemMessage && this.deps.lifeContext && personalMemoryAllowed) {
       try {
-        const life = this.deps.lifeContext({ guildId, channelId, userId: authorId, isDm: isDM, text: content });
+        const life = this.deps.lifeContext({
+          guildId,
+          channelId,
+          userId: authorId,
+          isDm: isDM,
+          text: content,
+          direct: isDM || options.isMentioned === true || options.replyToBot === true,
+        });
         if (life) systemMessage.content += '\n\n' + life;
       } catch (error) {
         this.deps.logger.debug({ err: error }, 'No se pudo armar el contexto de vida');

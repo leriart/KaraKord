@@ -202,6 +202,10 @@ export const runtimeSettingsSchema = z.object({
       opinions: z.boolean(),
       bonds: z.boolean(),
       activities: z.boolean(),
+      /** Lectura del humor y permiso para bromear cuando el momento lo pide. */
+      humor: z.boolean(),
+      /** Preguntar de vuelta con curiosidad, sin interrogar. */
+      curiosity: z.boolean(),
       /** Los avisos del sistema los redacta el modelo con la voz de la persona. */
       ownVoice: z.boolean(),
     }),
@@ -465,6 +469,8 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
         opinions: true,
         bonds: true,
         activities: true,
+        humor: !testing,
+        curiosity: !testing,
         ownVoice: !testing,
       },
       disclosure: {

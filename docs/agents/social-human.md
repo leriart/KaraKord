@@ -112,6 +112,12 @@ Controlada por `humanity.life` (`enabled`, `routine`, `emotions`, `opinions`,
 - **Rutina y diario** (`src/human/life.ts`): fase del día y un diario de cosas
   que ocurrieron de verdad (dibujos, juegos, música). No se registra nada de un
   MD y no se inventan experiencias humanas.
+- **Humor** (`src/human/humor.ts`): detecta si se está bromeando y decide si
+  la respuesta admite un tono ligero y de qué tipo; nunca bromea sobre salud,
+  duelo, violencia, menores ni personas ausentes, ni encadena dos chistes.
+- **Curiosidad** (`src/human/curiosity.ts`): decide cuándo preguntar de vuelta,
+  sobre un interés conocido y sin interrogar; en grupo solo con reciprocidad o
+  confianza alta.
 - **Voz propia** (`src/human/personaVoice.ts`): los avisos automáticos
   (recordatorio apuntado, dibujo encargado o entregado, confirmación de una
   entrega) los redacta el modelo con el carácter configurado y el hilo reciente;

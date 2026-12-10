@@ -2558,6 +2558,8 @@ async function renderHumanity(main) {
           <label class="check"><input data-path="humanity.life.opinions" data-kind="bool" type="checkbox" ${l.opinions ? 'checked' : ''} /> Opiniones y coherencia con lo que dijo</label>
           <label class="check"><input data-path="humanity.life.bonds" data-kind="bool" type="checkbox" ${l.bonds ? 'checked' : ''} /> Vínculos: bromas, apodos y momentos</label>
           <label class="check"><input data-path="humanity.life.activities" data-kind="bool" type="checkbox" ${l.activities ? 'checked' : ''} /> Juegos, retos y planes del servidor</label>
+          <label class="check"><input data-path="humanity.life.humor" data-kind="bool" type="checkbox" ${l.humor ? 'checked' : ''} /> Leer el humor y bromear a tiempo</label>
+          <label class="check"><input data-path="humanity.life.curiosity" data-kind="bool" type="checkbox" ${l.curiosity ? 'checked' : ''} /> Preguntar de vuelta con curiosidad</label>
         </div>
       </div>
 

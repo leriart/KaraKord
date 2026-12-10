@@ -165,6 +165,8 @@ describe('dashboard: vida propia', () => {
       'humanity.life.opinions',
       'humanity.life.bonds',
       'humanity.life.activities',
+      'humanity.life.humor',
+      'humanity.life.curiosity',
     ]) {
       expect(app).toContain(`data-path="${path}"`);
     }
