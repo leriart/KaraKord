@@ -257,10 +257,11 @@ async function generateHordeImage(
         steps: 28,
         cfg_scale: 7,
         sampler_name: 'k_euler',
-        nsfw: nsfwModel,
         censor_nsfw: !nsfwModel,
       },
       models: [target.model],
+      // Campo de nivel superior: Horde lo usa para saltar workers que censuran.
+      nsfw: nsfwModel,
       r2: false,
     }),
     signal,
