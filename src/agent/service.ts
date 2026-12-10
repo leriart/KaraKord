@@ -559,7 +559,10 @@ export class AgentService implements AgentToolPort {
     const writeTool = tool ? tool.readOnly !== true : true;
     // Las lecturas y el estado humano no consumen el presupuesto; el resto
     // respeta el tope por hora y el de escrituras por turno.
-    if (writeTool && !HUMAN_TOOLS.has(name)) {
+    // El límite por hora protege contra bucles autónomos, no contra pedidos
+    // del owner: con una persona hablando, sus encargos siempre pasan.
+    const userInitiated = Boolean(event.userId && isAdmin(settings.access, event.userId));
+    if (writeTool && !HUMAN_TOOLS.has(name) && !userInitiated) {
       if (this.agentActionsLastHour(event) >= settings.agent.maxActionsPerHour) {
         return {
           kind: 'read',
