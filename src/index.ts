@@ -313,7 +313,11 @@ async function main(): Promise<void> {
   // fallidos ni se pierden mientras el proceso sigue vivo.
   const scheduler = new Scheduler(jobs, logger, metrics, { canRun: () => client.isReady() });
   const reminders = new ReminderService(jobs, client, memory, logger, metrics);
-  scheduler.register('reminder', (job) => reminders.deliver(job));
+  // Un recordatorio persistido es seguro de reencolar: lleva `deliveredAt` en el
+  // payload y no se reenvía si ya salió.
+  scheduler.register('reminder', (job, signal) => reminders.deliver(job, signal), {
+    onInterrupted: 'retry',
+  });
 
   const summaries = new SummaryService(summaryBrain, memory, settings, cost, metrics);
   const capabilities = new CapabilityRegistry(db, memory, logger, metrics);
@@ -461,7 +465,7 @@ async function main(): Promise<void> {
     logger.warn({ err: error }, 'No se pudo precalentar Smart Turn'),
   );
 
-  scheduler.register('agent.intent', async (job) => {
+  scheduler.register('agent.intent', async (job, signal) => {
     const channelId = typeof job.payload.channelId === 'string' ? job.payload.channelId : undefined;
     if (job.payload.conversationCheck === true && channelId) {
       const history = memory.recentMessages(channelId, 40);
@@ -542,6 +546,12 @@ async function main(): Promise<void> {
         return;
       }
     }
+    // `agent.run` no acepta señal: si el operador cancela, no se inicia un turno
+    // nuevo, pero uno ya iniciado termina por su cuenta.
+    if (signal.aborted) {
+      logger.debug({ jobId: job.id }, 'Intento cancelado antes de llamar al agente');
+      return;
+    }
     try {
       await agent.run({
         type: 'scheduled',
@@ -570,6 +580,14 @@ async function main(): Promise<void> {
         logger.info({ jobId: job.id, imageId }, 'Aviso de dibujo reprogramado una vez');
       }
     }
+  }, {
+    // Un intento normal puede enviar mensajes: si el proceso muere después de
+    // enviar y antes de completar, no se repite. El aviso de imagen es seguro
+    // de reintentar porque comprueba `isDelivered`.
+    onInterrupted: (job) => (job.payload.imageReady === true ? 'retry' : 'fail'),
+    // Más que el turno del agente (180 s) para no marcarlo `failed` mientras
+    // el handler aún puede enviar.
+    timeoutMs: 200_000,
   });
 
   const deps: HandlerDeps = {
@@ -630,7 +648,7 @@ async function main(): Promise<void> {
     },
   };
 
-  scheduler.register('human.reply', async (job) => {
+  scheduler.register('human.reply', async (job, signal) => {
     const messageId = String(job.payload.messageId ?? '');
     const channelId = String(job.payload.channelId ?? '');
     const createdAt = Number(job.payload.createdAt ?? 0);
@@ -690,6 +708,13 @@ async function main(): Promise<void> {
       memory.releaseClaim(messageId);
       return;
     }
+    // Última comprobación antes del efecto visible: si el operador canceló, no
+    // se responde. La señal se revisa lo más tarde posible para no enviar.
+    if (signal.aborted) {
+      logger.debug({ messageId }, 'Respuesta tardía cancelada antes de responder');
+      memory.releaseClaim(messageId);
+      return;
+    }
     const outcome = await responder.respond(message, 'reply', options);
     if (!outcome.sent) memory.releaseClaim(messageId);
     if (outcome.sent && job.payload.proactive === true) {
@@ -709,6 +734,10 @@ async function main(): Promise<void> {
           logger.debug({ err: error, messageId }, 'Agente: turno tras respuesta tardía falló');
         });
     }
+  }, {
+    // La respuesta tardía envía un mensaje: repetirla tras una interrupción
+    // podría duplicarlo. Queda `failed` y el operador decide.
+    onInterrupted: 'fail',
   });
 
   const initiative = createInitiativeRuntime({
@@ -782,6 +811,7 @@ async function main(): Promise<void> {
         voice,
         secrets,
         client,
+        scheduler,
         ...(imageGeneration ? { image: imageGeneration } : {}),
         invalidateBrain: () => {
           for (const router of roleRouters) router.invalidate();
@@ -1203,7 +1233,7 @@ async function main(): Promise<void> {
   client.on('shardError', (error, shardId) => logger.error({ err: error, shardId }, 'Error de shard'));
 
   let shuttingDown = false;
-  const shutdown = async (signal: string): Promise<void> => {
+  const shutdown = async (signal: string, exitCode = 0): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, 'Apagando KaraKord');
@@ -1248,7 +1278,9 @@ async function main(): Promise<void> {
     } catch (error) {
       logger.warn({ err: error }, 'No se pudo cerrar SQLite al apagar');
     }
-    setTimeout(() => process.exit(0), 100).unref?.();
+    // Sin `unref`: el temporizador garantiza que el proceso termina aunque
+    // quede algún handle residual (un `exit` que no se ejecuta sí colgaría).
+    setTimeout(() => process.exit(exitCode), 100);
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
@@ -1259,7 +1291,7 @@ async function main(): Promise<void> {
   process.on('uncaughtException', (error) => {
     metrics.counter('karakord_process_errors_total', { kind: 'uncaught_exception' });
     logger.fatal({ err: error }, 'Excepción no controlada; apagando de forma ordenada');
-    void shutdown('uncaughtException');
+    void shutdown('uncaughtException', 1);
   });
 
   if (discordToken) {
@@ -1279,7 +1311,7 @@ async function main(): Promise<void> {
 
 main().catch((error) => {
   logger.fatal({ err: error }, 'No se pudo arrancar KaraKord');
-  setTimeout(() => process.exit(1), 100).unref?.();
+  setTimeout(() => process.exit(1), 100);
 });
 
 /** Elige un canal con actividad humana reciente para el pulso de iniciativa. */

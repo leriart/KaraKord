@@ -96,13 +96,19 @@ export function retryJob(db: Db, id: string, now = Date.now()): boolean {
   return result.changes > 0;
 }
 
-export function cancelJob(repo: JobsRepo, id: string): boolean {
+export function cancelJob(
+  repo: JobsRepo,
+  id: string,
+  scheduler?: { abort(jobId: string, reason?: unknown): boolean },
+): boolean {
   const job = repo.get(id);
-  // `running` se permite a propósito: si un job quedó atascado, el admin debe
-  // poder cancelarlo desde el panel. El handler en vuelo (si existe) termina
-  // y `complete()` no pisa el estado `cancelled`.
+  // `running` se permite a propósito: si un job quedó atascado o el operador
+  // quiere parar uno en curso, debe poder hacerlo. Se marca `cancelled` antes
+  // de abortar y los handlers cooperativos comprueban la señal antes de enviar.
   if (!job || (job.status !== 'pending' && job.status !== 'running')) return false;
-  return repo.cancel(id);
+  const cancelled = repo.cancel(id);
+  if (cancelled && job.status === 'running') scheduler?.abort(id);
+  return cancelled;
 }
 
 // --------------------------------------------------------------- histórico

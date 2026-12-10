@@ -92,7 +92,9 @@ Detalles:
 - `DASHBOARD_PUBLIC_DIR=/app/dashboard` y `NODE_ENV=production` ya están en la
   imagen.
 - Healthcheck: `/healthz` (DB + Discord). En modo configuración sin token
-  responde 200; con token y sin conexión, 503. El detalle de IA está en
+  responde 200; con token y sin conexión, 503. Durante los primeros 90 s tras
+  arrancar tolera un Discord aún no listo para no reiniciar en bucle (el
+  contenedor usa `--start-period=120s`). El detalle de IA está en
   `/health`.
 - `stop_grace_period` es 45 s: el cierre interno espera hasta 15 s respuestas en
   curso y 3 s al scheduler, con margen para I/O.

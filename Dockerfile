@@ -26,6 +26,8 @@ COPY dashboard ./dashboard
 RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+# `--start-period` cubre el margen de 90 s de `/healthz` tras arrancar: el
+# gateway de Discord puede tardar en conectar y no debe reiniciar el contenedor.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.DASHBOARD_PORT||8787)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "dist/src/index.js"]

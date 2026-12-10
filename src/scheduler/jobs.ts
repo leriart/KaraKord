@@ -83,34 +83,51 @@ export class JobsRepo {
     return rows.map(mapJob);
   }
 
-  /**
-   * Recupera TODOS los jobs que quedaron 'running'. Se llama una sola vez al
-   * arrancar el scheduler: en este proceso todavía no hay handlers en vuelo,
-   * así que cualquier fila 'running' es de una ejecución anterior que murió
-   * antes de completarse. Sin esto, un cierre duro en los primeros minutos del
-   * claim dejaba el job atascado para siempre.
-   */
-  requeueRunning(): number {
-    const result = this.db
-      .prepare("UPDATE jobs SET status = 'pending', updated_at = ? WHERE status = 'running'")
-      .run(Date.now());
-    return result.changes;
+  /** Todos los jobs en estado `running` (para clasificar una interrupción). */
+  running(): JobRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM jobs WHERE status = 'running' ORDER BY created_at")
+      .all() as JobRow[];
+    return rows.map(mapJob);
   }
 
   /**
-   * Recupera jobs 'running' que llevan demasiado tiempo sin actualizarse, para
-   * la recuperación periódica en caliente. El umbral evita tocar handlers que
-   * siguen vivos dentro del timeout normal.
+   * Vuelve a poner en `pending` un job `running` (solo si sigue en ese estado).
+   * Se usa al recuperar una interrupción cuyo efecto es seguro repetir.
    */
-  requeueStaleRunning(olderThanMs = 10 * 60_000): number {
-    const now = Date.now();
-    const cutoff = now - Math.max(60_000, olderThanMs);
-    const result = this.db
-      .prepare(
-        "UPDATE jobs SET status = 'pending', updated_at = ? WHERE status = 'running' AND updated_at < ?",
-      )
-      .run(now, cutoff);
-    return result.changes;
+  requeue(id: string): boolean {
+    return (
+      this.db
+        .prepare("UPDATE jobs SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'running'")
+        .run(Date.now(), id).changes > 0
+    );
+  }
+
+  /**
+   * Marca un job `running` como `failed` sin reintentos. Se usa cuando se
+   * interrumpió un handler cuyo efecto visible no es seguro repetir: queda
+   * visible en el panel y el operador puede reintentarlo a mano.
+   */
+  failPermanently(id: string, error: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "UPDATE jobs SET status = 'failed', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+        )
+        .run(error.slice(0, 1_000), Date.now(), id).changes > 0
+    );
+  }
+
+  /**
+   * Fusiona campos en el `payload` JSON del job sin tocar el resto. Sirve para
+   * marcas de entrega idempotentes (`deliveredAt`) sin migrar el esquema.
+   */
+  patchPayload(id: string, patch: Record<string, unknown>): boolean {
+    return (
+      this.db
+        .prepare('UPDATE jobs SET payload = json_patch(payload, ?), updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(patch), Date.now(), id).changes > 0
+    );
   }
 
   claim(id: string): JobRecord | null {
@@ -122,12 +139,14 @@ export class JobsRepo {
     return this.get(id);
   }
 
-  complete(id: string): void {
-    this.db
-      .prepare(
-        "UPDATE jobs SET status = 'done', last_error = NULL, updated_at = ? WHERE id = ? AND status = 'running'",
-      )
-      .run(Date.now(), id);
+  complete(id: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "UPDATE jobs SET status = 'done', last_error = NULL, updated_at = ? WHERE id = ? AND status = 'running'",
+        )
+        .run(Date.now(), id).changes > 0
+    );
   }
 
   fail(id: string, error: string, options: { maxAttempts?: number; retryAt?: number } = {}): void {

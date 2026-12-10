@@ -1617,7 +1617,7 @@ async function renderJobs(main) {
     const error = job.lastError ? String(job.lastError) : '';
     const shortError = error.length > 120 ? error.slice(0, 120) + '…' : error;
     const actions = [];
-    if (job.status === 'pending') actions.push(`<button class="btn small danger" type="button" data-action="job-cancel" data-id="${esc(job.id)}">Cancelar</button>`);
+    if (job.status === 'pending' || job.status === 'running') actions.push(`<button class="btn small danger" type="button" data-action="job-cancel" data-id="${esc(job.id)}">Cancelar</button>`);
     if (job.status === 'failed' || job.status === 'cancelled') actions.push(`<button class="btn small" type="button" data-action="job-retry" data-id="${esc(job.id)}">Reintentar</button>`);
     return `<tr>
       <td class="mono">${esc(job.type ?? '—')}</td>
@@ -1634,7 +1634,7 @@ async function renderJobs(main) {
       <div class="system-head">
         <div class="system-head-text">
           <h2>Tareas programadas</h2>
-          <p class="hint">Trabajos internos (recordatorios, iniciativas, mantenimiento). Cancela los pendientes o reintenta los que fallaron. Las acciones quedan auditadas.</p>
+          <p class="hint">Trabajos internos (recordatorios, iniciativas, mantenimiento). Cancela pendientes o en curso; un job interrumpido por un reinicio queda fallido para no duplicar mensajes. Reintenta los que fallaron. Las acciones quedan auditadas.</p>
         </div>
         <div class="system-actions">
           <button class="btn small" type="button" data-action="jobs-refresh">${icon('refresh')} Actualizar</button>

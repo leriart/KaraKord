@@ -20,8 +20,8 @@ Base: `http://127.0.0.1:8787` (por defecto, solo loopback).
 
 | Método | Ruta | Notas |
 | --- | --- | --- |
-| GET | `/health` | healthcheck completo (DB + proveedor IA + presupuesto) |
-| GET | `/healthz` | liveness (DB) para Docker |
+| GET | `/health` | healthcheck completo (DB + proveedor IA + presupuesto); 503 si algo falla |
+| GET | `/healthz` | liveness para Docker: DB + Discord si hay token. Durante los primeros 90 s tras arrancar tolera un Discord aún no listo (200); después responde 503 si hay token y el cliente no está conectado. Sin token responde 200. |
 | GET | `/version` | versión, uptime, Node |
 | GET | `/metrics` | Prometheus; loopback o `METRICS_TOKEN` |
 | GET | `/` | dashboard |

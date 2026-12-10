@@ -164,8 +164,11 @@ permite auditar todo el frontend.
 `GET /api/audit` acepta filtros `actor`, `action`, `q`, `since` y `until`. Las
 consultas de estas rutas viven en `src/dashboard/operations.ts`.
 
-`POST /api/jobs/:id/cancel` acepta jobs `pending` y `running` (para liberar uno
-atascado). `PUT /api/connections` valida `baseUrl` con la misma regla que
+`POST /api/jobs/:id/cancel` acepta jobs `pending` y `running`. Al cancelar uno
+en curso se aborta su handler cooperativo (`Scheduler.abort`), que revisa la
+señal antes de enviar; la fila queda `cancelled` y no se pisa al terminar. Los
+jobs `running` que un reinicio dejó huérfanos se marcan `failed` (salvo los
+seguros de reintentar) y el panel permite reintentarlos a mano. `PUT /api/connections` valida `baseUrl` con la misma regla que
 `/api/providers`: http/https, sin credenciales y con tamaño acotado. El
 histórico agrupa por el día local de `KARAKORD_TIMEZONE`.
 

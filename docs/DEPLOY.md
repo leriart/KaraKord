@@ -61,7 +61,11 @@ docker compose logs -f karakord
   contexto de build.
 - Si el gateway/proveedor corre en el host:
   `AI_BASE_URL=http://host.docker.internal:...`.
-- Healthcheck: `/healthz` (liveness). El detalle de IA está en `/health`.
+- Healthcheck: `/healthz` comprueba la base y, si hay token, que Discord esté
+  conectado. Durante los primeros 90 s de vida del proceso tolera un Discord aún
+  no listo (el `HEALTHCHECK` usa `--start-period=120s`); después, con token y
+  sin conexión, responde 503. Sin token (modo configuración) responde 200. El
+  detalle de IA, presupuesto y Discord está en `/health`.
 - Si vienes de una versión con comandos:
   `docker compose run --rm karakord node dist/scripts/unregister-commands.js`.
 

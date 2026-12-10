@@ -57,11 +57,20 @@ export class ReminderService {
     return { id: job.id, at: when.at, description: when.description };
   }
 
-  async deliver(job: JobRecord): Promise<void> {
+  async deliver(job: JobRecord, signal?: AbortSignal): Promise<void> {
     const channelId = String(job.payload.channelId ?? '');
     const userId = String(job.payload.userId ?? '');
     const text = String(job.payload.text ?? '');
     if (!channelId || !text) throw new Error('Recordatorio sin canal o texto');
+    // Marca persistida justo después del envío: si el proceso murió antes de
+    // completar el job, al reencolarlo no se vuelve a enviar.
+    if (job.payload.deliveredAt) {
+      this.logger.info(
+        { jobId: job.id, channelId, deliveredAt: job.payload.deliveredAt },
+        'Recordatorio ya entregado; no se reenvía',
+      );
+      return;
+    }
     const channel = await this.client.channels.fetch(channelId);
     if (!channel || !('send' in channel)) {
       throw new Error(`El canal ${channelId} ya no existe o no acepta mensajes`);
@@ -69,14 +78,25 @@ export class ReminderService {
     if (this.memory.getChannel(channelId)?.policy === 'off') {
       throw new Error(`El canal ${channelId} está desactivado en KaraKord`);
     }
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error('Recordatorio cancelado');
+    }
     const content = `<@${userId}> recordatorio: ${text}`;
     const sent = await channel.send({
       content,
       allowedMentions: { users: [userId], parse: [] },
     });
-    // A partir de aquí el mensaje YA se envió. Un fallo secundario no debe
-    // propagarse: el scheduler reintentaría el job y el recordatorio saldría
-    // dos veces. Se registra y se deja el job como completado.
+    // A partir de aquí el mensaje YA se envió. Primero se persiste la marca de
+    // entrega (para que un reinicio no lo repita) y después un fallo secundario
+    // no debe propagarse: el scheduler reintentaría y saldría dos veces.
+    try {
+      this.jobs.patchPayload(job.id, { deliveredAt: Date.now() });
+    } catch (error) {
+      this.logger.warn(
+        { err: error, jobId: job.id, channelId },
+        'Recordatorio enviado; no se pudo guardar la marca de entrega',
+      );
+    }
     this.metrics?.counter('karakord_reminders_delivered_total');
     try {
       const guildId = 'guildId' in channel && typeof channel.guildId === 'string'

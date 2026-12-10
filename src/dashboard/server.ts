@@ -34,6 +34,7 @@ import type { VoiceManager } from '../voice/manager.js';
 import type { TtsService } from '../voice/tts.js';
 import type { SummaryService } from '../memory/summaries.js';
 import { JobsRepo } from '../scheduler/jobs.js';
+import type { Scheduler } from '../scheduler/scheduler.js';
 import { BondMemory } from '../memory/bonds.js';
 import { DashboardAuth, type DashboardSession } from './auth.js';
 import { registerProviderRoutes, parseBaseUrl } from './providers.js';
@@ -51,6 +52,13 @@ import {
 
 export const SESSION_COOKIE = 'karakord_session';
 const MAX_BODY = 1_000_000;
+
+/**
+ * Margen tras arrancar el proceso durante el cual un Discord aún no listo no
+ * degrada `/healthz`. Sin esto, un healthcheck agresivo reinicia el contenedor
+ * antes de que el gateway termine de conectar (bucle de arranque).
+ */
+export const HEALTH_READY_GRACE_MS = 90_000;
 
 import type { ImageGenerationService } from '../actions/imageGeneration.js';
 
@@ -72,6 +80,8 @@ export interface DashboardDeps {
   voice?: VoiceManager;
   secrets: SecretStore;
   client?: Client;
+  /** Runner de jobs; permite abortar un handler en vuelo al cancelarlo. */
+  scheduler?: Pick<Scheduler, 'abort'>;
   image?: ImageGenerationService;
   invalidateBrain?: () => void;
   /** Solo para pruebas: inyecta `fetch` en el flujo de GitHub Copilot. */
@@ -193,11 +203,13 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     try {
       const stats = deps.memory.stats();
       // Liveness con Discord: si hay token configurado pero el cliente no está
-      // listo, el bot no puede hacer su trabajo. Sin token (modo
-      // configuración) se considera sano para no reiniciar el contenedor en
-      // bucle mientras el operador configura las conexiones.
+      // listo, el bot no puede hacer su trabajo. Durante los primeros 90 s tras
+      // arrancar se tolera (`withinGrace`) para no reiniciar en bucle antes de
+      // que el gateway conecte. Sin token (modo configuración) se considera
+      // sano para no reiniciar el contenedor mientras el operador configura.
+      const withinGrace = Date.now() - startedAt < HEALTH_READY_GRACE_MS;
       let discord:
-        | { status: 'unmanaged' | 'unconfigured' | 'ready' | 'down' }
+        | { status: 'unmanaged' | 'unconfigured' | 'ready' | 'down'; withinGrace?: boolean }
         | undefined;
       let discordOk = true;
       if (deps.client) {
@@ -206,7 +218,8 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
         const ready = deps.client.isReady();
         const status = !configured ? 'unconfigured' : ready ? 'ready' : 'down';
         discord = { status };
-        discordOk = !configured || ready;
+        if (status === 'down') discord.withinGrace = withinGrace;
+        discordOk = !configured || ready || withinGrace;
       }
       return reply.code(discordOk ? 200 : 503).send({
         ok: discordOk,
@@ -400,7 +413,7 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     const params = z.object({ id: z.string().min(1).max(100) }).safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Tarea no encontrada' });
     const repo = new JobsRepo(deps.db);
-    if (!cancelJob(repo, params.data.id)) {
+    if (!cancelJob(repo, params.data.id, deps.scheduler)) {
       return reply.code(404).send({ error: 'Tarea no encontrada' });
     }
     deps.memory.audit({

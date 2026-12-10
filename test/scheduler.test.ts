@@ -8,6 +8,7 @@ import { ReminderService } from '../src/scheduler/reminders.js';
 import { parseWhen, TimeParseError, zonedParts } from '../src/scheduler/time.js';
 import { nextDailyAt, scheduleDailyAdaptive } from '../src/scheduler/recurring.js';
 import { parseActivity, PresenceService } from '../src/scheduler/presence.js';
+import { cancelJob } from '../src/dashboard/operations.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 import { createFakeMessage } from './helpers/fakeDiscord.js';
 
@@ -273,15 +274,57 @@ describe('JobsRepo y Scheduler', () => {
     expect(jobs.get(job.id)?.status).toBe('failed');
   });
 
-  it('reencola todos los running al arrancar, sin esperar el umbral', async () => {
+  it('reencola al arrancar solo los running cuyo efecto es seguro repetir', async () => {
     env = createTestEnv();
     const jobs = new JobsRepo(env.db);
     const scheduler = new Scheduler(jobs, logger, new Metrics(), { pollMs: 10_000 });
-    const job = jobs.add({ type: 'later', runAt: Date.now() + 60_000, payload: {} });
-    jobs.claim(job.id);
-    expect(jobs.get(job.id)?.status).toBe('running');
+    scheduler.register('reminder', async () => {}, { onInterrupted: 'retry' });
+    scheduler.register('agent.intent', async () => {}, {
+      onInterrupted: (job) => (job.payload.imageReady === true ? 'retry' : 'fail'),
+    });
+    scheduler.register('human.reply', async () => {}, { onInterrupted: 'fail' });
+    const reminder = jobs.add({ type: 'reminder', runAt: Date.now() + 60_000, payload: {} });
+    const intent = jobs.add({
+      type: 'agent.intent',
+      runAt: Date.now() + 60_000,
+      payload: { goal: 'retomar' },
+    });
+    const imageReady = jobs.add({
+      type: 'agent.intent',
+      runAt: Date.now() + 60_000,
+      payload: { imageReady: true, imageId: 'img-1' },
+    });
+    const lateReply = jobs.add({ type: 'human.reply', runAt: Date.now() + 60_000, payload: {} });
+    for (const job of [reminder, intent, imageReady, lateReply]) {
+      jobs.claim(job.id);
+      expect(jobs.get(job.id)?.status).toBe('running');
+    }
     scheduler.start();
-    expect(jobs.get(job.id)?.status).toBe('pending');
+    expect(jobs.get(reminder.id)?.status).toBe('pending');
+    // El aviso de imagen comprueba `isDelivered`: repetirlo es seguro.
+    expect(jobs.get(imageReady.id)?.status).toBe('pending');
+    // Un intento normal o una respuesta tardía podrían duplicar un mensaje.
+    expect(jobs.get(intent.id)?.status).toBe('failed');
+    expect(jobs.get(intent.id)?.lastError).toContain('no se reintenta');
+    expect(jobs.get(lateReply.id)?.status).toBe('failed');
+    await scheduler.stop();
+  });
+
+  it('la recuperación en caliente aplica la misma política', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const scheduler = new Scheduler(jobs, logger, new Metrics(), { pollMs: 10_000 });
+    scheduler.register('agent.intent', async () => {}, { onInterrupted: 'fail' });
+    scheduler.register('reminder', async () => {}, { onInterrupted: 'retry' });
+    const intent = jobs.add({ type: 'agent.intent', runAt: Date.now() + 60_000, payload: {} });
+    const reminder = jobs.add({ type: 'reminder', runAt: Date.now() + 60_000, payload: {} });
+    jobs.claim(intent.id);
+    jobs.claim(reminder.id);
+    const old = Date.now() - 10 * 60_000;
+    env.db.prepare('UPDATE jobs SET updated_at = ? WHERE id IN (?, ?)').run(old, intent.id, reminder.id);
+    await scheduler.tick(Date.now());
+    expect(jobs.get(intent.id)?.status).toBe('failed');
+    expect(jobs.get(reminder.id)?.status).toBe('pending');
     await scheduler.stop();
   });
 
@@ -301,11 +344,54 @@ describe('JobsRepo y Scheduler', () => {
     await scheduler.tick();
     expect(ran).toBe(false);
     expect(jobs.get(job.id)?.status).toBe('pending');
+    // Pospuesto no es intento fallido: no acumula `attempts`.
+    expect(jobs.get(job.id)?.attempts).toBe(0);
     ready = true;
     await scheduler.tick();
     await scheduler.drain();
     expect(ran).toBe(true);
     await scheduler.stop();
+  });
+
+  it('cancelar un job en curso aborta el handler y no pisa el estado', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const scheduler = new Scheduler(jobs, logger, new Metrics(), { pollMs: 10_000 });
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let effects = 0;
+    scheduler.register('visible', async (_job, signal) => {
+      started();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      // El efecto visible solo ocurre si nadie canceló durante la espera.
+      if (!signal.aborted) effects += 1;
+    });
+    const job = jobs.add({ type: 'visible', runAt: Date.now() - 1, payload: {} });
+    await scheduler.tick();
+    await running;
+    expect(cancelJob(jobs, job.id, scheduler)).toBe(true);
+    await scheduler.drain();
+    expect(effects).toBe(0);
+    expect(jobs.get(job.id)?.status).toBe('cancelled');
+    await scheduler.stop();
+  });
+
+  it('patchPayload fusiona el payload sin perder el resto', () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const job = jobs.add({
+      type: 'reminder',
+      runAt: Date.now() + 1_000,
+      payload: { text: 'tomar agua', channelId: 'c1' },
+    });
+    expect(jobs.patchPayload(job.id, { deliveredAt: 123 })).toBe(true);
+    expect(jobs.get(job.id)?.payload).toMatchObject({
+      text: 'tomar agua',
+      channelId: 'c1',
+      deliveredAt: 123,
+    });
   });
 });
 
@@ -385,6 +471,38 @@ describe('ReminderService', () => {
       throw new Error('disco lleno');
     };
     await expect(reminders.deliver(jobs.get(result.id)!)).resolves.toBeUndefined();
+    expect(sent).toBe(1);
+  });
+
+  it('no reenvía un recordatorio reencolado si ya lleva la marca de entrega', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    let sent = 0;
+    const channel = {
+      send: async () => {
+        sent += 1;
+        return { id: 'msg' };
+      },
+    };
+    const client = {
+      channels: { fetch: async () => channel },
+    } as unknown as Client;
+    const reminders = new ReminderService(jobs, client, env.memory, logger);
+    const result = reminders.schedule({
+      channelId: 'channel-1',
+      userId: 'user-1',
+      text: 'tomar agua',
+      when: 'en 1 minuto',
+    });
+    // El proceso muere justo después de enviar y antes de completar: el job
+    // queda `running` con la marca persistida en el payload.
+    const claimed = jobs.claim(result.id)!;
+    await reminders.deliver(claimed);
+    expect(sent).toBe(1);
+    expect(jobs.get(result.id)?.payload.deliveredAt).toBeTypeOf('number');
+    // El scheduler lo reencola (política `retry`) y lo vuelve a ejecutar.
+    expect(jobs.requeue(result.id)).toBe(true);
+    await reminders.deliver(jobs.get(result.id)!);
     expect(sent).toBe(1);
   });
 });

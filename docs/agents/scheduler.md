@@ -16,7 +16,7 @@ sobreviven a un reinicio.
 src/index.ts
   |- Scheduler (cada ~1 s)
   |    |- JobsRepo.due() -> claim() -> handler()
-  |    |- timeout 120 s, máx. 4 en vuelo
+  |    |- timeout 120 s (200 s en `agent.intent`), máx. 4 en vuelo
   |    `- fail() -> retry con backoff o failed
   |- register('reminder')      -> ReminderService.deliver()
   |- register('agent.intent')  -> AgentService.run()
@@ -49,12 +49,15 @@ src/index.ts
 - **Intento del agente:** `agent.intent` → `AgentService.run` → tools → fin.
 - **Respuesta tardía:** `human.reply` → validaciones → responder.
 - **Reintento:** error → `fail` → backoff → `pending` o `failed`.
-- **Arranque:** reencola **todos** los `running` (no había handlers propios en
-  vuelo) y arranca el bucle, aunque Discord aún no haya conectado. El
-  scheduler se inicia fuera del evento `ready`; los jobs que necesitan Discord
-  se quedan `pending` hasta que el cliente esté listo.
-- **Recuperación en caliente:** cada minuto se reencolan los `running` con más
-  de `max(5 min, 2 * timeout)` sin avanzar.
+- **Arranque:** cada tipo declara qué hacer con un `running` huérfano
+  (`onInterrupted`): `retry` vuelve a `pending`; `fail` (por defecto) pasa a
+  `failed` con «interrumpido por reinicio; no se reintenta para no duplicar» y
+  queda visible en el panel, donde el operador puede reintentarlo a mano. Un
+  efecto visible (un mensaje) no se repite automáticamente. El scheduler se
+  inicia fuera del evento `ready`; los jobs que necesitan Discord se quedan
+  `pending` hasta que el cliente esté listo.
+- **Recuperación en caliente:** cada minuto se aplica la misma política a los
+  `running` con más de `max(5 min, 2 * timeout mayor)` sin avanzar.
 
 ## Modelo de jobs
 
@@ -73,25 +76,27 @@ Garantías:
   tomen el mismo job.
 - **Reintentos:** hasta 3 intentos por defecto; backoff
   `min(60 s, 2^attempts * 5 s)`.
-- **Recuperación:** al arrancar, todos los `running` vuelven a `pending`: un
-  solo proceso escribe la base y en ese momento no hay handlers en vuelo, así
-  que cualquier `running` es de una ejecución anterior. La recuperación
-  periódica en caliente usa el umbral `max(5 min, 2 * timeout)` para no tocar
+- **Recuperación:** al arrancar, cada `running` se clasifica según
+  `onInterrupted` de su tipo: `retry` vuelve a `pending`; `fail` pasa a
+  `failed` sin reintento automático. La recuperación periódica en caliente usa
+  el mismo criterio y el umbral `max(5 min, 2 * timeout mayor)` para no tocar
   handlers vivos.
-- **Timeout:** 120 s por handler; un timeout no reintenta indefinidamente.
+- **Timeout:** 120 s por handler (`agent.intent` 200 s, por encima del turno
+  del agente); un timeout no reintenta indefinidamente.
 - **Cancelación:** `cancel()` marca `cancelled` si sigue pendiente o en
-  ejecución. El panel puede cancelar un `running` atascado; un handler que
-  termine después no pisa el estado.
+  ejecución. `Scheduler.abort()` aborta el `AbortController` del job en vuelo;
+  los handlers cooperativos comprueban la señal antes de enviar. Un handler
+  que termine después no pisa el estado `cancelled`.
 - **Sin Discord:** los jobs que lo necesitan no se reclaman hasta que el
   cliente esté listo; no se marcan fallidos por falta de conexión.
 
 ## Trabajos registrados
 
-| Tipo | Origen | Qué hace |
-| --- | --- | --- |
-| `reminder` | `schedule` natural o herramienta | Envía un recordatorio al canal |
-| `agent.intent` | `schedule_intent`, follow-up, dibujo listo | Ejecuta el agente con un objetivo |
-| `human.reply` | respuesta tardía del ritmo | Responde un mensaje después de un delay |
+| Tipo | Origen | Qué hace | `onInterrupted` |
+| --- | --- | --- | --- |
+| `reminder` | `schedule` natural o herramienta | Envía un recordatorio al canal | `retry` (marca `deliveredAt`) |
+| `agent.intent` | `schedule_intent`, follow-up, dibujo listo | Ejecuta el agente con un objetivo | `fail`; aviso de imagen `retry` |
+| `human.reply` | respuesta tardía del ritmo | Responde un mensaje después de un delay | `fail` |
 
 ### Recordatorios
 
@@ -107,6 +112,9 @@ Al entregar:
 - verifica que el canal exista y acepte mensajes;
 - rechaza canales con política `off`;
 - envía con `allowedMentions` solo al autor;
+- justo después del envío escribe `deliveredAt` en el `payload` del job
+  (`patchPayload`, sin migración); si el proceso muere antes de completar, al
+  reencolarlo no se reenvía;
 - registra el mensaje en memoria e indexa el texto (si esto falla, se loguea
   pero el job queda completado: el mensaje ya salió y no se reenvía);
 - incrementa `karakord_reminders_delivered_total`.
@@ -191,12 +199,13 @@ Para una prueba manual, pide un recordatorio a 1–2 minutos y revisa el log
 | Riesgo | Mitigación |
 | --- | --- |
 | Job duplicado | `key` + claim atómico |
-| Pérdida por crash | SQLite + requeue de todos los `running` al arrancar |
+| Pérdida por crash | SQLite; los `running` se recuperan según `onInterrupted` (repetir solo lo seguro) |
 | Recordatorio en canal borrado/off | validación al entregar |
 | Fechas mal interpretadas | `parseWhen` + zona explícita + tests |
 | Iniciativa fuera de horario | `isQuietNow` y configuración |
 | Timer que impide apagar | `unref()` y shutdown ordenado |
-| Job colgado | timeout 120 s y máximo en vuelo |
+| Job colgado | timeout por tipo (120 s; 200 s en `agent.intent`) y máximo en vuelo |
+| Mensaje duplicado tras crash | `onInterrupted: 'fail'` por defecto y `deliveredAt` en recordatorios |
 
 ## Convenciones
 
@@ -204,6 +213,8 @@ Para una prueba manual, pide un recordatorio a 1–2 minutos y revisa el log
   `Scheduler` o `scheduleInterval`.
 - Toda fecha de usuario pasa por `parseWhen`; no confíes en `new Date(texto)`.
 - Un handler debe ser idempotente siempre que sea posible.
-- Si agregas un tipo de job, regístralo en `src/index.ts` y agrega una prueba en
-  `test/scheduler.test.ts`.
+- Al registrar un tipo, declara `onInterrupted`: `'retry'` solo si repetir es
+  seguro (marca persistida o comprobación de entrega); por defecto `'fail'`.
+- Si agregas un tipo de job, regístralo en `src/index.ts` con su política y
+  agrega una prueba en `test/scheduler.test.ts`.
 - No programes jobs con `key` que contenga datos privados sin hash.

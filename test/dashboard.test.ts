@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Client } from 'discord.js';
-import { createDashboard, type DashboardServer } from '../src/dashboard/server.js';
+import { createDashboard, HEALTH_READY_GRACE_MS, type DashboardServer } from '../src/dashboard/server.js';
 import { SecretStore } from '../src/security/secrets.js';
 import { totp } from '../src/security/totp.js';
 import { CapabilityRegistry } from '../src/capabilities/registry.js';
@@ -29,7 +29,7 @@ afterEach(async () => {
 
 async function setup(
   overrides: Record<string, string> = {},
-  options: { judgeBrain?: FakeBrain; client?: Client } = {},
+  options: { judgeBrain?: FakeBrain; client?: Client; startedAt?: number } = {},
 ): Promise<void> {
   env = createTestEnv(overrides);
   const brain = new FakeBrain('Hola desde el playground.');
@@ -52,7 +52,7 @@ async function setup(
     capabilities,
     secrets,
     ...(options.client ? { client: options.client } : {}),
-    startedAt: Date.now(),
+    startedAt: options.startedAt ?? Date.now(),
     version: 'test',
   });
   app = dashboard.app;
@@ -633,7 +633,8 @@ describe('dashboard', () => {
   it('refleja Discord en healthz: caído solo si hay token configurado', async () => {
     let ready = false;
     const client = { isReady: () => ready } as unknown as Client;
-    await setup({}, { client });
+    // Fuera del margen de gracia inicial: ya se esperó a que conectara.
+    await setup({}, { client, startedAt: Date.now() - HEALTH_READY_GRACE_MS - 5_000 });
     const down = await app.inject({ method: 'GET', url: '/healthz' });
     expect(down.statusCode).toBe(503);
     expect(down.json()).toMatchObject({ ok: false, discord: { status: 'down' } });
@@ -641,6 +642,17 @@ describe('dashboard', () => {
     const up = await app.inject({ method: 'GET', url: '/healthz' });
     expect(up.statusCode).toBe(200);
     expect(up.json()).toMatchObject({ ok: true, discord: { status: 'ready' } });
+  });
+
+  it('tolera un Discord aún no listo durante el margen de arranque', async () => {
+    const client = { isReady: () => false } as unknown as Client;
+    await setup({}, { client, startedAt: Date.now() });
+    const starting = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(starting.statusCode).toBe(200);
+    expect(starting.json()).toMatchObject({
+      ok: true,
+      discord: { status: 'down', withinGrace: true },
+    });
   });
 
   it('borra sesiones caducadas con DashboardAuth.cleanup', async () => {

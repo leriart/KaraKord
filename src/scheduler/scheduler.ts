@@ -5,6 +5,38 @@ import { AbortError, sleep, withTimeout, TimeoutError } from '../util/async.js';
 
 export type JobHandler = (job: JobRecord, signal: AbortSignal) => Promise<void>;
 
+/**
+ * Qué hacer con un job que aparece `running` cuando ya no puede haber un
+ * handler vivo (arranque o recuperación en caliente). Por defecto `fail`:
+ * es preferible no repetir un efecto visible (un mensaje) que duplicarlo.
+ */
+export type InterruptionPolicy = 'retry' | 'fail';
+
+export interface JobRegistrationOptions {
+  /**
+   * Política ante una interrupción. Puede depender del job (p. ej. un aviso de
+   * imagen es seguro de reintentar porque comprueba `isDelivered`).
+   */
+  onInterrupted?: InterruptionPolicy | ((job: JobRecord) => InterruptionPolicy);
+  /**
+   * Timeout del handler para este tipo. Si se omite, aplica `jobTimeoutMs`.
+   * Debe cubrir el trabajo real (p. ej. un turno del agente) para que el corte
+   * defensivo no marque `failed` mientras el efecto aún puede ocurrir.
+   */
+  timeoutMs?: number;
+}
+
+interface JobRegistration {
+  handler: JobHandler;
+  onInterrupted: InterruptionPolicy | ((job: JobRecord) => InterruptionPolicy);
+  timeoutMs?: number;
+}
+
+const INTERRUPTED_ERROR =
+  'interrumpido por reinicio; no se reintenta para no duplicar el efecto';
+const STALE_ERROR =
+  'interrumpido o atascado; no se reintenta para no duplicar el efecto';
+
 export interface SchedulerOptions {
   pollMs?: number;
   batch?: number;
@@ -50,7 +82,7 @@ export class Scheduler {
   private readonly running = new Map<string, Promise<void>>();
   private readonly liveHandlers = new Set<Promise<void>>();
   private readonly aborts = new Map<string, AbortController>();
-  private readonly handlers = new Map<string, JobHandler>();
+  private readonly registrations = new Map<string, JobRegistration>();
   private readonly maxInFlight: number;
   private readonly jobTimeoutMs: number;
   private lastStaleCheck = 0;
@@ -65,9 +97,66 @@ export class Scheduler {
     this.jobTimeoutMs = Math.max(5_000, options.jobTimeoutMs ?? 120_000);
   }
 
-  register(type: string, handler: JobHandler): this {
-    this.handlers.set(type, handler);
+  register(type: string, handler: JobHandler, options: JobRegistrationOptions = {}): this {
+    this.registrations.set(type, {
+      handler,
+      onInterrupted: options.onInterrupted ?? 'fail',
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
     return this;
+  }
+
+  /**
+   * Aborta el handler de un job en vuelo (p. ej. cuando el operador lo cancela
+   * desde el panel). El handler debe respetar la señal y comprobarla antes de
+   * producir el efecto visible. Devuelve false si el job no está en vuelo.
+   */
+  abort(jobId: string, reason: unknown = new AbortError('cancelado')): boolean {
+    const controller = this.aborts.get(jobId);
+    if (!controller) return false;
+    controller.abort(reason);
+    return true;
+  }
+
+  private policyFor(job: JobRecord): InterruptionPolicy {
+    const registration = this.registrations.get(job.type);
+    const policy = registration?.onInterrupted ?? 'fail';
+    return typeof policy === 'function' ? policy(job) : policy;
+  }
+
+  /**
+   * Reencola o falla los jobs `running` según la política de su tipo. En el
+   * arranque no hay handlers propios, así que se aplica a todos; en caliente
+   * solo a los que superaron el umbral (`staleBefore`) y nunca a uno que este
+   * proceso tenga en vuelo.
+   */
+  private recoverInterrupted(options: { staleBefore?: number; reason: string }): {
+    retried: number;
+    failed: number;
+  } {
+    let retried = 0;
+    let failed = 0;
+    for (const job of this.jobs.running()) {
+      if (this.running.has(job.id)) continue;
+      if (options.staleBefore !== undefined && job.updatedAt >= options.staleBefore) continue;
+      if (this.policyFor(job) === 'retry') {
+        if (this.jobs.requeue(job.id)) retried += 1;
+      } else if (this.jobs.failPermanently(job.id, options.reason)) {
+        failed += 1;
+      }
+    }
+    return { retried, failed };
+  }
+
+  /** Umbral de la recuperación en caliente, según el mayor timeout registrado. */
+  private staleThresholdMs(): number {
+    let maxTimeout = this.jobTimeoutMs;
+    for (const registration of this.registrations.values()) {
+      if (registration.timeoutMs !== undefined) {
+        maxTimeout = Math.max(maxTimeout, registration.timeoutMs);
+      }
+    }
+    return Math.max(5 * 60_000, maxTimeout * 2);
   }
 
   start(): void {
@@ -75,11 +164,15 @@ export class Scheduler {
     this.stopping = false;
     const pollMs = this.options.pollMs ?? 1_000;
     // Al arrancar no hay handlers propios en vuelo: todo `running` es de una
-    // ejecución anterior que no pudo terminar. Se reencola sin esperar el
-    // umbral, que solo aplica a la recuperación periódica en caliente.
-    const requeued = this.jobs.requeueRunning();
-    if (requeued > 0) {
-      this.logger.warn({ requeued }, 'Jobs que quedaron en ejecución tras un cierre se reencolaron');
+    // ejecución anterior que no pudo terminar. Los tipos con efecto visible
+    // se fallan en vez de repetirse; los seguros de reintentar vuelven a la
+    // cola. El operador puede reintentar un `failed` desde el panel.
+    const { retried, failed } = this.recoverInterrupted({ reason: INTERRUPTED_ERROR });
+    if (retried > 0 || failed > 0) {
+      this.logger.warn(
+        { requeued: retried, failed, failedReason: INTERRUPTED_ERROR },
+        'Jobs que quedaron en ejecución tras un cierre se recuperaron',
+      );
     }
     this.lastStaleCheck = Date.now();
     this.timer = setInterval(() => {
@@ -88,7 +181,7 @@ export class Scheduler {
     this.timer.unref?.();
     void this.tick();
     this.logger.info(
-      { pollMs, handlers: [...this.handlers.keys()], maxInFlight: this.maxInFlight },
+      { pollMs, handlers: [...this.registrations.keys()], maxInFlight: this.maxInFlight },
       'Scheduler iniciado',
     );
   }
@@ -139,9 +232,13 @@ export class Scheduler {
       // max(5 min, 2*timeout) sin avanzar ya no puede ser un handler vivo.
       if (now - this.lastStaleCheck >= 60_000) {
         this.lastStaleCheck = now;
-        const stale = this.jobs.requeueStaleRunning(Math.max(5 * 60_000, this.jobTimeoutMs * 2));
-        if (stale > 0) {
-          this.logger.warn({ requeued: stale }, 'Jobs atascados en ejecución se reencolaron');
+        const staleBefore = now - this.staleThresholdMs();
+        const stale = this.recoverInterrupted({ staleBefore, reason: STALE_ERROR });
+        if (stale.retried > 0 || stale.failed > 0) {
+          this.logger.warn(
+            { requeued: stale.retried, failed: stale.failed },
+            'Jobs atascados en ejecución se recuperaron',
+          );
         }
       }
       if (this.running.size >= this.maxInFlight) return;
@@ -164,8 +261,8 @@ export class Scheduler {
   }
 
   private async runJob(job: JobRecord): Promise<void> {
-    const handler = this.handlers.get(job.type);
-    if (!handler) {
+    const registration = this.registrations.get(job.type);
+    if (!registration) {
       this.jobs.fail(job.id, `Sin handler para ${job.type}`, { maxAttempts: 1 });
       this.metrics?.counter('karakord_jobs_failed_total', {
         type: job.type,
@@ -178,7 +275,7 @@ export class Scheduler {
     const started = Date.now();
     let handlerPromise: Promise<void>;
     try {
-      handlerPromise = Promise.resolve(handler(job, controller.signal));
+      handlerPromise = Promise.resolve(registration.handler(job, controller.signal));
     } catch (error) {
       handlerPromise = Promise.reject(error);
     }
@@ -190,29 +287,41 @@ export class Scheduler {
       this.aborts.delete(job.id);
     });
     this.liveHandlers.add(tracked);
+    const timeoutMs = Math.max(5_000, registration.timeoutMs ?? this.jobTimeoutMs);
     try {
-      await withTimeout(tracked, this.jobTimeoutMs, `job ${job.type}`, {
+      await withTimeout(tracked, timeoutMs, `job ${job.type}`, {
         signal: controller.signal,
         onTimeout: () =>
-          controller.abort(new TimeoutError(`job ${job.type}`, this.jobTimeoutMs)),
+          controller.abort(new TimeoutError(`job ${job.type}`, timeoutMs)),
       });
-      this.jobs.complete(job.id);
-      this.metrics?.counter('karakord_jobs_total', { type: job.type, status: 'done' });
-      this.metrics?.observe('karakord_job_duration_ms', Date.now() - started, {
-        type: job.type,
-      });
-      this.logger.debug({ jobId: job.id, type: job.type }, 'Job completado');
+      if (this.jobs.complete(job.id)) {
+        this.metrics?.counter('karakord_jobs_total', { type: job.type, status: 'done' });
+        this.metrics?.observe('karakord_job_duration_ms', Date.now() - started, {
+          type: job.type,
+        });
+        this.logger.debug({ jobId: job.id, type: job.type }, 'Job completado');
+      } else {
+        // El operador lo canceló mientras corría: no se pisa `cancelled`.
+        this.metrics?.counter('karakord_jobs_total', { type: job.type, status: 'cancelled' });
+        this.logger.debug({ jobId: job.id, type: job.type }, 'Job cancelado durante la ejecución');
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      // Un timeout o un abort no se reintentan a ciegas: el handler puede
-      // seguir vivo y enviar el mensaje, así que un reintento duplicaría la
-      // entrega.
-      this.jobs.fail(
-        job.id,
-        message,
-        error instanceof TimeoutError || error instanceof AbortError ? { maxAttempts: 1 } : {},
-      );
-      this.metrics?.counter('karakord_jobs_total', { type: job.type, status: 'failed' });
+      const cancelled = this.jobs.get(job.id)?.status === 'cancelled';
+      if (!cancelled) {
+        // Un timeout o un abort no se reintentan a ciegas: el handler puede
+        // seguir vivo y enviar el mensaje, así que un reintento duplicaría la
+        // entrega.
+        this.jobs.fail(
+          job.id,
+          message,
+          error instanceof TimeoutError || error instanceof AbortError ? { maxAttempts: 1 } : {},
+        );
+      }
+      this.metrics?.counter('karakord_jobs_total', {
+        type: job.type,
+        status: cancelled ? 'cancelled' : 'failed',
+      });
       this.logger.warn(
         { err: error, jobId: job.id, type: job.type },
         'Job falló',
