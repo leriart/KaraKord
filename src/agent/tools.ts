@@ -811,7 +811,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'send_voice_note',
     description:
-      'Grabar y enviar una nota de voz real. Si es para una persona concreta, usa userId para enviarla por MD. Si el pedido indica que debe quedar en el canal, usa mentionUserId para dirigirla allí. No la publiques en el canal como si fuera un MD. Devuelve ok=true y deliveredVia solo si el audio se envió; revisa ese resultado antes de afirmar que le llegó a alguien. Úsala también por decisión propia si una nota de voz encaja mejor que el texto; no solo cuando te la pidan.',
+      'Grabar y enviar una nota de voz real. Si es para una persona concreta, usa userId para enviarla por MD. Si el pedido indica que debe quedar en el canal, usa mentionUserId para dirigirla allí. No la publiques en el canal como si fuera un MD. Devuelve ok=true y deliveredVia solo si el audio se envió; revisa ese resultado antes de afirmar que le llegó a alguien. Úsala también por decisión propia si una nota de voz encaja mejor que el texto; no solo cuando te la pidan. En text puedes incluir etiquetas de ElevenLabs v3: [whispers] para susurrar, [laughs], [sighs], [excited], [sad], [nervous].',
     reply: true,
     parameters: object(
       {
