@@ -95,6 +95,11 @@ y en el panel.
   actividades del servidor.
 - El modelo consulta y actualiza ese estado con herramientas; no hay una
   personalidad fija en el código.
+- Los avisos automáticos (recordatorio apuntado, dibujo encargado o entregado)
+  los redacta el modelo con el carácter configurado; la frase fija es solo el
+  respaldo.
+- Antes de afirmar que algo ya pasó, cuenta cuántas veces o retoma un tema,
+  puede comprobarlo en el historial con sus herramientas.
 - Los recuerdos emocionales, límites y reparaciones tienen saliencia y caducidad.
 
 ### Voz
