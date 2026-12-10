@@ -740,7 +740,9 @@ export class ResponseService {
             JSON.stringify(drawings) +
             '\nReglas para este turno: la lista es la única verdad; nunca digas que no ves la galería ni que no tienes dibujos. ' +
             'Nombra cuántos hay y cuál te gusta, con su fecha o modelo si viene al caso. ' +
-            'Para mandar uno usa send_image con su id exacto. No encargues un dibujo nuevo si solo te preguntan por los que ya tienes.';
+            'Cada dibujo trae sus entregas (deliveries): si ya se envió a un destino, dilo en vez de reenviarlo. ' +
+            'Para mandar uno usa send_image con su id exacto; si ya estaba entregado, la herramienta te avisará. ' +
+            'No encargues un dibujo nuevo si solo te preguntan por los que ya tienes.';
         }
       } catch (error) {
         this.deps.logger.debug({ err: error }, 'No se pudieron consultar los dibujos propios');

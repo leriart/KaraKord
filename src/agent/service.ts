@@ -4160,6 +4160,7 @@ export class AgentService implements AgentToolPort {
               model: record.model,
               at: new Date(record.createdAt).toISOString(),
               corrections: record.corrections,
+              deliveries: (record.deliveries ?? []).map((delivery) => delivery.target),
               ...(record.guildId ? { guildId: record.guildId } : {}),
             })),
           },
@@ -4213,6 +4214,25 @@ export class AgentService implements AgentToolPort {
             const user = await this.deps.client.users.fetch(dmTargetId).catch(() => null);
             if (!user) return { kind: 'write', sent: false, ok: false, error: 'no encontré a esa persona' };
             const sentDm = await user.send(payload);
+            this.deps.memory.ensureDmChannel(sentDm.channelId, user.username);
+            this.deps.memory.recordMessage({
+              id: sentDm.id,
+              channelId: sentDm.channelId,
+              guildId: undefined,
+              userId: this.deps.client.user?.id ?? 'bot',
+              authorName: settings.identity.name,
+              role: 'assistant',
+              content: caption,
+              isDm: true,
+              attachments: [
+                {
+                  kind: 'image',
+                  url: `/api/gallery/${encodeURIComponent(record.id)}`,
+                  imageId: record.id,
+                  name: 'dibujo',
+                },
+              ],
+            });
             return {
               kind: 'write',
               sent: true,
@@ -4458,6 +4478,14 @@ export class AgentService implements AgentToolPort {
                 dmTarget.globalName ?? dmTarget.displayName ?? dmTarget.username
               }] ${truncate(text, 500)}`,
               isDm: true,
+              attachments: [
+                {
+                  kind: 'audio',
+                  url: sent.attachments?.first?.()?.url ?? '',
+                  name: 'nota de voz',
+                  durationMs: audio.durationMs,
+                },
+              ].filter((item) => item.url.length > 0) as never,
             });
             this.deps.memory.audit({
               actor: settings.identity.name,
@@ -4485,11 +4513,14 @@ export class AgentService implements AgentToolPort {
             };
           }
 
-          const sent = await channel!.send({
+          const sent = (await channel!.send({
             files: [attachment],
             flags: MessageFlags.IsVoiceMessage,
             allowedMentions: { parse: [] },
-          } as never);
+          } as never)) as unknown as {
+            id: string;
+            attachments?: { first?: () => { url?: string } | undefined };
+          };
           let mentionMessageId: string | undefined;
           if (mentionUserId) {
             try {
@@ -4518,6 +4549,14 @@ export class AgentService implements AgentToolPort {
               ? `[nota de voz para ${mentionName}] ${truncate(text, 500)}`
               : `[nota de voz] ${truncate(text, 500)}`,
             isDm: !event.guildId,
+            attachments: [
+              {
+                kind: 'audio',
+                url: sent.attachments?.first?.()?.url ?? '',
+                name: 'nota de voz',
+                durationMs: audio.durationMs,
+              },
+            ].filter((item) => item.url.length > 0) as never,
           });
           this.deps.memory.audit({
             actor: settings.identity.name,
