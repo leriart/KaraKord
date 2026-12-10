@@ -202,6 +202,8 @@ export const runtimeSettingsSchema = z.object({
       opinions: z.boolean(),
       bonds: z.boolean(),
       activities: z.boolean(),
+      /** Los avisos del sistema los redacta el modelo con la voz de la persona. */
+      ownVoice: z.boolean(),
     }),
     disclosure: z.object({
       honestWhenAsked: z.boolean(),
@@ -463,6 +465,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
         opinions: true,
         bonds: true,
         activities: true,
+        ownVoice: !testing,
       },
       disclosure: {
         honestWhenAsked: true,

@@ -57,6 +57,7 @@ import type { SocialMemory } from '../memory/social.js';
 import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
+import type { VoiceLinePort } from '../human/personaVoice.js';
 import type { Logger } from '../logger.js';
 import type { ResponseOptions, ResponseService } from '../actions/responder.js';
 import { handleDmApprovalReply } from './dmApproval.js';
@@ -83,6 +84,8 @@ export interface HandlerDeps {
   brain: Brain;
   /** Cerebro especializado para decidir participación; si falta, usa `brain`. */
   judgeBrain?: Brain;
+  /** Redacta los avisos (recordatorio apuntado, dibujo encargado…) con voz propia. */
+  voiceLine?: VoiceLinePort;
   /** Cerebro para extraer recuerdos; si falta, usa `brain`. */
   extractionBrain?: Brain;
   /** Vínculos (bromas, apodos): se purgan cuando alguien pide que lo olviden. */
@@ -554,10 +557,20 @@ async function handleReminderRequest(
       timezone: settings.participation.quietHours.timezone,
       actor: message.author.id,
     });
-    await message.reply({
-      content: `Listo. Te lo recuerdo ${result.description} (<t:${Math.floor(result.at / 1_000)}:R>).`,
-      allowedMentions: { parse: [] },
-    });
+    const mark = `<t:${Math.floor(result.at / 1_000)}:R>`;
+    const baseLine = deps.voiceLine
+      ? await deps.voiceLine.say({
+          situation: 'Acabas de apuntar un recordatorio para quien te habla.',
+          facts: { recordatorio: text, cuando: result.description, persona: message.author.username },
+          mustInclude: [mark],
+          fallback: `Listo. Te lo recuerdo ${result.description} (${mark}).`,
+          channelId: message.channelId,
+          ...(message.guildId ? { guildId: message.guildId } : {}),
+        })
+      : `Listo. Te lo recuerdo ${result.description} (${mark}).`;
+    // La marca de hora es información, no adorno: si falta, se añade.
+    const line = baseLine.includes(mark) ? baseLine : `${baseLine} ${mark}`.trim();
+    await message.reply({ content: line, allowedMentions: { parse: [] } });
     deps.memory.audit({
       actor: message.author.id,
       action: 'reminder.create',
@@ -744,9 +757,16 @@ export async function handleMessageCreate(
         ]
           .filter(Boolean)
           .join(' · ');
-        await message
-          .reply(`Advanced: ${resumen}. Lo estoy dibujando, te lo mando cuando salga.`)
-          .catch(() => undefined);
+        const line = deps.voiceLine
+          ? await deps.voiceLine.say({
+              situation: 'Acabas de encargar un dibujo por el comando advanced y tardará un rato.',
+              facts: { resumen, pedido: promptFinal.slice(0, 300) },
+              fallback: `Advanced: ${resumen}. Lo estoy dibujando, te lo mando cuando salga.`,
+              channelId: message.channelId,
+              ...(message.guildId ? { guildId: message.guildId } : {}),
+            })
+          : `Advanced: ${resumen}. Lo estoy dibujando, te lo mando cuando salga.`;
+        await message.reply(line).catch(() => undefined);
         deps.logger.info(
           { jobId: job.id, nsfw: avanzado.nsfw, pose: avanzado.pose, refs: referencias.length },
           'Comando advanced',
@@ -768,9 +788,16 @@ export async function handleMessageCreate(
       userId: ownerId,
     });
     if (job) {
-      await message
-        .reply('Va, lo estoy haciendo. Te lo mando en cuanto salga.')
-        .catch(() => undefined);
+      const line = deps.voiceLine
+        ? await deps.voiceLine.say({
+            situation: 'Acabas de encargar el dibujo que te pidieron; todavía se está generando.',
+            facts: { pedido: pedidoAdulto.slice(0, 300) },
+            fallback: 'Va, lo estoy haciendo. Te lo mando en cuanto salga.',
+            channelId: message.channelId,
+            ...(message.guildId ? { guildId: message.guildId } : {}),
+          })
+        : 'Va, lo estoy haciendo. Te lo mando en cuanto salga.';
+      await message.reply(line).catch(() => undefined);
       deps.logger.info({ jobId: job.id }, 'Dibujo adulto encargado por bypass del owner');
       return;
     }

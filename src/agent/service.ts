@@ -54,6 +54,7 @@ import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
 import { formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
+import type { VoiceLinePort } from '../human/personaVoice.js';
 import {
   deliveryConfirmation,
   listChannels,
@@ -156,6 +157,8 @@ export interface AgentDeps {
   ignoredChannels?: ReadonlySet<string>;
   scheduleIntent?: (input: AgentIntentInput) => { id: string; at: number } | null;
   reminders?: AgentReminderPort;
+  /** Redacta los avisos (entregas, confirmaciones) con voz propia. */
+  voiceLine?: VoiceLinePort;
   bonds?: BondMemory;
   activities?: ActivityService;
   opinions?: OpinionPort;
@@ -3755,10 +3758,24 @@ export class AgentService implements AgentToolPort {
               },
             };
           }
-          const caption = truncate(
+          let caption = truncate(
             stringArg(args.caption) ?? this.pendingCaptionFor(record.id) ?? 'Te hice un dibujo.',
             400,
           );
+          // Si no es una corrección recién pedida, la frase la escribe la
+          // persona con su voz, no el aviso fijo.
+          if (!this.recentlyDrew(event)) {
+            const line = await this.deps.voiceLine?.say({
+              situation: 'Acabas de mandarle un dibujo por privado a alguien.',
+              facts: {
+                persona: user.globalName ?? user.username,
+                dibujo: record.prompt.slice(0, 200),
+              },
+              fallback: caption,
+              channelId: recipient,
+            });
+            if (line) caption = truncate(line, 400);
+          }
           let sent: { id: string };
           try {
             sent = await user.send({ content: caption, files: [record.path] });
@@ -3799,10 +3816,25 @@ export class AgentService implements AgentToolPort {
             },
           };
         }
-        const caption = truncate(
+        let caption = truncate(
           stringArg(args.caption) ?? this.pendingCaptionFor(record.id) ?? 'Te hice un dibujo.',
           400,
         );
+        if (!this.recentlyDrew(event)) {
+          const line = await this.deps.voiceLine?.say({
+            situation: 'Acabas de publicar un dibujo en un canal.',
+            facts: {
+              dibujo: record.prompt.slice(0, 200),
+              ...((channel as { name?: string }).name
+                ? { canal: String((channel as { name?: string }).name) }
+                : {}),
+            },
+            fallback: caption,
+            channelId: channel!.id,
+            ...(event.guildId ? { guildId: event.guildId } : {}),
+          });
+          if (line) caption = truncate(line, 400);
+        }
         let sent: { id: string };
         try {
           sent = await channel!.send({ content: caption, files: [record.path] });
@@ -5249,6 +5281,18 @@ export class AgentService implements AgentToolPort {
         error: error instanceof Error ? error.message : 'no se pudo enviar el MD',
       };
     }
+  }
+
+  /** ¿El owner acaba de pedir este dibujo y ya recibió su acuse? */
+  private recentlyDrew(event: AgentEvent): boolean {
+    if (!event.messageId || !event.channelId) return false;
+    const recent = this.deps.memory.recentMessages(event.channelId, 8);
+    return recent.some(
+      (entry) =>
+        entry.role === 'user' &&
+        entry.id === event.messageId &&
+        Date.now() - entry.createdAt < 30 * 60_000,
+    );
   }
 
   private directoryPolicy(settings: ReturnType<AgentDeps['settings']['get']>): DirectoryPolicy {

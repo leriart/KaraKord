@@ -152,3 +152,21 @@ describe('dashboard: Copilot en la asignación de modelos', () => {
     expect(app).toContain('const connectedProviders = providers.filter((provider) => provider.connected === true);');
   });
 });
+
+describe('dashboard: vida propia', () => {
+  const app = readFileSync(new URL('../dashboard/app.js', import.meta.url), 'utf8');
+
+  it('permite activar la vida propia y los avisos con voz propia', () => {
+    for (const path of [
+      'humanity.life.enabled',
+      'humanity.life.ownVoice',
+      'humanity.life.routine',
+      'humanity.life.emotions',
+      'humanity.life.opinions',
+      'humanity.life.bonds',
+      'humanity.life.activities',
+    ]) {
+      expect(app).toContain(`data-path="${path}"`);
+    }
+  });
+});

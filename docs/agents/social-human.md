@@ -112,6 +112,11 @@ Controlada por `humanity.life` (`enabled`, `routine`, `emotions`, `opinions`,
 - **Rutina y diario** (`src/human/life.ts`): fase del día y un diario de cosas
   que ocurrieron de verdad (dibujos, juegos, música). No se registra nada de un
   MD y no se inventan experiencias humanas.
+- **Voz propia** (`src/human/personaVoice.ts`): los avisos automáticos
+  (recordatorio apuntado, dibujo encargado o entregado, confirmación de una
+  entrega) los redacta el modelo con el carácter configurado y el hilo reciente;
+  la frase fija queda como respaldo si falla, tarda, se niega o se le olvida un
+  dato obligatorio. Se controla con `humanity.life.ownVoice`.
 - **Vínculos** (`src/memory/bonds.ts`): bromas internas, apodos y momentos.
   Exigen consentimiento de memoria de todos los participantes, no cruzan
   servidores, lo de un MD solo vuelve a ese MD, y se borran con «olvídame».

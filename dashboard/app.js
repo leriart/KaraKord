@@ -2357,6 +2357,7 @@ async function renderHumanity(main) {
   const data = await api('/api/settings');
   const s = data.settings;
   const h = s.humanity;
+  const l = h.life ?? {};
   const timingOn = h.enabled && h.timing.enabled;
   const attentionOn = h.enabled && h.attention.enabled;
   const initiativeOn = h.enabled && h.initiative.enabled;
@@ -2543,6 +2544,20 @@ async function renderHumanity(main) {
             <small class="field-hint">El contenido adulto es siempre solo del owner.</small>
           </label>
           <label class="field"><span>Dibujos por persona al día (no aplica al owner)</span><input data-path="humanity.actions.imageDailyPerUser" data-kind="number" type="number" min="1" max="50" value="${esc(h.actions.imageDailyPerUser ?? 3)}" /></label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Vida propia</h2>
+        <p class="hint">Rasgos que la acercan a una persona sin inventar una vida humana: ánimo, rutina, opiniones, vínculos y actividades. Con «Avisos con voz propia», los mensajes automáticos (recordatorio apuntado, dibujo encargado o entregado) los redacta el modelo con su carácter, en vez de usar frases fijas.</p>
+        <div class="grid two">
+          <label class="check"><input data-path="humanity.life.enabled" data-kind="bool" type="checkbox" ${l.enabled ? 'checked' : ''} /> Activar vida propia</label>
+          <label class="check"><input data-path="humanity.life.ownVoice" data-kind="bool" type="checkbox" ${l.ownVoice ? 'checked' : ''} /> Avisos con voz propia</label>
+          <label class="check"><input data-path="humanity.life.routine" data-kind="bool" type="checkbox" ${l.routine ? 'checked' : ''} /> Rutina y diario de lo que hizo</label>
+          <label class="check"><input data-path="humanity.life.emotions" data-kind="bool" type="checkbox" ${l.emotions ? 'checked' : ''} /> Ánimo con matices</label>
+          <label class="check"><input data-path="humanity.life.opinions" data-kind="bool" type="checkbox" ${l.opinions ? 'checked' : ''} /> Opiniones y coherencia con lo que dijo</label>
+          <label class="check"><input data-path="humanity.life.bonds" data-kind="bool" type="checkbox" ${l.bonds ? 'checked' : ''} /> Vínculos: bromas, apodos y momentos</label>
+          <label class="check"><input data-path="humanity.life.activities" data-kind="bool" type="checkbox" ${l.activities ? 'checked' : ''} /> Juegos, retos y planes del servidor</label>
         </div>
       </div>
 

@@ -21,6 +21,7 @@ import { OpinionStore } from './human/opinions.js';
 import { LifeJournal } from './human/life.js';
 import { buildLifeContext } from './human/lifeContext.js';
 import { BondMemory } from './memory/bonds.js';
+import { PersonaVoice } from './human/personaVoice.js';
 import { SelfMemory } from './human/selfMemory.js';
 import { analyzeChatStyle, describeChatStyle, replyLengthBudget } from './human/mirror.js';
 import { ActivityService } from './community/activities.js';
@@ -180,6 +181,30 @@ async function main(): Promise<void> {
   };
   // Los turnos con imágenes van al modelo de visión cuando hay uno asignado.
   const brain = new VisionSwitchBrain(replyRouter, visionRouter, visionAssigned);
+  // Los avisos del sistema salen con la voz de la persona, no de frases fijas.
+  const personaVoice = new PersonaVoice({
+    brain: replyRouter,
+    logger,
+    persona: (guildId) => {
+      const identity = settings.get().identity;
+      const override = guildId ? memory.getGuildPersona(guildId) : null;
+      return {
+        name: override?.name ?? identity.name,
+        tone: override?.tone ?? identity.tone,
+        systemPrompt: override?.systemPrompt ?? identity.systemPrompt,
+      };
+    },
+    recent: (channelId, limit) =>
+      memory.recentMessages(channelId, limit).map((entry) => ({
+        role: entry.role,
+        ...(entry.authorName ? { authorName: entry.authorName } : {}),
+        content: entry.content,
+      })),
+    enabled: () => {
+      const life = settings.get().humanity.life;
+      return life.enabled && life.ownVoice && !settings.get().behavior.paused;
+    },
+  });
   const agentBrain = new VisionSwitchBrain(agentRouter, visionRouter, visionAssigned);
   const voiceBrain = new VisionSwitchBrain(voiceRouter, visionRouter, visionAssigned);
   let copilotImageAuth: { key: string; auth: CopilotAuth } | null = null;
@@ -326,6 +351,7 @@ async function main(): Promise<void> {
   }
 
   const agent = new AgentService({
+    voiceLine: personaVoice,
     client,
     brain: agentBrain,
     memory,
@@ -591,6 +617,7 @@ async function main(): Promise<void> {
   });
 
   const deps: HandlerDeps = {
+    voiceLine: personaVoice,
     client,
     brain,
     judgeBrain,
@@ -868,8 +895,31 @@ async function main(): Promise<void> {
             logger.debug({ jobId: job.id, imageId: result.id }, 'Dibujo ya entregado o en curso');
             return;
           }
-          const caption =
-            result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.';
+          // La entrega es directa (sin turno de modelo): el aviso lo escribe la
+          // persona con su voz. Una corrección recién pedida conserva el texto.
+          const recentRequest = memory
+            .recentMessages(job.channelId, 6)
+            .some(
+              (entry) =>
+                entry.role === 'user' && Date.now() - entry.createdAt < 30 * 60_000,
+            );
+          const caption = recentRequest
+            ? result.corrections > 0
+              ? 'Corregí el dibujo.'
+              : 'Te hice un dibujo.'
+            : await personaVoice.say({
+                situation:
+                  result.corrections > 0
+                    ? 'Acabas de terminar de corregir un dibujo y lo entregas.'
+                    : 'Acabas de terminar un dibujo y lo entregas.',
+                facts: {
+                  dibujo: result.prompt.slice(0, 200),
+                  ...(job.guildId ? {} : { por_privado: 'sí' }),
+                },
+                fallback: result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.',
+                channelId: job.channelId,
+                ...(job.guildId ? { guildId: job.guildId } : {}),
+              });
           const payload = { content: caption, files: [result.path] };
           let sent: { id: string } | null = null;
           try {
