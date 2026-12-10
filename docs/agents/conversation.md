@@ -98,6 +98,33 @@ El prompt de sistema se compone con la identidad configurable
 personalidad fija en el código: el operador la define en el dashboard o en
 `BOT_SYSTEM_PROMPT_FILE`.
 
+## Forma de la respuesta
+
+Antes de generar, `src/human/replyShape.ts` decide la **forma** de este turno
+concreto. Es una función pura: no toca Discord, ni SQLite, ni azar. A partir del
+mensaje entrante y algunas señales de contexto devuelve:
+
+- un **registro** (`one_liner`, `short`, `medium` o `long`);
+- una **longitud orientativa** (`targetChars`) y un tope (`maxChars`);
+- cuántos **mensajes** puede usar la respuesta (`maxMessages`, de 1 a 3);
+- si se permite un **doble mensaje** espontáneo (`allowDoubleText`);
+- una **guía breve** en español que se inyecta en el system prompt como
+  «Para este mensaje en concreto: …», después de las reglas fijas.
+
+Sus entradas salen del propio mensaje (longitud, pregunta, pedido de detalle,
+desahogo), de si es MD o va dirigido al bot (mención o respuesta), de las
+longitudes recientes de humanos y del bot en el canal, de cuántos mensajes envió
+el bot en su último turno, de la dinámica de la conversación (`pressure`,
+`engagement`, `humans`), de la energía del estado humano y del tope absoluto
+`settings.behavior.maxResponseChars`.
+
+`maxChars` es **orientativo**: nunca trunca una respuesta. La partición estética
+(ráfagas) se limita a `maxMessages`, pero si el texto no cabe en un mensaje de
+Discord se sigue dividiendo lo necesario. El doble mensaje y la autocorrección
+dejan de depender solo del azar: además de sortear su probabilidad, necesitan
+permiso de la forma, y la autocorrección se descarta en registros `medium` o
+`long` y cuando la dinámica marca presión para callar.
+
 ## Herramientas durante la respuesta
 
 El modelo puede llamar herramientas **mientras redacta**, no solo después. Solo

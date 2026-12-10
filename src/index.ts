@@ -31,7 +31,11 @@ import { WebSearchService } from './actions/webSearch.js';
 import type { CloudImageTarget } from './actions/imageProviders.js';
 import { ImageGenerationService, type ImageJob } from './actions/imageGeneration.js';
 import { composeImagePrompt } from './actions/imagePrompt.js';
-import { AgentService } from './agent/service.js';
+import {
+  AgentService,
+  looksLikeConversationClosure,
+  shouldRunConversationCheck,
+} from './agent/service.js';
 import { handleMessageCreate, type HandlerDeps } from './handlers/messageCreate.js';
 import { handleDmApprovalButton } from './handlers/dmApproval.js';
 import { BurstCoordinator } from './handlers/burst.js';
@@ -456,7 +460,8 @@ async function main(): Promise<void> {
   scheduler.register('agent.intent', async (job) => {
     const channelId = typeof job.payload.channelId === 'string' ? job.payload.channelId : undefined;
     if (job.payload.conversationCheck === true && channelId) {
-      const recent = memory.recentMessages(channelId, 6);
+      const history = memory.recentMessages(channelId, 40);
+      const recent = history.slice(-6);
       const last = recent[recent.length - 1];
       // Si la persona respondió, el turno normal ya se encarga; si el bot
       // mandó otro mensaje, ya insistió. En ambos casos no se repite.
@@ -478,6 +483,44 @@ async function main(): Promise<void> {
           logger.debug({ channelId }, 'Chequeo de conversación: hay un mensaje humano nuevo');
           return;
         }
+      }
+      const checkSettings = settings.get();
+      const quiet = checkSettings.participation.quietHours;
+      const lastHumanEntry = [...history].reverse().find((entry) => entry.role === 'user');
+      const followUp = shouldRunConversationCheck(history, {
+        isDM: typeof job.payload.guildId !== 'string' || job.payload.guildId.length === 0,
+        quietHours:
+          quiet.enabled &&
+          isQuietNow(`${quiet.start}-${quiet.end}`, new Date(), quiet.timezone),
+        closed: lastHumanEntry ? looksLikeConversationClosure(lastHumanEntry.content) : false,
+        ...(typeof job.payload.pressure === 'number' ? { pressure: job.payload.pressure } : {}),
+        ...(typeof job.payload.engagement === 'number'
+          ? { engagement: job.payload.engagement }
+          : {}),
+      });
+      if (!followUp.allowed) {
+        metrics.counter('karakord_follow_up_blocked_total', {
+          reason: followUp.reason,
+          tool: 'conversation_check',
+        });
+        logger.debug(
+          { channelId, reason: followUp.reason, notes: followUp.notes },
+          'Chequeo de conversación: no se lanza el turno',
+        );
+        // Un chequeo demasiado pronto se reprograma una sola vez.
+        if (
+          followUp.reason === 'too_soon' &&
+          followUp.earliestAt &&
+          job.payload.followUpRescheduled !== true
+        ) {
+          jobs.add({
+            type: 'agent.intent',
+            runAt: followUp.earliestAt,
+            payload: { ...job.payload, followUpRescheduled: true },
+            key: `conversation-check-retry:${channelId}:${sourceMessageId ?? ''}`,
+          });
+        }
+        return;
       }
       if (last && Date.now() - last.createdAt < 6 * 60_000) {
         logger.debug({ channelId }, 'Chequeo de conversación: todavía es muy pronto');

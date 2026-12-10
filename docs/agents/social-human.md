@@ -23,6 +23,7 @@ src/human/
   perception.ts     catch-up, resumen de situación, edición, typing tracker
   initiative.ts     planificador social puro (cumpleaños, follow-ups, etc.)
   initiativeRuntime.ts  adaptador a Discord, SQLite y cerebro
+  followUp.ts       decisión pura de retomes y segundos mensajes
   catchUp.ts        recupera menciones sin responder tras un reinicio
 ```
 
@@ -155,6 +156,38 @@ Reglas de seguridad social:
   repite.
 - Si el generador falla, se usa una plantilla breve; si el envío falla, se
   registra como fallo y no se marca como enviada.
+
+## Retomes y segundos mensajes
+
+`src/human/followUp.ts` decide, sin tocar Discord ni SQLite, si el bot puede
+volver a escribir cuando nadie contesta. La regla base es humana: si la
+conversación quedó callada, callar también es una respuesta válida.
+
+- `decideFollowUp()` recibe el historial reciente del canal, el trigger
+  (`after_reply`, `conversation_check`, `silence` o `scheduled`), si es MD, el
+  horario silencioso, si la última persona cerró la charla, la calidez de la
+  relación y la dinámica (`pressure`, `engagement`). Devuelve `allowed`, `mode`,
+  `reason`, `priorAttempts`, `maxAttempts`, `unansweredBotMessages`,
+  `openQuestion`, `earliestAt` y notas en español.
+- Límites: un bloque de respuesta con dos mensajes o más de 500 caracteres ya
+  es suficiente; cada retome sin respuesta dobla la espera mínima (20 min en
+  servidor, 10 en MD); se toleran como mucho dos intentos en MD con calidez y
+  uno en el resto; con presión alta o poco engagement no se insiste.
+- Un cierre (`ok`, «gracias», «nos vemos», «buenas noches»), el horario
+  silencioso o una última palabra humana bloquean el retome.
+- `validateFollowUpDraft()` revisa el texto antes de enviarlo: rechaza excusas
+  falsas de fallo técnico («se me cortó», «quedó a medias»), preguntas repetidas
+  o reformuladas y mensajes casi duplicados de lo ya dicho.
+- El agente recibe la decisión en el bloque `followUp` del contexto y las
+  herramientas de texto (`send_followup`, `send_message`, `reply_message`,
+  `send_consecutive`) la aplican antes de publicar. Los rechazos se registran con
+  la métrica `karakord_follow_up_blocked_total` (`reason`, `tool`) y no consumen
+  el presupuesto de acciones.
+- Antes de lanzar un chequeo de conversación programado, `src/index.ts` usa
+  `shouldRunConversationCheck()`: si no está permitido, no gasta una llamada al
+  modelo; si solo es pronto, reprograma una única vez para `earliestAt`.
+- Las pruebas de la decisión viven en `test/follow-up.test.ts`; la integración
+  con el agente, en `test/agent.test.ts`.
 
 ## Flujos
 

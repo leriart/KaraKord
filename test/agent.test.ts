@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
-import { AgentService, parseAgentPlan, type AgentTtsPort } from '../src/agent/service.js';
+import { AgentService, parseAgentPlan, shouldRunConversationCheck, type AgentTtsPort } from '../src/agent/service.js';
 import { AGENT_TOOLS } from '../src/agent/tools.js';
 import { HumanStateService } from '../src/human/state.js';
 import type { GifService } from '../src/actions/gifs.js';
@@ -246,6 +246,26 @@ function build(
       : undefined,
   });
   return { agent, brain, reactions, dms, dmPayloads, replies, humanState };
+}
+
+function recordHistory(
+  channelId: string,
+  role: 'user' | 'assistant',
+  content: string,
+  id: string,
+  createdAt: number,
+  guildId = 'guild-1',
+): void {
+  env.memory.recordMessage({
+    id,
+    channelId,
+    guildId,
+    userId: role === 'assistant' ? 'bot' : 'user-1',
+    authorName: role === 'assistant' ? 'KaraKord' : 'Alex',
+    role,
+    content,
+    createdAt,
+  });
 }
 
 describe('agente autónomo', () => {
@@ -1577,6 +1597,263 @@ describe('agente autónomo', () => {
     release?.();
     const results = await Promise.all([first, second]);
     expect(results.every((result) => !result.skipped)).toBe(true);
+  });
+});
+
+describe('retomes y segundos mensajes', () => {
+  it('bloquea send_followup si ya escribió dos mensajes tras la respuesta', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '');
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 10 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Buena idea.', 'bot-1', now - 9 * 60_000);
+    recordHistory('channel-1', 'assistant', '¿Te gustan los de juguete?', 'bot-2', now - 8 * 60_000);
+    const outcome = await agent.executeTool(
+      'send_followup',
+      { text: 'Los trenes de juguete siempre me parecieron hipnóticos.' },
+      {
+        type: 'after_reply',
+        guildId: 'guild-1',
+        channelId: 'channel-1',
+        userId: 'user-1',
+        messageId: 'human-1',
+      },
+    );
+    expect(outcome.kind).toBe('write');
+    if (outcome.kind === 'write') {
+      expect(outcome.sent).toBe(false);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error).toContain('ya escribiste 2 mensajes');
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  it('permite send_followup con un texto nuevo', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '');
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 10 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Claro, suena bien.', 'bot-1', now - 8 * 60_000);
+    const outcome = await agent.executeTool(
+      'send_followup',
+      { text: 'Los trenes de juguete siempre me parecieron hipnóticos.' },
+      {
+        type: 'after_reply',
+        guildId: 'guild-1',
+        channelId: 'channel-1',
+        userId: 'user-1',
+        messageId: 'human-1',
+      },
+    );
+    expect(outcome.kind).toBe('write');
+    if (outcome.kind === 'write') {
+      expect(outcome.ok).toBe(true);
+      expect(outcome.sent).toBe(true);
+    }
+    expect(sent).toHaveLength(1);
+    expect(String(sent[0]?.content)).toContain('trenes de juguete');
+  });
+
+  it('rechaza un falso fallo técnico para justificar el retome', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '');
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 10 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Claro, suena bien.', 'bot-1', now - 8 * 60_000);
+    const outcome = await agent.executeTool(
+      'send_followup',
+      { text: 'Se me cortó la pregunta y la dejo entera: ¿y los trenes de juguete?' },
+      {
+        type: 'after_reply',
+        guildId: 'guild-1',
+        channelId: 'channel-1',
+        userId: 'user-1',
+        messageId: 'human-1',
+      },
+    );
+    expect(outcome.kind).toBe('write');
+    if (outcome.kind === 'write') {
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error).toContain('No inventes');
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  it('bloquea el chequeo cuando ya hubo un retome sin respuesta', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '');
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 170 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Claro, suena bien.', 'bot-1', now - 165 * 60_000);
+    recordHistory('channel-1', 'assistant', '¿Seguimos con eso?', 'bot-2', now - 120 * 60_000);
+    const event = {
+      type: 'scheduled' as const,
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      reason: 'chequeo de conversación',
+    };
+    const reply = await agent.executeTool(
+      'reply_message',
+      { messageId: 'human-1', text: '¿Retomamos lo de los trenes?' },
+      event,
+    );
+    const send = await agent.executeTool(
+      'send_message',
+      { text: 'Los trenes siguen dando vueltas en mi cabeza.' },
+      event,
+    );
+    expect(reply.kind === 'write' ? reply.sent : true).toBe(false);
+    expect(send.kind === 'write' ? send.sent : true).toBe(false);
+    if (reply.kind === 'write') expect(reply.error).toContain('insististe');
+    if (send.kind === 'write') expect(send.error).toContain('insististe');
+    expect(sent).toHaveLength(0);
+  });
+
+  it('permite el chequeo con espera cumplida pero rechaza repetir la pregunta', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(sent, '');
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 40 * 60_000);
+    recordHistory(
+      'channel-1',
+      'assistant',
+      'Claro. ¿Y tú qué opinas de los trenes de juguete?',
+      'bot-1',
+      now - 30 * 60_000,
+    );
+    const event = {
+      type: 'scheduled' as const,
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      reason: 'chequeo de conversación',
+    };
+    const repeated = await agent.executeTool(
+      'send_message',
+      { text: '¿Y tú qué opinas de los trenes de juguete?' },
+      event,
+    );
+    expect(repeated.kind).toBe('write');
+    if (repeated.kind === 'write') {
+      expect(repeated.ok).toBe(false);
+      expect(repeated.error).toContain('Ya hiciste esa pregunta');
+    }
+    expect(sent).toHaveLength(0);
+    const fresh = await agent.executeTool(
+      'send_message',
+      { text: 'Los trenes de juguete me hicieron pensar en el museo del juguete.' },
+      event,
+    );
+    expect(fresh.kind).toBe('write');
+    if (fresh.kind === 'write') {
+      expect(fresh.ok).toBe(true);
+      expect(fresh.sent).toBe(true);
+    }
+    expect(sent).toHaveLength(1);
+  });
+
+  it('no aplica la decisión cuando el turno escribe en otro canal', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"otro canal","actions":[{"tool":"send_message","args":{"channelId":"100000000000000001","text":"Esto va para el otro canal."}}]}',
+    );
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-2', now - 170 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Claro, suena bien.', 'bot-2a', now - 165 * 60_000);
+    recordHistory('channel-1', 'assistant', '¿Seguimos con eso?', 'bot-2b', now - 120 * 60_000);
+    const result = await agent.run({
+      type: 'scheduled',
+      guildId: 'guild-1',
+      channelId: 'channel-2',
+      autonomous: true,
+      reason: 'pulso de iniciativa',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(String(sent[0]?.content)).toContain('otro canal');
+  });
+
+  it('deja pasar una petición directa de una persona', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"cumplo el pedido","actions":[{"tool":"send_message","args":{"text":"Aquí va el resumen."}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'human-1',
+      goal: 'mándame un mensaje con el resumen',
+    });
+    expect(result.sent).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('expone el bloque followUp y limita continuation con la decisión', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain('{"thought":"callo","actions":[{"tool":"no_action","args":{}}]}');
+    const { agent } = build(sent, '', undefined, { brain });
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 10 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Buena idea.', 'bot-1', now - 9 * 60_000);
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'human-1',
+    });
+    const context = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as {
+      followUp?: { allowed?: boolean; mode?: string; notes?: string[]; maxAttempts?: number };
+      continuation?: { allowed?: boolean };
+    };
+    expect(context.followUp?.allowed).toBe(true);
+    expect(context.followUp?.mode).toBe('new_thought');
+    expect(context.followUp?.maxAttempts).toBe(1);
+    expect(Array.isArray(context.followUp?.notes)).toBe(true);
+    expect(context.continuation?.allowed).toBe(true);
+  });
+
+  it('marca continuation.allowed como false cuando la decisión no permite', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain = new FakeBrain('{"thought":"callo","actions":[{"tool":"no_action","args":{}}]}');
+    const { agent } = build(sent, '', undefined, { brain });
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 10 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Buena idea.', 'bot-1', now - 9 * 60_000);
+    recordHistory('channel-1', 'assistant', '¿Te gustan los de juguete?', 'bot-2', now - 8 * 60_000);
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'human-1',
+    });
+    const context = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as {
+      followUp?: { allowed?: boolean; reason?: string; notes?: string[] };
+      continuation?: { allowed?: boolean };
+    };
+    expect(context.followUp?.allowed).toBe(false);
+    expect(context.followUp?.reason).toBe('already_said_enough');
+    expect(context.followUp?.notes?.length).toBeGreaterThan(0);
+    expect(context.continuation?.allowed).toBe(false);
+  });
+
+  it('decide el chequeo de conversación con una función pura', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    build(sent, '');
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 40 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Claro, suena bien.', 'bot-1', now - 30 * 60_000);
+    const history = env.memory.recentMessages('channel-1', 40);
+    const allowed = shouldRunConversationCheck(history, { now, isDM: false });
+    expect(allowed.allowed).toBe(true);
+    const closed = shouldRunConversationCheck(history, { now, isDM: false, closed: true });
+    expect(closed.allowed).toBe(false);
   });
 });
 

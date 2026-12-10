@@ -1846,6 +1846,11 @@ export async function handleMessageCreate(
       beforeSend,
       abortSignal: turnAbort.signal,
       inVoice: Boolean(guildId && deps.voice?.status(guildId)),
+      dynamics: {
+        pressure: dynamics.pressure,
+        engagement: dynamics.engagement,
+        humans: dynamics.humans,
+      },
     });
     // Garantía mínima: si la decisión fue responder y no salió ningún mensaje,
     // se reintenta una vez. No se reintenta si el turno se abortó o si el
@@ -1872,6 +1877,11 @@ export async function handleMessageCreate(
           pendingQuestions,
           abortSignal: turnAbort.signal,
           inVoice: Boolean(guildId && deps.voice?.status(guildId)),
+          dynamics: {
+            pressure: dynamics.pressure,
+            engagement: dynamics.engagement,
+            humans: dynamics.humans,
+          },
         });
       } catch (error) {
         deps.logger.error({ err: error, messageId: message.id }, 'Fallo al reintentar la respuesta');
@@ -1933,6 +1943,7 @@ export async function handleMessageCreate(
           actions: outcome.toolsUsed,
           addressedToOthers,
           mentionsBot: mentioned,
+          dynamics: { pressure: dynamics.pressure, engagement: dynamics.engagement },
         })
         .catch((error: unknown) => {
           deps.logger.debug({ err: error, messageId: message.id }, 'Agente: turno autónomo falló');

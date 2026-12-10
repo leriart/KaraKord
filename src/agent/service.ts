@@ -17,7 +17,13 @@ import { BrainError, type Brain, type ChatMessage, type ChatTool } from '../brai
 import { HUMAN_CHAT_RULES, formatClock } from '../brain/context.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { Logger } from '../logger.js';
-import type { MemoryStore } from '../memory/store.js';
+import type { MemoryStore, MessageRecord } from '../memory/store.js';
+import {
+  decideFollowUp,
+  validateFollowUpDraft,
+  type FollowUpDecision,
+  type FollowUpTrigger,
+} from '../human/followUp.js';
 import { buildPersonalContext } from '../memory/personalContext.js';
 import type { SocialMemory } from '../memory/social.js';
 import type { BondMemory } from '../memory/bonds.js';
@@ -111,6 +117,8 @@ export interface AgentEvent {
   addressedToOthers?: string[];
   /** El mensaje que disparó el turno menciona al bot. */
   mentionsBot?: boolean;
+  /** Dinámica de la conversación calculada por quien dispara el turno. */
+  dynamics?: { pressure: number; engagement: number | null };
 }
 
 export interface AgentIntentInput {
@@ -173,6 +181,19 @@ export interface AgentPlan {
   thought: string;
   actions: AgentActionPlan[];
 }
+
+/** Resultado interno de una herramienta; `blocked` no cuenta como acción. */
+type InternalOutcome =
+  | { kind: 'read'; value: Record<string, unknown> }
+  | {
+      kind: 'write';
+      sent: boolean;
+      ok: boolean;
+      result?: unknown;
+      error?: string;
+      blocked?: boolean;
+    }
+  | { kind: 'none' };
 
 export interface AgentRunResult {
   planned: number;
@@ -282,13 +303,14 @@ Reglas:
 - Si request_dm o allow_dm_contact fallan, no afirmes que la solicitud salió: avisa al owner por DM con send_message y explica qué falta (ID, whitelist, etc.).
 - Una acción de escritura por turno como máximo. Sé breve.
 - Si el evento es after_reply, ya respondiste: no repitas la respuesta. Pero si el mensaje que disparó el turno pidió una acción concreta y tienes una herramienta para hacerla, ejecútala ahora; no te quedes sin hacer nada solo porque ya contestaste. El campo goal del contexto es ese mensaje: léelo para decidir la herramienta.
-- Si el evento es after_reply y la charla te interesa de verdad —por el tema o por la persona—, puedes mandar un segundo mensaje breve con send_followup: una idea propia, un dato que buscaste, una pregunta que te nace, una recomendación o una broma que no cupo antes. Debe ser algo nuevo, no una repetición ni un resumen de lo que ya dijiste, y no debe sonar a relleno: si solo vas a decir lo mismo con otras palabras o a rematar el chiste que ya hiciste, usa no_action. No vuelvas a citar el mensaje que ya contestaste. Si te picó la curiosidad, busca el dato con web_search o read_link y compártelo con naturalidad. Si no hay nada genuino, no_action. El bloque continuation del contexto te dice si puedes mandar ese segundo mensaje; si allowed es false, no insistas. Esto vale igual en MD y en servidores: no hace falta que te mencionen para tener ese pensamiento propio después de responder.
+- Si el evento es after_reply y la charla te interesa de verdad —por el tema o por la persona—, puedes mandar un segundo mensaje breve con send_followup, pero solo si followUp.allowed es true: una idea propia, un dato que buscaste, una pregunta que te nace, una recomendación o una broma que no cupo antes. Debe ser algo nuevo, no una repetición ni un resumen de lo que ya dijiste, y no debes reformular ni completar la respuesta que acabas de dar: si solo vas a decir lo mismo con otras palabras o a rematar el chiste que ya hiciste, usa no_action. No vuelvas a citar el mensaje que ya contestaste. Si te picó la curiosidad, busca el dato con web_search o read_link y compártelo con naturalidad. Si no hay nada genuino, no_action. El bloque followUp del contexto te dice si puedes mandar ese segundo mensaje; si allowed es false, no insistas. Esto vale igual en MD y en servidores: no hace falta que te mencionen para tener ese pensamiento propio después de responder.
 - Tienes iniciativa para continuar una conversación: si un tema te interesa y quedó abierto, puedes decir algo más ahora (send_followup) o programar un retome con schedule_intent. No esperes a que te escriban.
 - Si alguien dice «al rato», «luego», «más tarde», «después» o similar, tómalo como un compromiso blando: recuérdalo y programa un retome con schedule_intent en un plazo natural (1-3 horas). Si el contexto ya trae un commitment para ese tema, no dupliques.
 - Para retomar con contexto, cita el mensaje original con reply_message usando el id de recent; si conviene llamar la atención de la persona, usa send_message con mentionUserId o reply_message con ping. No menciones por defecto ni en MD. Los mensajes de recent traen id y authorId reales: úsalos para citar o mencionar sin inventar.
 - Si el contexto trae silence y el canal está tranquilo, puedes tomar la iniciativa de retomar con la última persona: cita su último mensaje con reply_message (messageId = silence.lastHumanMessage.id) o menciónala con send_message (mentionUserId = silence.lastHumanMessage.authorId). No lo hagas si el silencio es natural (se despidieron, es tarde o la charla terminó); usa criterio.
-- Si tú hablaste al final (silence.botSpokeLast) y la persona no respondió, y la conversación te interesa, puedes insistir una vez: un mensaje breve que retome el tema, pregunte algo concreto o cierre con naturalidad. No insistas si el silencio es natural, si ya insististe o si la persona pidió espacio.
-- En un chequeo de conversación (reason «chequeo de conversación»), si la última palabra fue tuya, la persona no respondió y la charla fue cálida, por defecto manda un mensaje breve para retomar; solo no lo hagas si hay un cierre claro (se despidieron, pidió espacio, es muy tarde) o si ya insististe. Un chiste, un «jaja» o un cumplido no son un cierre definitivo.
+- Si tú hablaste al final (silence.botSpokeLast) y la persona no respondió, no insistas por tu cuenta: mira followUp y respeta lo que diga maxAttempts. Como mucho puedes dejar un comentario breve y nuevo; nunca repitas la pregunta ni la reformules. Si followUp.allowed es false, no escribas.
+- Un chequeo de conversación (reason «chequeo de conversación») no es una orden de escribir: mira el bloque followUp. Si allowed es false, usa no_action y deja la charla; si es true, puedes dejar un comentario breve y NUEVO, o nada. Callar cuando no contestan es lo normal; no inventes excusas para volver a escribir.
+- Nunca inventes un fallo técnico para volver a escribir ("se me cortó", "quedó a medias", "no se envió"): si no pasó, no lo digas. Si una pregunta tuya quedó sin respuesta (followUp.openQuestion), no la repitas ni la reformules; déjala ir o habla de otra cosa más adelante.
 - En send_followup también puedes citar o mencionar: usa replyToMessageId y mentionUserId si aclara a quién o a qué respondes. No cites ni menciones por rutina.
 - Si el contexto trae alreadyActed, esas herramientas ya se usaron en este turno. No vuelvas a enviar el mismo audio, sticker, GIF o meme, no repitas la reacción y no repitas la acción; si quieres aportar algo más, usa otra cosa o calla.
 - Si una herramienta devuelve error u ok=false, no la des por hecha. Dile la verdad a la persona con naturalidad, sin inventar que se envió algo.
@@ -357,10 +379,57 @@ function cleanOutgoing(text: string): string {
   return stripToolMarkers(stripMetaSilence(text));
 }
 
+/**
+ * Cierre mínimo de conversación (despedidas, "ok", "gracias"). Vive aquí para
+ * no importar el handler de mensajes desde el agente y crear un ciclo.
+ */
+const CLOSURE_PATTERN =
+  /^(?:ok(?:ay)?|vale|dale|gracias|thanks|thx|jaja(?:ja)*|lol|xd+|👍|❤️|💜|🙌|nos vemos|hasta luego|hasta mañana|buenas noches|bye|chau|adiós|adios|me voy|cuídate|cuidate)\b/iu;
+
+export function looksLikeConversationClosure(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  if (/[?¿]/.test(clean)) return false;
+  if (clean.length > 40) return false;
+  return CLOSURE_PATTERN.test(clean);
+}
+
+/** Traduce el evento del turno al trigger de la decisión de retomes. */
+export function followUpTriggerFor(
+  event: Pick<AgentEvent, 'type' | 'reason' | 'goal'>,
+): FollowUpTrigger {
+  if (event.type === 'after_reply') return 'after_reply';
+  const text = `${event.reason ?? ''} ${event.goal ?? ''}`.toLowerCase();
+  if (/chequeo de conversaci[oó]n/.test(text)) return 'conversation_check';
+  if (/pulso de iniciativa/.test(text)) return 'silence';
+  return 'scheduled';
+}
+
+/**
+ * Decide si un chequeo programado debe lanzar un turno del agente. Es lógica
+ * pura para que `index.ts` no tenga que replicarla y las pruebas la cubran.
+ */
+export function shouldRunConversationCheck(
+  history: MessageRecord[],
+  options: {
+    now?: number;
+    isDM: boolean;
+    quietHours?: boolean;
+    closed?: boolean;
+    pressure?: number;
+    engagement?: number | null;
+    warmth?: number;
+  },
+): FollowUpDecision {
+  return decideFollowUp({ history, trigger: 'conversation_check', ...options });
+}
+
 export class AgentService implements AgentToolPort {
   private readonly queue = new KeyedQueue();
   /** Caption que el owner pidió para un trabajo de dibujo, por jobId. */
   private readonly pendingCaptions = new Map<string, string>();
+  /** Envíos de texto hechos en un mismo turno, para no encadenar mensajes. */
+  private readonly textSends = new WeakMap<AgentEvent, number>();
 
   constructor(private readonly deps: AgentDeps) {}
 
@@ -448,7 +517,7 @@ export class AgentService implements AgentToolPort {
     event: AgentEvent,
   ): Promise<ToolOutcome> {
     const settings = this.deps.settings.get();
-    let result: ToolOutcome;
+    let result: InternalOutcome;
     try {
       result = await this.runToolAction({ tool: name, args }, event, settings, Date.now());
     } catch (error) {
@@ -459,7 +528,7 @@ export class AgentService implements AgentToolPort {
         error: error instanceof Error ? error.message : 'error de herramienta',
       };
     }
-    if (result.kind === 'write') {
+    if (result.kind === 'write' && !result.blocked) {
       this.logAction(event, { tool: name, args }, result, settings);
     }
     return result;
@@ -584,7 +653,7 @@ export class AgentService implements AgentToolPort {
             });
             continue;
           }
-          let result: ToolOutcome;
+          let result: InternalOutcome;
           try {
             result = await this.runToolAction(
               { tool: call.name, args },
@@ -607,7 +676,9 @@ export class AgentService implements AgentToolPort {
               writes += 1;
               sent = true;
             }
-            this.logAction(event, { tool: call.name, args }, result, settings);
+            if (!result.blocked) {
+              this.logAction(event, { tool: call.name, args }, result, settings);
+            }
           }
           messages.push({
             role: 'tool',
@@ -635,7 +706,7 @@ export class AgentService implements AgentToolPort {
           continue;
         }
         if (writes >= settings.agent.maxMessagesPerRun) break;
-        let result: ToolOutcome;
+        let result: InternalOutcome;
         try {
           result = await this.runToolAction(action, event, settings, now);
         } catch (error) {
@@ -666,7 +737,7 @@ export class AgentService implements AgentToolPort {
               error: result.error,
             });
           }
-          this.logAction(event, action, result, settings);
+          if (!result.blocked) this.logAction(event, action, result, settings);
           if (settings.agent.maxMessagesPerRun <= writes) break;
         }
       }
@@ -762,6 +833,33 @@ export class AgentService implements AgentToolPort {
     return Boolean(event.userId && isAdmin(settings.access, event.userId));
   }
 
+  /** Decisión de retomes para un evento y un historial de canal concretos. */
+  private makeFollowUpDecision(
+    event: AgentEvent,
+    settings: ReturnType<SettingsService['get']>,
+    now: number,
+    history: MessageRecord[],
+  ): FollowUpDecision {
+    const lastHuman = [...history].reverse().find((entry) => entry.role === 'user');
+    const guildKey = event.guildId ?? '';
+    const warmth =
+      event.userId && this.deps.social.canRemember(event.userId, guildKey)
+        ? this.deps.social.getRelationshipForContext(event.userId, guildKey)?.warmth
+        : undefined;
+    return decideFollowUp({
+      history,
+      trigger: followUpTriggerFor(event),
+      now,
+      isDM: !event.guildId,
+      quietHours: this.isQuiet(settings, now),
+      closed: lastHuman ? looksLikeConversationClosure(lastHuman.content) : false,
+      ...(event.dynamics
+        ? { pressure: event.dynamics.pressure, engagement: event.dynamics.engagement }
+        : {}),
+      ...(warmth !== undefined ? { warmth } : {}),
+    });
+  }
+
   private async buildContext(event: AgentEvent, now: number, settings: ReturnType<SettingsService['get']>) {
     const guild = event.guildId ? this.deps.client.guilds.cache.get(event.guildId) : null;
     const channel = event.channelId
@@ -802,9 +900,10 @@ export class AgentService implements AgentToolPort {
           limit: 8,
         })
       : [];
-    const recent = event.channelId
-      ? this.deps.memory.recentMessages(event.channelId, 20)
+    const history = event.channelId
+      ? this.deps.memory.recentMessages(event.channelId, 40)
       : [];
+    const recent = history.slice(-20);
     const focus = event.channelId ? this.deps.humanState?.getFocus(event.channelId) : null;
     const lastFollowUp =
       event.type === 'after_reply'
@@ -851,6 +950,7 @@ export class AgentService implements AgentToolPort {
           }
         : null,
     };
+    const followUpDecision = this.makeFollowUpDecision(event, settings, now, history);
     const timeZone = safeTimezone(
       profile?.timezone?.trim() || settings.participation.quietHours.timezone,
       this.deps.memory.timezone,
@@ -947,7 +1047,11 @@ export class AgentService implements AgentToolPort {
       continuation:
         event.type === 'after_reply'
           ? {
-              allowed: settings.agent.autonomy && settings.agent.followUps && !lastFollowUp,
+              allowed:
+                settings.agent.autonomy &&
+                settings.agent.followUps &&
+                !lastFollowUp &&
+                followUpDecision.allowed,
               maxExtraMessages: 1,
               lastFollowUpAt: lastFollowUp
                 ? new Date(lastFollowUp.createdAt).toISOString()
@@ -974,6 +1078,19 @@ export class AgentService implements AgentToolPort {
             }
           : undefined,
       silence,
+      followUp: {
+        allowed: followUpDecision.allowed,
+        mode: followUpDecision.mode,
+        reason: followUpDecision.reason,
+        priorAttempts: followUpDecision.priorAttempts,
+        maxAttempts: followUpDecision.maxAttempts,
+        unansweredBotMessages: followUpDecision.unansweredBotMessages,
+        openQuestion: followUpDecision.openQuestion ?? null,
+        earliestAt: followUpDecision.earliestAt
+          ? new Date(followUpDecision.earliestAt).toISOString()
+          : null,
+        notes: followUpDecision.notes,
+      },
       triggerMessageId: event.messageId ?? null,
       quoted,
       addressedToOthers: event.addressedToOthers ?? [],
@@ -1160,16 +1277,73 @@ export class AgentService implements AgentToolPort {
     return { ok: true, approvalId: approval.id, sentTo };
   }
 
+  /**
+   * Comprueba si un texto que publica el agente puede salir. Los retomes y
+   * segundos mensajes pasan por la decisión pura de `followUp`: el modelo no
+   * puede saltársela llamando a otra herramienta.
+   */
+  private guardOutgoingText(params: {
+    tool: string;
+    texts: string[];
+    channelId: string;
+    event: AgentEvent;
+    settings: ReturnType<SettingsService['get']>;
+    now: number;
+  }): { blocked: false } | { blocked: true; reason: string; message: string } {
+    const { tool, texts, channelId, event, settings, now } = params;
+    const trigger = followUpTriggerFor(event);
+    const isFollowUpTool = tool === 'send_followup';
+    const initiative = event.type === 'scheduled' || event.autonomous === true;
+    const sameChannel = channelId === event.channelId;
+    const history = this.deps.memory.recentMessages(channelId, 40);
+    const decision = this.makeFollowUpDecision(event, settings, now, history);
+    const sentThisTurn = this.textSends.get(event) ?? 0;
+    // Solo se gatea la decisión cuando el turno es iniciativa propia sobre el
+    // mismo canal donde el bot ya tiene mensajes sin contestar. Un pedido
+    // directo de un usuario o un envío a otro canal no se frena por esto.
+    const gateDecision =
+      isFollowUpTool || (initiative && sameChannel && decision.unansweredBotMessages > 0);
+
+    let reason: string | undefined;
+    let message: string | undefined;
+    if (gateDecision && sentThisTurn > 0) {
+      reason = 'already_sent_this_turn';
+      message =
+        'Ya mandaste un mensaje en este turno: no encadenes otro. Si hace falta, espera al próximo chequeo.';
+    } else if (gateDecision && !decision.allowed) {
+      reason = decision.reason;
+      const notes = decision.notes.length > 0 ? ` ${decision.notes.join(' ')}` : '';
+      message = `No mandes otro mensaje:${notes}`;
+    } else if (initiative || isFollowUpTool) {
+      for (const text of texts) {
+        const check = validateFollowUpDraft(text, history, { now });
+        if (!check.ok) {
+          reason = check.reason ?? 'draft_rejected';
+          message = check.message ?? 'Ese mensaje no aporta nada nuevo: di algo distinto o no digas nada.';
+          break;
+        }
+      }
+    }
+
+    if (!reason) return { blocked: false };
+    this.deps.metrics.counter('karakord_follow_up_blocked_total', { reason, tool });
+    this.deps.logger.debug(
+      { tool, reason, channelId, trigger, eventType: event.type },
+      'Retome bloqueado antes de enviar',
+    );
+    return {
+      blocked: true,
+      reason,
+      message: message ?? 'No mandes otro mensaje ahora.',
+    };
+  }
+
   private async runToolAction(
     action: AgentActionPlan,
     event: AgentEvent,
     settings: ReturnType<SettingsService['get']>,
     now: number,
-  ): Promise<
-    | { kind: 'read'; value: Record<string, unknown> }
-    | { kind: 'write'; sent: boolean; ok: boolean; result?: unknown; error?: string }
-    | { kind: 'none' }
-  > {
+  ): Promise<InternalOutcome> {
     const args = action.args ?? {};
     switch (action.tool) {
       case 'no_action':
@@ -2357,6 +2531,23 @@ export class AgentService implements AgentToolPort {
         if (!channel || typeof channel.send !== 'function') {
           return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
         }
+        const guard = this.guardOutgoingText({
+          tool: 'send_consecutive',
+          texts,
+          channelId: channel.id,
+          event,
+          settings,
+          now,
+        });
+        if (guard.blocked) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: guard.message,
+            blocked: true,
+          };
+        }
         const messageIds: string[] = [];
         try {
           for (const [index, text] of texts.entries()) {
@@ -2389,6 +2580,7 @@ export class AgentService implements AgentToolPort {
             result: { messageIds },
           };
         }
+        this.textSends.set(event, (this.textSends.get(event) ?? 0) + 1);
         this.deps.memory.audit({
           actor: settings.identity.name,
           action: 'agent.send_consecutive',
@@ -2425,6 +2617,23 @@ export class AgentService implements AgentToolPort {
         );
         if (!channel || typeof channel.send !== 'function') {
           return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+        }
+        const followUpGuard = this.guardOutgoingText({
+          tool: 'send_followup',
+          texts: [text],
+          channelId: channel.id,
+          event,
+          settings,
+          now,
+        });
+        if (followUpGuard.blocked) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: followUpGuard.message,
+            blocked: true,
+          };
         }
         const recent = this.deps.memory.recentMessages(channel.id, 4);
         const last = recent[recent.length - 1];
@@ -2528,6 +2737,7 @@ export class AgentService implements AgentToolPort {
           isDm: !event.guildId,
         });
         await this.deps.memory.indexText('message', sent.id, content).catch(() => undefined);
+        this.textSends.set(event, (this.textSends.get(event) ?? 0) + 1);
         this.deps.memory.audit({
           actor: settings.identity.name,
           action: 'agent.send_followup',
@@ -2572,6 +2782,23 @@ export class AgentService implements AgentToolPort {
         if (!target) {
           return { kind: 'write', sent: false, ok: false, error: 'mensaje no encontrado' };
         }
+        const replyGuard = this.guardOutgoingText({
+          tool: 'reply_message',
+          texts: [replyText],
+          channelId: channel.id,
+          event,
+          settings,
+          now,
+        });
+        if (replyGuard.blocked) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: replyGuard.message,
+            blocked: true,
+          };
+        }
         const ping = args.ping === true;
         try {
           const sent = await target.reply({
@@ -2592,6 +2819,7 @@ export class AgentService implements AgentToolPort {
             content: truncate(replyText, MAX_AGENT_TEXT),
             isDm: !event.guildId,
           });
+          this.textSends.set(event, (this.textSends.get(event) ?? 0) + 1);
           this.deps.memory.audit({
             actor: settings.identity.name,
             action: 'agent.reply_message',
@@ -2745,6 +2973,23 @@ export class AgentService implements AgentToolPort {
         }
         const channel = await this.resolveTextChannel(targetChannelId ?? event.channelId, event);
         if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+        const sendGuard = this.guardOutgoingText({
+          tool: 'send_message',
+          texts: [text],
+          channelId: channel.id,
+          event,
+          settings,
+          now,
+        });
+        if (sendGuard.blocked) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: sendGuard.message,
+            blocked: true,
+          };
+        }
         const mentionUserId = idArg(args.mentionUserId);
         let mentionId: string | undefined;
         if (mentionUserId && event.guildId) {
@@ -2774,6 +3019,7 @@ export class AgentService implements AgentToolPort {
           role: 'assistant',
           content: truncate(text, MAX_AGENT_TEXT),
         });
+        this.textSends.set(event, (this.textSends.get(event) ?? 0) + 1);
         this.deps.memory.audit({
           actor: settings.identity.name,
           action: 'agent.send_message',

@@ -32,7 +32,8 @@ import { collectPresence, formatPresenceContext } from './presence.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
 import { detectConversationMood, formatMood } from '../util/mood.js';
 import { sleep } from '../util/async.js';
-import { computeTypingMs, planResponseTurn } from '../human/rhythm.js';
+import { computeTypingMs, planResponseTurn, type TimingConfig } from '../human/rhythm.js';
+import { decideReplyShape, type ReplyShape } from '../human/replyShape.js';
 import { collectQuotedImageParts, collectRecentImageParts, enrichMessage } from './attachments.js';
 import { describeMentions, mentionAudience, requestsVoiceNoteForOther } from './mentions.js';
 import {
@@ -124,6 +125,8 @@ export interface ResponseOutcome {
   proposals: number;
   /** Herramientas de acción ejecutadas durante este turno. */
   toolsUsed?: string[];
+  /** Forma elegida para la respuesta (registro y tope de mensajes estéticos). */
+  shape?: { register: string; maxMessages: number };
 }
 
 export type ResponseVerdict = 'reply' | 'chime' | 'mention';
@@ -172,6 +175,31 @@ export interface ResponseOptions {
   inVoice?: boolean;
   /** Preguntas dirigidas al bot que quedaron sin respuesta. */
   pendingQuestions?: Array<{ author: string; text: string; at: number }>;
+  /** Dinámica viva del canal para ajustar la forma de la respuesta. */
+  dynamics?: { pressure: number; engagement: number | null; humans: number };
+}
+
+export interface RhythmShapePlan {
+  doubleText?: boolean;
+  selfCorrect?: boolean;
+}
+
+/**
+ * Compuerta pura entre el plan de ritmo y la forma decidida. El doble mensaje
+ * necesita permiso explícito de la forma y la autocorrección se descarta en
+ * registros largos o cuando el canal pide callar.
+ */
+export function applyShapeToRhythm(
+  plan: RhythmShapePlan,
+  shape: { register: string; allowDoubleText: boolean },
+  pressure?: number,
+): { doubleText: boolean; selfCorrect: boolean } {
+  const longRegister = shape.register === 'medium' || shape.register === 'long';
+  const highPressure = typeof pressure === 'number' && pressure >= 0.5;
+  return {
+    doubleText: plan.doubleText === true && shape.allowDoubleText,
+    selfCorrect: plan.selfCorrect === true && !longRegister && !highPressure,
+  };
 }
 
 export class ResponseService {
@@ -464,6 +492,34 @@ export class ResponseService {
             botName: this.deps.settings.get().identity.name,
           })
         : undefined;
+    const humanState = this.deps.humanState && personalMemoryAllowed
+      ? this.deps.humanState.summary({
+          guildId,
+          channelId,
+          userId: authorId,
+        })
+      : undefined;
+    const shape = this.computeReplyShape({
+      incoming: content,
+      isDM,
+      direct: isDM || mentionsBot || options.replyToBot === true,
+      history,
+      ...(options.dynamics ? { dynamics: options.dynamics } : {}),
+      ...(humanState ? { energy: humanState.self.energy } : {}),
+      hardMaxChars: settings.behavior.maxResponseChars,
+    });
+    this.deps.metrics.counter('karakord_reply_shape_total', { register: shape.register });
+    this.deps.logger.debug(
+      {
+        channelId,
+        register: shape.register,
+        targetChars: shape.targetChars,
+        maxMessages: shape.maxMessages,
+        allowDoubleText: shape.allowDoubleText,
+        notes: shape.notes,
+      },
+      'Forma de la respuesta',
+    );
     const messages = buildDiscordMessages({
       authorId,
       authorName,
@@ -621,14 +677,6 @@ export class ResponseService {
 
     const nativeTools =
       this.deps.tools && settings.agent.enabled ? this.deps.tools.replyTools() : [];
-    const humanState = this.deps.humanState && personalMemoryAllowed
-      ? this.deps.humanState.summary({
-          guildId,
-          channelId,
-          userId: authorId,
-        })
-      : undefined;
-
     const systemMessage = messages.find((entry) => entry.role === 'system');
     if (systemMessage) {
       systemMessage.content += `\nFecha actual: ${currentDate} (año ${currentYear}). Para datos actuales, usa el año ${currentYear} en la búsqueda y no asumas años anteriores.`;
@@ -804,6 +852,11 @@ export class ResponseService {
     if (systemMessage) {
       systemMessage.content +=
         '\nFORMATO DE RESPUESTA OBLIGATORIO: devuelve SOLO un objeto JSON válido, sin markdown ni texto fuera de él: {"text":"lo que dices","voice":false,"mention":false,"mentions":[],"reason":"breve"}. REGLA DE MENCIÓN: mention=false por defecto; escribe los nombres en texto normal. Si el usuario pide mencionar a alguien, pon sus nombres o usernames en mentions y el bot los buscará y convertirá en @. Usa mention=true solo para notificar al autor cuando sea necesario. Si el mensaje menciona a otras personas y no a ti, no es para ti: no respondas como si te hubieran llamado. REGLA DE VOZ: usa voice=true si el usuario pide mandar o probar un audio, si la conversación trata de audio o voz, o si tu propio text menciona audio, voz, escuchar, sonar o probando. Si voice=false, NO menciones audio ni voz. Cuando voice=true, text es exactamente lo que dirá el audio. Puedes separar mensajes con dos saltos de línea en text, pero usa como máximo dos mensajes y solo si el segundo aporta información nueva; nunca repitas la misma idea, el mismo remate ni el mismo chiste. El JSON debe ser válido: si tu text lleva comillas, usa comillas simples o escápalas, y no metas saltos de línea literales dentro del string. Si decides no hablar, devuelve el mismo JSON con text vacío; nunca escribas NO_REPLY ni otro token de silencio. Si el usuario dice que un audio, sticker, GIF o mensaje no llegó, no insistas en que sí lo enviaste: compruébalo con la herramienta y, si falló, dilo una sola vez con naturalidad. No afirmes que le mandaste algo a alguien si la herramienta no confirma ese destinatario.';
+    }
+
+    // La forma concreta va después de las reglas fijas para que prevalezca.
+    if (systemMessage) {
+      systemMessage.content += `\nPara este mensaje en concreto: ${shape.guidance}`;
     }
 
     if (systemMessage && nativeTools.some((tool) => tool.function.name === 'send_voice_note')) {
@@ -1447,6 +1500,7 @@ export class ResponseService {
         voiceNote: actionVoice,
         proposals: extracted.proposals.length,
         toolsUsed,
+        shape: { register: shape.register, maxMessages: shape.maxMessages },
       };
     }
     if (
@@ -1586,6 +1640,11 @@ export class ResponseService {
             allowSelfCorrect: timing.enabled,
           })
         : null;
+    const rhythmShape = applyShapeToRhythm(
+      { doubleText: rhythm?.doubleText, selfCorrect: rhythm?.selfCorrect },
+      shape,
+      options.dynamics?.pressure,
+    );
     const maxRhythmChars = Math.max(1, timing.maxBurstMessages) * 1_900;
     const splitParts = splitConsecutiveMessages(text);
     if (splitParts.length > 1) {
@@ -1617,6 +1676,10 @@ export class ResponseService {
       }
       plannedSegments.splice(0, plannedSegments.length, ...unique);
     }
+    // La forma solo recorta la partición estética; la división obligatoria de
+    // Discord (1.900 caracteres) se conserva siempre.
+    const shapeLimited = limitSegmentsToShape(plannedSegments, text, shape.maxMessages, timing);
+    plannedSegments.splice(0, plannedSegments.length, ...shapeLimited);
     const firstSegment = plannedSegments.shift() ?? {
       text: '',
       typingMs: 0,
@@ -1820,7 +1883,7 @@ export class ResponseService {
         }
       }
 
-      if (rhythm?.selfCorrect && sent && 'edit' in sent && first.trim()) {
+      if (rhythmShape.selfCorrect && sent && 'edit' in sent && first.trim()) {
         await this.maybeSelfCorrect(
           sent as unknown as Message,
           first,
@@ -1905,6 +1968,7 @@ export class ResponseService {
         voiceNote,
         proposals: extracted.proposals.length,
         toolsUsed,
+        shape: { register: shape.register, maxMessages: shape.maxMessages },
       };
     } catch (error) {
       this.deps.metrics.counter('karakord_send_errors_total', { verdict });
@@ -1919,6 +1983,43 @@ export class ResponseService {
         toolsUsed,
       };
     }
+  }
+
+  /** Calcula la forma de la respuesta a partir del turno y la dinámica. */
+  private computeReplyShape(input: {
+    incoming: string;
+    isDM: boolean;
+    direct: boolean;
+    history: ReadonlyArray<{ role: string; content: string }>;
+    dynamics?: { pressure: number; engagement: number | null; humans: number };
+    energy?: number;
+    hardMaxChars: number;
+  }): ReplyShape {
+    const humanLengths = input.history
+      .filter((entry) => entry.role === 'user')
+      .slice(-8)
+      .map((entry) => entry.content.length);
+    const botLengths = input.history
+      .filter((entry) => entry.role === 'assistant')
+      .slice(-8)
+      .map((entry) => entry.content.length);
+    return decideReplyShape({
+      incoming: input.incoming,
+      isDM: input.isDM,
+      direct: input.direct,
+      recentHumanLengths: humanLengths,
+      recentBotLengths: botLengths,
+      lastBotTurnMessages: lastBotTurnCount(input.history),
+      ...(input.dynamics
+        ? {
+            humans: input.dynamics.humans,
+            pressure: input.dynamics.pressure,
+            engagement: input.dynamics.engagement,
+          }
+        : {}),
+      ...(input.energy !== undefined ? { energy: input.energy } : {}),
+      hardMaxChars: input.hardMaxChars,
+    });
   }
 
   private readonly corrections = new Map<string, number>();
@@ -2206,6 +2307,51 @@ export class ResponseService {
     });
     return { sent: true, text: content, latencyMs: 0, messageIds: [target.id], voiceNote: false, proposals: 0 };
   }
+}
+
+/** Límite práctico de Discord por mensaje, con margen sobre los 2.000 oficiales. */
+const DISCORD_MESSAGE_LIMIT = 1_900;
+
+interface ShapeSegment {
+  text: string;
+  typingMs: number;
+  pauseAfterMs: number;
+}
+
+/** Cuántos mensajes seguidos envió el bot en su último turno. */
+function lastBotTurnCount(history: ReadonlyArray<{ role: string }>): number {
+  let count = 0;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    if (history[index]?.role === 'assistant') {
+      count += 1;
+      continue;
+    }
+    if (count > 0) break;
+  }
+  return count;
+}
+
+/**
+ * Limita la partición estética a `maxMessages` sin romper la división
+ * obligatoria de Discord: si el texto no cabe en un mensaje, se parte lo
+ * necesario aunque supere el tope de ráfaga.
+ */
+function limitSegmentsToShape(
+  segments: ShapeSegment[],
+  text: string,
+  maxMessages: number,
+  timing: TimingConfig,
+): ShapeSegment[] {
+  const limit = Math.max(1, Math.floor(maxMessages));
+  if (segments.length <= limit) return segments;
+  const chunks = splitMessage(text, DISCORD_MESSAGE_LIMIT);
+  if (chunks.length === 0) return segments;
+  const pause = Math.max(300, Number(timing.segmentPauseMs) || 650);
+  return chunks.map((chunk, index) => ({
+    text: chunk,
+    typingMs: timing.enabled ? computeTypingMs(chunk.length, timing) : 0,
+    pauseAfterMs: index < chunks.length - 1 ? pause : 0,
+  }));
 }
 
 export function splitConsecutiveMessages(text: string): string[] {

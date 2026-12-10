@@ -93,10 +93,10 @@ la redacción.
 
 | Herramienta | Uso |
 | --- | --- |
-| `send_message` | Enviar a un canal o por MD; permite mencionar |
+| `send_message` | Enviar a un canal o por MD; permite mencionar. Pasa por la decisión de retomes cuando el turno es iniciativa propia |
 | `send_consecutive` | Enviar 2–3 mensajes seguidos |
-| `send_followup` | Continuar una conversación tras la respuesta |
-| `reply_message` | Responder a un mensaje concreto |
+| `send_followup` | Continuar una conversación tras la respuesta; exige `followUp.allowed` y un borrador válido |
+| `reply_message` | Responder a un mensaje concreto; pasa por la decisión de retomes en turnos autónomos |
 | `request_dm` | Solicitar aprobación para un MD |
 | `allow_dm_contact` | Autorizar a una persona a DM (solo owner, por DM) |
 | `list_dm_contacts` | Ver contactos autorizados (owner/admin, por DM) |
@@ -124,6 +124,14 @@ permisos y delega.
 | `complete_commitment` | Cerrar un pendiente propio (o cualquiera si es admin) |
 
 Con `behavior.paused` activo el agente no ejecuta ningún turno.
+
+Las herramientas que publican texto (`send_followup`, `send_message`,
+`reply_message`, `send_consecutive`) consultan la decisión de
+`src/human/followUp.ts` antes de enviar: si el turno es una iniciativa propia
+sobre el mismo canal con mensajes sin contestar, respetan `followUp.allowed` y
+validan el borrador contra el historial (sin excusas de fallo técnico, sin
+repetir preguntas ni copiar mensajes). Un pedido directo de una persona o un
+envío a otro canal no se bloquea por esa decisión.
 
 ### Comprobar antes de afirmar
 

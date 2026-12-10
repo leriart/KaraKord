@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ResponseService, extractChannelSends, parseSelfAction, parseVoiceMarker, stripReplyDirectives } from '../src/actions/responder.js';
+import { ResponseService, applyShapeToRhythm, extractChannelSends, parseSelfAction, parseVoiceMarker, stripReplyDirectives } from '../src/actions/responder.js';
 import type { ChatRequest, ChatTool } from '../src/brain/types.js';
 import type { WebSearchPort } from '../src/actions/webSearch.js';
 import type { AgentToolPort } from '../src/agent/port.js';
@@ -945,6 +945,77 @@ describe('ResponseService', () => {
     expect(fake.sent).toHaveLength(1);
     expect(fake.sent[0]?.content).toBe('Ahí va.');
     expect(fake.sent[0]?.options.stickers).toBeUndefined();
+  });
+
+  it('inyecta la forma concreta en el prompt para un mensaje casual', async () => {
+    const { responder, brain } = build('jaja.');
+    const fake = createFakeMessage({ mentioned: true, content: 'jaja qué bueno' });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    const system = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
+    expect(system?.content).toContain('Para este mensaje en concreto:');
+    expect(system?.content).toContain('una sola línea');
+    expect(outcome.shape?.register).toBe('one_liner');
+  });
+
+  it('responde una pregunta de fondo en un solo mensaje aunque el modelo use varios párrafos', async () => {
+    const question =
+      'Últimamente pienso mucho en cómo cambia la gente con los años. No sé si será la edad ' +
+      'o las experiencias, pero noto que mis amistades y yo ya no hablamos de las mismas ' +
+      'cosas que antes. A veces me pregunto si uno se vuelve más selectivo con el tiempo. ' +
+      '¿Crees que es normal que las conversaciones se vuelvan más tranquilas?';
+    const answer =
+      'Primer párrafo con una idea central sobre el paso del tiempo y los cambios.\n\n' +
+      'Segundo párrafo que desarrolla la misma idea sin copiarla.\n\n' +
+      'Tercer párrafo que cierra con una observación breve.';
+    const { responder, brain } = build(answer);
+    const fake = createFakeMessage({ mentioned: true, content: question });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(question.length).toBeGreaterThan(220);
+    const system = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
+    expect(system?.content).toContain('un solo mensaje');
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]?.content).toContain('Primer párrafo');
+    expect(fake.sent[0]?.content).toContain('Tercer párrafo');
+    expect(outcome.shape).toMatchObject({ register: 'medium', maxMessages: 1 });
+  });
+
+  it('sigue dividiendo un texto que no cabe en un mensaje de Discord', async () => {
+    const long = Array.from({ length: 80 }, (_, i) => `linea ${i} con bastante texto`).join('\n');
+    const { responder } = build(long);
+    env.settings.update({ behavior: { longReplyThreads: false } });
+    const fake = createFakeMessage({ mentioned: true, content: 'jaja qué bueno', withThreads: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(long.length).toBeGreaterThan(2_000);
+    expect(outcome.shape?.maxMessages).toBe(1);
+    expect(fake.sent.length).toBeGreaterThan(1);
+    for (const sent of fake.sent) expect(sent.content.length).toBeLessThanOrEqual(1_900);
+  });
+
+  it('con presión alta pide recortar y bloquea doble mensaje y autocorrección', async () => {
+    const { responder, brain } = build('Vale.');
+    const fake = createFakeMessage({ mentioned: true, content: 'jaja qué bueno' });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      dynamics: { pressure: 0.6, engagement: null, humans: 3 },
+    });
+    const system = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
+    expect(system?.content).toContain('recorta');
+    expect(outcome.shape?.register).toBeDefined();
+    expect(
+      applyShapeToRhythm(
+        { doubleText: true, selfCorrect: true },
+        { register: outcome.shape?.register ?? 'short', allowDoubleText: false },
+        0.6,
+      ),
+    ).toEqual({ doubleText: false, selfCorrect: false });
+    // La forma también bloquea la autocorrección en registros largos.
+    expect(
+      applyShapeToRhythm(
+        { doubleText: true, selfCorrect: true },
+        { register: 'medium', allowDoubleText: true },
+        0.1,
+      ),
+    ).toEqual({ doubleText: true, selfCorrect: false });
   });
 });
 
