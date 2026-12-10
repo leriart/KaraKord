@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { newId } from '../util/ids.js';
 import type { Logger } from '../logger.js';
@@ -447,6 +447,20 @@ export class ImageGenerationService {
     const config = this.deps.getConfig();
     const state = await this.readState(config.outputDir);
     return state.records.find((record) => record.id === id);
+  }
+
+  /** Borra un dibujo del registro y su archivo. Devuelve false si no existe. */
+  async removeImage(id: string): Promise<boolean> {
+    return this.withState(async () => {
+      const config = this.deps.getConfig();
+      const state = await this.readState(config.outputDir);
+      const index = state.records.findIndex((record) => record.id === id);
+      if (index < 0) return false;
+      const [record] = state.records.splice(index, 1);
+      await this.writeState(config.outputDir, state);
+      if (record?.path) await rm(record.path, { force: true }).catch(() => undefined);
+      return true;
+    });
   }
 
   generate(input: ImageGenerationRequest): Promise<ImageGenerationResult> {

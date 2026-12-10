@@ -680,6 +680,24 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     }
   });
 
+  app.delete('/api/gallery/:id', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'admin');
+    if (!session) return;
+    if (!deps.image) return reply.code(404).send({ error: 'galería desactivada' });
+    const params = z.object({ id: z.string().min(1).max(80) }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: 'id inválido' });
+    if (!(await deps.image.removeImage(params.data.id))) {
+      return reply.code(404).send({ error: 'no encontrado' });
+    }
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'gallery.remove',
+      target: params.data.id,
+      ip: clientIp(request),
+    });
+    return { removed: params.data.id };
+  });
+
   // ------------------------------------------------------------- settings
   app.get('/api/settings', async (request, reply) => {
     const session = requireAuth(request, reply, auth);

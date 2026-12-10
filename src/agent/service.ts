@@ -291,6 +291,7 @@ Reglas:
 - Si necesitas el detalle de un resultado, usa read_link con su URL.
 - Puedes mandar una nota de voz por decisión propia cuando el momento lo pida (intimidad, emoción fuerte, una broma corta, algo que suene mejor hablado que escrito). No la mandes por costumbre ni en cada respuesta: si el texto basta, no la uses. En el texto hablado puedes usar etiquetas de ElevenLabs v3 como [whispers] para susurrar, [laughs], [sighs], [excited], [sad] o [nervous]; úsalas con moderación y solo cuando encajen de verdad.
 - Si te piden un audio o una nota de voz, usa send_voice_note con el texto hablado. Si es para una persona concreta, usa userId (MD) o mentionUserId (canal); si no sabes su ID, búscalo con search_server. No publiques el audio en el canal como si fuera un MD ni afirmes que le llegó a alguien si deliveredVia no lo confirma. No digas que mandaste un audio si la herramienta no devolvió ok=true.
+- Cuando te pregunten por tus dibujos o cuál te gusta más, míralos con my_drawings antes de contestar: no inventes cuáles tienes ni cuándo los hiciste. Para mandar uno guardado usa send_image con su id; no lo generes otra vez.
 - Si te piden un sticker, GIF o meme, o si tu última respuesta prometió enviarlo, usa send_media con el recurso real. No vuelvas a prometerlo sin enviarlo. Para stickers usa kind="sticker" con un id de availableStickers; para memes, una plantilla de availableMemeTemplates; para GIFs, una query.
 - Para reaccionar usa react. Por defecto reacciona al mensaje actual. Si usas un emoji personalizado, copia el mention exacto de availableEmojis; no inventes IDs.
 - Para voz usa voice_join/voice_speak/voice_listen/voice_leave solo cuando se refiera a un canal de voz. Las notas de voz del chat de texto se mandan con send_voice_note. Si no estás conectado, voice_speak puede entrar al canal del usuario. Para música local usa voice_play; para sonidos del servidor, voice_soundboard. Usa availableVoiceChannels y voice_status para decidir. No digas que hablas o escuchas si voiceStatus.connected es false.
@@ -889,9 +890,14 @@ export class AgentService implements AgentToolPort {
     }
     if (name === 'send_media') return settings.agent.allowMedia;
     if (name === 'forward_files') return settings.agent.allowMedia;
-    if (name === 'draw_image' || name === 'send_image') {
-      // Disponibles solo con generación encendida.
+    if (name === 'draw_image') {
+      // Disponible solo con generación encendida.
       return Boolean(this.deps.image) && settings.humanity.actions.imageGeneration;
+    }
+    if (name === 'my_drawings' || name === 'send_image') {
+      // Consultar y reenviar dibujos no gasta generación: basta con que exista
+      // el servicio de dibujos.
+      return Boolean(this.deps.image) && settings.agent.allowMedia;
     }
     if (name === 'send_followup') return settings.agent.followUps;
     if (name === 'set_reminder') return Boolean(this.deps.reminders);
@@ -4090,6 +4096,88 @@ export class AgentService implements AgentToolPort {
           ok: false,
           error: 'tipo de medio no válido; usa sticker, gif o meme',
         };
+      }
+      case 'my_drawings': {
+        if (!this.deps.image) {
+          return { kind: 'read', value: { drawings: [], error: 'la generación de dibujos no está disponible' } };
+        }
+        const rawLimit = Number(args.limit);
+        const count = Number.isFinite(rawLimit) ? Math.min(40, Math.max(1, Math.round(rawLimit))) : 10;
+        const records = await this.deps.image.gallery(count);
+        return {
+          kind: 'read',
+          value: {
+            drawings: records.map((record) => ({
+              id: record.id,
+              prompt: truncate(record.prompt, 160),
+              model: record.model,
+              at: new Date(record.createdAt).toISOString(),
+              corrections: record.corrections,
+              ...(record.guildId ? { guildId: record.guildId } : {}),
+            })),
+          },
+        };
+      }
+      case 'send_image': {
+        if (!settings.agent.allowMedia) {
+          return { kind: 'write', sent: false, ok: false, error: 'medios desactivados' };
+        }
+        if (!this.deps.image) {
+          return { kind: 'write', sent: false, ok: false, error: 'la generación de dibujos no está disponible' };
+        }
+        const id = stringArg(args.id);
+        if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta id del dibujo' };
+        const record = await this.deps.image.findImage(id);
+        if (!record) {
+          return { kind: 'write', sent: false, ok: false, error: 'no encontré ese dibujo; usa my_drawings para ver los ids' };
+        }
+        const caption = truncate(stringArg(args.caption) ?? '', 400);
+        const attachment = new AttachmentBuilder(record.path, { name: 'dibujo.png' });
+        const payload = { content: caption, files: [attachment] };
+        const dmTargetId = idArg(args.userId);
+        try {
+          if (dmTargetId && this.deps.client) {
+            if (!isDmAllowed(settings.access, dmTargetId)) {
+              return { kind: 'write', sent: false, ok: false, error: 'no tengo permiso de MD con esa persona' };
+            }
+            const user = await this.deps.client.users.fetch(dmTargetId).catch(() => null);
+            if (!user) return { kind: 'write', sent: false, ok: false, error: 'no encontré a esa persona' };
+            const sentDm = await user.send(payload);
+            return {
+              kind: 'write',
+              sent: true,
+              ok: true,
+              result: { messageId: sentDm.id, deliveredVia: 'dm', deliveredTo: { id: dmTargetId } },
+            };
+          }
+          const channelId = stringArg(args.channelId) ?? event.channelId;
+          if (!channelId || !this.deps.client) {
+            return { kind: 'write', sent: false, ok: false, error: 'no sé dónde enviarlo' };
+          }
+          const channel = await this.deps.client.channels.fetch(channelId).catch(() => null);
+          if (!channel || !('send' in channel)) {
+            return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+          }
+          const mentionId = idArg(args.mentionUserId);
+          const sentChannel = await channel.send({
+            ...payload,
+            ...(mentionId ? { content: `<@${mentionId}> ${caption}`.trim() } : {}),
+            allowedMentions: { parse: mentionId ? ['users'] : [] },
+          });
+          return {
+            kind: 'write',
+            sent: true,
+            ok: true,
+            result: { messageId: sentChannel.id, deliveredVia: 'channel' },
+          };
+        } catch (error) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: error instanceof Error ? error.message : 'no se pudo enviar el dibujo',
+          };
+        }
       }
       case 'send_voice_note': {
         if (!settings.agent.allowMedia) {

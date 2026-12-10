@@ -1190,6 +1190,7 @@ async function renderGallery(main) {
               </div>
               <div class="gallery-actions">
                 <button class="btn small ghost" data-copy="${esc(item.id)}">Copiar prompt</button>
+                ${state.user?.role === 'owner' || state.user?.role === 'admin' ? `<button class="btn small ghost danger" data-delete="${esc(item.id)}">Borrar</button>` : ''}
                 ${item.corrections > 0 ? `<span class="badge">corrección ${item.corrections}</span>` : ''}
               </div>
             </figcaption>
@@ -1220,6 +1221,23 @@ async function renderGallery(main) {
         setTimeout(() => { button.textContent = 'Copiar prompt'; }, 1600);
       } catch {
         button.textContent = 'No se pudo copiar';
+      }
+    });
+  });
+
+  main.querySelectorAll('[data-delete]').forEach((button) => {
+    button.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const id = button.getAttribute('data-delete');
+      if (!id || !confirm('¿Borrar este dibujo? Se elimina también el archivo.')) return;
+      button.disabled = true;
+      try {
+        await api(`/api/gallery/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        await renderGallery(main);
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = 'No se pudo borrar';
+        console.error(error);
       }
     });
   });
