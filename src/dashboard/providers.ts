@@ -92,7 +92,7 @@ interface ProvidersResponse {
 interface ModelView {
   id: string;
   name: string;
-  kind: 'chat' | 'image';
+  kind: 'chat' | 'image' | 'audio';
   vision?: boolean;
   reasoning?: boolean;
   tools?: boolean;

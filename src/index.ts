@@ -298,15 +298,19 @@ async function main(): Promise<void> {
     ],
   });
 
+  // La clave de ElevenLabs puede venir del dashboard (Modelos) o del .env.
+  const elevenLabsKey = (): string | undefined =>
+    secrets.get('provider.elevenlabs.apiKey') ?? config.tts.elevenLabsApiKey;
   const tts = new TtsService({
     getConfig: () => ({
       ...config.tts,
+      elevenLabsApiKey: elevenLabsKey(),
       maxChars: settings.get().voice.maxChars,
     }),
     logger,
   });
   const stt = new SttService({
-    getConfig: () => config.stt,
+    getConfig: () => ({ ...config.stt, elevenLabsApiKey: elevenLabsKey() }),
     logger,
     ffmpegBin: config.voice.ffmpeg,
   });

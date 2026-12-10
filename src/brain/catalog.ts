@@ -6,7 +6,7 @@
 // Actualiza con `tsx scripts/update-model-catalog.ts` cuando cambie el upstream.
 
 export type ProviderApi = 'openai-compatible' | 'anthropic' | 'openclaw' | 'copilot';
-export type ModelKind = 'chat' | 'image';
+export type ModelKind = 'chat' | 'image' | 'audio';
 
 export interface ModelProvider {
   id: string;
@@ -43,6 +43,7 @@ export const MODEL_PROVIDERS: ModelProvider[] = [
   { id: 'xai', name: 'xAI', api: 'openai-compatible', baseUrl: 'https://api.x.ai/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://console.x.ai' },
   { id: 'mistral', name: 'Mistral', api: 'openai-compatible', baseUrl: 'https://api.mistral.ai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://console.mistral.ai/api-keys' },
   { id: 'groq', name: 'Groq', api: 'openai-compatible', baseUrl: 'https://api.groq.com/openai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://console.groq.com/keys' },
+  { id: 'elevenlabs', name: 'ElevenLabs', api: 'openai-compatible', baseUrl: 'https://api.elevenlabs.io', auth: 'apiKey', kinds: ['audio'], docsUrl: 'https://elevenlabs.io/app/settings/api-keys', notes: 'Solo voz: TTS, STT y música. No genera imágenes.' },
   { id: 'abacus', name: 'Abacus.AI (RouteLLM)', api: 'openai-compatible', baseUrl: 'https://routellm.abacus.ai/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://abacus.ai/help/api', notes: 'Un solo endpoint para modelos de varios laboratorios; `route-llm` elige el modelo por ti. Las imágenes se piden por chat.' },
   { id: 'openrouter', name: 'OpenRouter', api: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://openrouter.ai/keys' },
   { id: 'together', name: 'Together AI', api: 'openai-compatible', baseUrl: 'https://api.together.ai/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://api.together.ai/settings/api-keys', notes: 'También acepta https://api.together.xyz/v1 como alias.' },
