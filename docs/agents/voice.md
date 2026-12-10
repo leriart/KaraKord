@@ -53,6 +53,7 @@ Texto (responder/agente)
 | `src/voice/echo.ts` | Detección de eco |
 | `src/voice/sileroVad.ts` / `smartTurn.ts` | VAD local y fin de turno semántico |
 | `src/config.ts` | Variables `KARAKORD_VOICE_*`, `KARAKORD_TTS_*`, `KARAKORD_STT_*` |
+| `src/memory/consent.ts` | Detección pura de revocaciones de memoria compartida con texto y voz |
 
 ## Proveedores
 
@@ -98,7 +99,7 @@ por lotes.
 ### Entrar y hablar
 
 1. El agente llama `voice_join` o `voice_speak`; `VoiceManager.join()` verifica
-   settings, permisos de Discord y canal.
+   settings, allowlist de guilds, permisos de Discord y canal.
 2. Se crea la conexión, el player y la sesión con timeline, contadores y timers
    de idle/sesión máxima.
 3. `speakText()` sintetiza con TTS o `speakStreamed()` va sintetizando por
@@ -117,7 +118,24 @@ por lotes.
 5. `planVoiceFloor()` decide `speak`, `wait` o `skip` según silencio, hablantes,
    muletillas y turnos recientes.
 6. Si hay turno, se arma panorama (timeline + MD), se llama al cerebro y se
-   habla; si no, se descarta.
+   habla; si no, se descarta. Una transcripción que llega más de 8 s después
+   del fin del habla se guarda como contexto pero no genera respuesta hablada.
+
+### Memoria y consentimiento en voz
+
+- La revocación (`memoryRevocationRequested`, `src/memory/consent.ts`) se aplica
+  con los mismos patrones que en texto: el turno que pide «no me guardes» u
+  «olvídame» no se guarda ni extrae hechos y se retira el consentimiento. En voz
+  no se borra lo ya guardado, porque una transcripción puede equivocarse y el
+  borrado es irreversible: se pide por texto o por MD.
+- Sin consentimiento (`canRemember`) no se recuperan ni inyectan recuerdos
+  personales, hechos ni perfil de esa persona en el prompt.
+- Un MD solo aporta texto al panorama cuando hay una sola persona en la
+  llamada. En grupo se pasa `maxDirectMessages: 0` y no se invita al modelo a
+  comentar el privado.
+- Los canales de texto que se resumen a mitad de llamada solo entran si todos
+  los humanos presentes pueden verlos (`ViewChannel`); si el canal o sus
+  permisos no se resuelven, se excluyen.
 
 ### Barge-in
 
@@ -133,13 +151,15 @@ por lotes.
 ### Llamadas multi-hablante
 
 - La timeline guarda hasta 100 turnos con hablante, texto, inicio y fin.
-- Se incluyen hasta 30 MD recientes de personas presentes.
+- La timeline conserva hasta 30 MD recientes, pero el prompt solo lleva su
+  contenido en llamada 1:1; en grupo se omiten.
 - El bot espera `KARAKORD_VOICE_TURN_QUIET_MS` (900 ms) de silencio antes de
   tomar la palabra.
 - En grupo espera mención o `KARAKORD_VOICE_RESPOND_TO_ALL=true`; en 1:1
   responde sin que lo nombren.
 - Las muletillas (“mmm”, “ajá”, “ok”) no cuentan como turno salvo que lo llamen.
-- Cada turno válido se guarda e indexa, no solo los dirigidos al bot.
+- Cada turno válido con consentimiento se guarda e indexa, no solo los
+  dirigidos al bot.
 
 ### MD → VC
 
@@ -209,8 +229,20 @@ Con `KARAKORD_STT_PROVIDER=elevenlabs` (`src/voice/stt.ts`):
 
 - **La voz es opcional.** Si está apagada, las herramientas fallan con un error
   claro, no fingen éxito.
+- **Un solo join por guild.** Los joins concurrentes se serializan y reutilizan
+  la sesión/conexión existente; los callbacks de una conexión vieja solo
+  destruyen esa conexión, nunca la sesión nueva.
+- **Solo se entra a guilds permitidos.** `join` y el auto-join respetan
+  `isGuildAllowed` (allowlist de servidores).
 - **Solo un audio a la vez por guild.** La cola de habla serializa.
-- **No se lee un MD en voz alta.** Solo un aviso genérico si corresponde.
+- **No se lee un MD en voz alta.** Solo un aviso genérico si corresponde, y solo
+  con una persona en la llamada; en grupo el contenido privado no entra al
+  panorama.
+- **La memoria respeta el consentimiento.** Sin `canRemember` no hay recall ni
+  hechos; «no me guardes» u «olvídame» no guarda el turno y retira el consentimiento.
+- **El horario silencioso también aplica a voz.** Auto-join, saludo proactivo y
+  romper silencio se callan en `participation.quietHours`; un turno directo o un
+  join pedido explícitamente sí se atienden.
 - **No se responde a cada muletilla.** El turno exige mención, 1:1 o
   `respondToAll`.
 - **El auto-join requiere consentimiento.** Solo ocurre con
@@ -221,13 +253,15 @@ Con `KARAKORD_STT_PROVIDER=elevenlabs` (`src/voice/stt.ts`):
 - **El texto TTS se sanea.** Se eliminan directivas, `NO_REPLY`, markdown y
   caracteres que rompen la síntesis.
 - **El barge-in tiene margen.** No se corta por ruido corto.
+- **La reproducción en llamada no mide audio por trozo.** `skipWaveform` evita
+  ffprobe/waveform en el TTS de llamada; las notas de voz conservan el análisis.
 
 ## Comandos de verificación
 
 ```bash
 npm run typecheck
 npm run voice:check
-npx vitest run test/voice.test.ts test/voice-manager-bridge.test.ts test/voice-turn-taking.test.ts test/voice-timeline.test.ts test/voice-dm-bridge.test.ts test/voice-streaming-stt.test.ts
+npx vitest run test/voice*.test.ts
 ```
 
 `npm run voice:check` comprueba binarios, modelos, ffmpeg/ffprobe y carpetas. Si

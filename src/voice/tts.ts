@@ -43,6 +43,12 @@ export interface SynthesizeOptions {
    * insertar pausas). Por defecto se aplica prosodia.
    */
   prosody?: boolean;
+  /**
+   * En llamadas no hace falta medir duración ni waveform de cada trozo: ambas
+   * cosas invocan ffprobe/ffmpeg y suman latencia. Las notas de voz siguen con
+   * el comportamiento actual (por defecto `false`).
+   */
+  skipWaveform?: boolean;
 }
 
 interface EdgeProsody {
@@ -51,7 +57,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '19';
+const TTS_PIPELINE_VERSION = '20';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 /** Supertonic no acepta velocidades menores a 0.7. */
@@ -94,16 +100,17 @@ export class TtsService {
       config.provider === 'elevenlabs' ? config.elevenLabsVoiceId ?? voice : voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voiceIdentity}|${options.speed ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.elevenLabsLanguage ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voiceIdentity}|${options.speed ?? ''}|${config.httpUrl ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.piperModel ?? ''}|${config.piperSpeaker ?? ''}|${config.piperBin ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.elevenLabsLanguage ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
     await mkdir(this.cacheDir, { recursive: true });
+    const skipWaveform = options.skipWaveform === true;
 
     if (await exists(target)) {
       if (await isValidOgg(target)) {
-        const durationMs = await this.durationMs(target, config.ffprobe);
-        const waveform = await this.waveform(target, config.ffmpeg);
+        const durationMs = skipWaveform ? 0 : await this.durationMs(target, config.ffprobe);
+        const waveform = skipWaveform ? undefined : await this.waveform(target, config.ffmpeg);
         return { path: target, durationMs, voiceMessage: true, provider: config.provider, cached: true, waveform };
       }
       // Una síntesis interrumpida pudo dejar un .ogg parcial. No se sirve.
@@ -185,8 +192,8 @@ export class TtsService {
 
       // El rename es atómico: nadie ve un archivo a medio escribir.
       await rename(outputPath, target);
-      const durationMs = await this.durationMs(target, config.ffprobe);
-      const waveform = await this.waveform(target, config.ffmpeg);
+      const durationMs = skipWaveform ? 0 : await this.durationMs(target, config.ffprobe);
+      const waveform = skipWaveform ? undefined : await this.waveform(target, config.ffmpeg);
       await writeFile(
         metaPath,
         JSON.stringify({
