@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { Client, GatewayIntentBits, Partials } from 'discord.js';
 import { assertRuntimeConfig, config } from './config.js';
 import { logger } from './logger.js';
@@ -952,6 +953,19 @@ async function main(): Promise<void> {
     if (job.autoDeliver && job.status === 'done' && job.result) {
       const result = job.result;
       const target = job.guildId ? `channel:${job.channelId}` : `dm:${job.requestedBy}`;
+      // Un dibujo plano (negro/blanco) suele ser un placeholder censurado.
+      try {
+        if (statSync(result.path).size < 12_000) {
+          logger.warn(
+            { jobId: job.id, imageId: result.id, bytes: statSync(result.path).size },
+            'Dibujo descartado: imagen vacía o censurada',
+          );
+          imageGeneration?.releaseDelivery(result.id, target);
+          return;
+        }
+      } catch {
+        // si no se puede leer el archivo, se deja que el envío falle con su error
+      }
       void (async () => {
         try {
           if (job.guildId && settings.get().access.mediaBlockedGuilds.includes(job.guildId)) {

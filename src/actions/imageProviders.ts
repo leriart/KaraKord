@@ -317,7 +317,7 @@ async function generateHordeImage(
         );
       }
       const image = await downloadImage(img, 60_000);
-      if (image.data.length < 1_500) {
+      if (image.data.length < 12_000) {
         throw new ImageProviderError('AI Horde devolvió una imagen vacía');
       }
       return { mime: image.mime, data: image.data, model: target.model };
