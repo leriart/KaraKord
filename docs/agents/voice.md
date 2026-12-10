@@ -119,7 +119,12 @@ por lotes.
    muletillas y turnos recientes.
 6. Si hay turno, se arma panorama (timeline + MD), se llama al cerebro y se
    habla; si no, se descarta. Una transcripción que llega más de 8 s después
-   del fin del habla se guarda como contexto pero no genera respuesta hablada.
+   del fin del habla se guarda como contexto pero no genera respuesta hablada
+   si el turno no iba dirigido al bot (un comentario espontáneo que ya perdió
+   el momento). Si el turno sí va dirigido (lo nombran, le responden o es una
+   llamada 1:1), el margen es de 45 s para absorber el STT por lotes de una
+   frase larga; pasado ese margen tampoco se responde. En ambos casos la
+   transcripción se guarda si hay consentimiento.
 
 ### Memoria y consentimiento en voz
 
@@ -135,7 +140,14 @@ por lotes.
   comentar el privado.
 - Los canales de texto que se resumen a mitad de llamada solo entran si todos
   los humanos presentes pueden verlos (`ViewChannel`); si el canal o sus
-  permisos no se resuelven, se excluyen.
+  permisos no se resuelven, se excluyen. La misma audiencia se pasa como
+  `visibleChannelIds` a `buildPersonalContext`, así que el contexto personal
+  solo cita canales que todos los presentes ven (con una sola persona, los que
+  esa persona ve) y excluye los canales con política `off`. Si no se pueden
+  resolver el guild o los presentes, no se pasa nada y queda el valor por
+  defecto seguro: solo el canal actual.
+- La transcripción de un turno no dirigido que llega después de 8 s se guarda
+  como contexto pero no se responde; un turno dirigido conserva 45 s de margen.
 
 ### Barge-in
 

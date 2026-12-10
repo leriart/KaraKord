@@ -27,6 +27,10 @@ function buildManager(options: {
     deleteFact: vi.fn(),
     recentMessages: vi.fn(() => []),
     recentGuildMessages: vi.fn(() => []),
+    listChannels: vi.fn(() => []),
+    recordMessage: vi.fn(),
+    indexText: vi.fn(async () => undefined),
+    saveFacts: vi.fn(async () => undefined),
     deleteMessage: vi.fn(),
     audit: vi.fn(),
     listGlobalFacts: vi.fn(() => []),
@@ -206,6 +210,7 @@ describe('consentimiento de memoria en voz', () => {
           [
             'visible',
             {
+              id: 'visible',
               type: ChannelType.GuildText,
               name: 'visible',
               permissionsFor: () => canView,
@@ -214,6 +219,7 @@ describe('consentimiento de memoria en voz', () => {
           [
             'private',
             {
+              id: 'private',
               type: ChannelType.GuildText,
               name: 'private',
               permissionsFor: (member: { id: string }) =>
@@ -235,6 +241,139 @@ describe('consentimiento de memoria en voz', () => {
     expect(context).toContain('mensaje visible');
     expect(context).not.toContain('secreto de canal privado');
     expect(context).not.toContain('canal sin resolver');
+  });
+
+  it('con una sola persona usa los canales de texto que esa persona ve', () => {
+    const { manager, memory } = buildManager();
+    memory.listChannels = vi.fn(() => [{ id: 'off-topic', policy: 'off' }]);
+    const canView = { has: (flag: bigint) => flag === PermissionFlagsBits.ViewChannel };
+    const cannotView = { has: () => false };
+    const guild = {
+      id: 'g1',
+      roles: { everyone: { id: 'everyone' } },
+      voiceStates: {
+        cache: new Map([
+          ['u1', { id: 'u1', channelId: 'c1', member: { id: 'u1', user: { bot: false } } }],
+        ]),
+      },
+      members: { cache: new Map() },
+      channels: {
+        cache: new Map<string, unknown>([
+          ['solo-ana', { id: 'solo-ana', isTextBased: () => true, permissionsFor: () => canView }],
+          ['ajeno', { id: 'ajeno', isTextBased: () => true, permissionsFor: () => cannotView }],
+          ['off-topic', { id: 'off-topic', isTextBased: () => true, permissionsFor: () => canView }],
+        ]),
+      },
+    };
+    const deps = (
+      manager as unknown as { deps: { client: { guilds: { cache: Map<string, unknown> } } } }
+    ).deps;
+    deps.client.guilds.cache.set('g1', guild);
+    const session = { guildId: 'g1', channelId: 'c1' };
+    const visible = (
+      manager as unknown as {
+        textChannelsVisibleToPresentHumans: (
+          session: unknown,
+          guild: unknown,
+          humans: unknown[],
+        ) => Set<string> | undefined;
+      }
+    ).textChannelsVisibleToPresentHumans(session, guild, [{ id: 'u1', user: { bot: false } }]);
+    expect(visible?.has('c1')).toBe(true);
+    expect(visible?.has('solo-ana')).toBe(true);
+    expect(visible?.has('ajeno')).toBe(false);
+    expect(visible?.has('off-topic')).toBe(false);
+  });
+
+  describe('persistencia real del turno', () => {
+    function voiceSession() {
+      const recordTurn = vi.fn();
+      return {
+        session: { guildId: 'g1', channelId: 'c1', timeline: { recordTurn } },
+        recordTurn,
+      };
+    }
+    const turn = (query: string) => ({
+      turnId: 'voice_user_u1_1000',
+      userId: 'u1',
+      authorName: 'Ana',
+      query,
+      text: query,
+      startedAt: 0,
+      endedAt: 1_000,
+      addressed: true,
+      kind: 'statement',
+    });
+
+    it('con consentimiento guarda, indexa y extrae hechos', () => {
+      const social = { canRemember: vi.fn(() => true) };
+      const { manager, memory } = buildManager({ social });
+      const { session, recordTurn } = voiceSession();
+      const result = (
+        manager as unknown as {
+          persistVoiceTurn: (session: unknown, turn: unknown) => {
+            canRemember: boolean;
+            memoryRevoked: boolean;
+          };
+        }
+      ).persistVoiceTurn(session, turn('me llamo Ana'));
+
+      expect(result).toEqual({ canRemember: true, memoryRevoked: false });
+      expect(recordTurn).toHaveBeenCalledTimes(1);
+      expect(memory.recordMessage).toHaveBeenCalledTimes(1);
+      expect(memory.indexText).toHaveBeenCalledWith(
+        'message',
+        'voice_user_u1_1000',
+        '[voz] me llamo Ana',
+      );
+      expect(memory.saveFacts).toHaveBeenCalled();
+    });
+
+    it('sin consentimiento no guarda ni extrae hechos', () => {
+      const social = { canRemember: vi.fn(() => false) };
+      const { manager, memory } = buildManager({ social });
+      const { session, recordTurn } = voiceSession();
+      const result = (
+        manager as unknown as {
+          persistVoiceTurn: (session: unknown, turn: unknown) => {
+            canRemember: boolean;
+            memoryRevoked: boolean;
+          };
+        }
+      ).persistVoiceTurn(session, turn('me llamo Ana'));
+
+      expect(result).toEqual({ canRemember: false, memoryRevoked: false });
+      // La timeline de la llamada sí se mantiene para seguir el contexto.
+      expect(recordTurn).toHaveBeenCalledTimes(1);
+      expect(memory.recordMessage).not.toHaveBeenCalled();
+      expect(memory.indexText).not.toHaveBeenCalled();
+      expect(memory.saveFacts).not.toHaveBeenCalled();
+    });
+
+    it('la revocación retira el consentimiento y no guarda el turno', () => {
+      const social = { canRemember: vi.fn(() => true), upsertProfile: vi.fn() };
+      const { manager, memory } = buildManager({ social });
+      const { session, recordTurn } = voiceSession();
+      const result = (
+        manager as unknown as {
+          persistVoiceTurn: (session: unknown, turn: unknown) => {
+            canRemember: boolean;
+            memoryRevoked: boolean;
+          };
+        }
+      ).persistVoiceTurn(session, turn('no me guardes esto'));
+
+      expect(result).toEqual({ canRemember: false, memoryRevoked: true });
+      expect(social.upsertProfile).toHaveBeenCalledWith({
+        userId: 'u1',
+        guildId: 'g1',
+        memoryConsent: false,
+      });
+      expect(recordTurn).not.toHaveBeenCalled();
+      expect(memory.recordMessage).not.toHaveBeenCalled();
+      expect(memory.indexText).not.toHaveBeenCalled();
+      expect(memory.saveFacts).not.toHaveBeenCalled();
+    });
   });
 
   it('no muestra MD en el panorama si se pide cero', () => {

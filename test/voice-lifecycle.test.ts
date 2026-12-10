@@ -274,10 +274,15 @@ describe('políticas puras de voz', () => {
     );
   });
 
-  it('solo descarta transcripciones realmente tardías', () => {
+  it('solo descarta transcripciones realmente tardías según si van dirigidas', () => {
     const endedAt = 1_000;
-    expect(isLateVoiceTranscript(endedAt, endedAt + 8_000)).toBe(false);
-    expect(isLateVoiceTranscript(endedAt, endedAt + 8_500)).toBe(true);
+    // Turno no dirigido: el comentario espontáneo pierde el momento a los 8 s.
+    expect(isLateVoiceTranscript(endedAt, endedAt + 8_000, false)).toBe(false);
+    expect(isLateVoiceTranscript(endedAt, endedAt + 8_500, false)).toBe(true);
+    // Turno dirigido al bot: conserva un margen amplio para el STT por lotes.
+    expect(isLateVoiceTranscript(endedAt, endedAt + 8_500, true)).toBe(false);
+    expect(isLateVoiceTranscript(endedAt, endedAt + 44_000, true)).toBe(false);
+    expect(isLateVoiceTranscript(endedAt, endedAt + 45_500, true)).toBe(true);
     expect(isLateVoiceTranscript(endedAt, Number.NaN)).toBe(false);
   });
 

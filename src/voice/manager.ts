@@ -1,7 +1,14 @@
 import { createRequire } from 'node:module';
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ChannelType, PermissionFlagsBits, type Client, type Guild } from 'discord.js';
+import {
+  ChannelType,
+  PermissionFlagsBits,
+  type Client,
+  type Guild,
+  type GuildBasedChannel,
+  type GuildMember,
+} from 'discord.js';
 import {
   AudioPlayerStatus,
   EndBehaviorType,
@@ -38,6 +45,7 @@ import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService, RuntimeSettings } from '../settings/service.js';
 import { isDmAllowed, isGuildAllowed } from '../security/access.js';
+import { offPolicyChannelIds } from '../security/visibility.js';
 import { dayKey, isQuietNow, newId } from '../util/ids.js';
 import { detectConversationMood, formatMood } from '../util/mood.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
@@ -115,18 +123,26 @@ const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
 /**
  * Una transcripción que llega demasiado tarde ya no contesta a una frase que
  * terminó hace rato: se guarda para contexto, pero no se habla encima de la
- * conversación actual.
+ * conversación actual. Para un turno dirigido al bot (lo nombran, le responden
+ * o es una llamada 1:1) el margen es mucho mayor: el STT por lotes y una frase
+ * larga pueden tardar, y antes sí se respondía. Pasado ese margen tampoco se
+ * contesta.
  */
 export const VOICE_LATE_TRANSCRIPT_MS = 8_000;
+export const VOICE_LATE_DIRECTED_TRANSCRIPT_MS = 45_000;
 
 /** true si el turno terminó hace tanto que responder sonaría fuera de lugar. */
 export function isLateVoiceTranscript(
   endedAt: number,
   now: number,
-  maxMs = VOICE_LATE_TRANSCRIPT_MS,
+  directed = false,
+  maxMs?: number,
 ): boolean {
   if (!Number.isFinite(endedAt) || !Number.isFinite(now)) return false;
-  return now - endedAt > maxMs;
+  const limit =
+    maxMs ??
+    (directed ? VOICE_LATE_DIRECTED_TRANSCRIPT_MS : VOICE_LATE_TRANSCRIPT_MS);
+  return now - endedAt > limit;
 }
 
 /**
@@ -2103,6 +2119,91 @@ export class VoiceManager {
     }
   }
 
+  /**
+   * Tramo de persistencia de un turno de voz. Aplica la revocación y el
+   * consentimiento, registra la timeline de la llamada y solo guarda mensaje,
+   * índice y hechos si hay consentimiento. Devuelve el consentimiento para que
+   * el resto del turno no recupere recuerdos personales cuando no corresponde.
+   */
+  private persistVoiceTurn(
+    session: VoiceSession,
+    turn: {
+      turnId: string;
+      userId: string;
+      authorName: string;
+      query: string;
+      text: string;
+      startedAt: number;
+      endedAt: number;
+      addressed: boolean;
+      kind: string;
+    },
+  ): { canRemember: boolean; memoryRevoked: boolean } {
+    // «No me guardes» también aplica a la voz: se retira el consentimiento y
+    // este turno no entra ni a memoria ni a hechos.
+    const memoryRevoked = memoryRevocationRequested(turn.query);
+    if (memoryRevoked) this.revokeVoiceMemory(session, turn.userId);
+    // Sin consentimiento tampoco se persiste la transcripción; la timeline en
+    // memoria sirve solo para seguir esta llamada.
+    const canRemember = voiceTurnAllowedInMemory({
+      revoked: memoryRevoked,
+      canRemember:
+        !this.deps.social ||
+        this.deps.social.canRemember(turn.userId, session.guildId),
+    });
+    if (!memoryRevoked) {
+      session.timeline.recordTurn({
+        id: turn.turnId,
+        speakerId: turn.userId,
+        speakerName: turn.authorName,
+        text: turn.text,
+        startedAt: turn.startedAt,
+        endedAt: turn.endedAt,
+        addressed: turn.addressed,
+        kind: turn.kind,
+      });
+    }
+    if (!canRemember) return { canRemember, memoryRevoked };
+    this.deps.memory.recordMessage({
+      id: turn.turnId,
+      channelId: session.channelId,
+      guildId: session.guildId,
+      userId: turn.userId,
+      authorName: turn.authorName,
+      role: 'user',
+      content: `[voz] ${turn.query}`,
+      surface: 'voice',
+      createdAt: turn.endedAt,
+    });
+    void this.deps.memory
+      .indexText('message', turn.turnId, `[voz] ${turn.query}`)
+      .catch((error: unknown) =>
+        this.deps.logger.debug(
+          { err: error, userId: turn.userId },
+          'No se pudo indexar el turno de voz',
+        ),
+      );
+    if (turn.query.trim().length > 0) {
+      const extracted = extractFacts(turn.query);
+      if (extracted.length > 0) {
+        void this.deps.memory
+          .saveFacts(turn.userId, extracted, {
+            scope: 'guild',
+            channelId: session.channelId,
+            source: 'rule',
+            subjectName: turn.authorName,
+          })
+          .catch((error: unknown) =>
+            this.deps.logger.debug(
+              { err: error, userId: turn.userId },
+              'No se pudieron guardar hechos de voz',
+            ),
+          );
+      }
+    }
+    return { canRemember, memoryRevoked };
+  }
+
   private async processUtterance(
     session: VoiceSession,
     userId: string,
@@ -2332,17 +2433,6 @@ export class VoiceManager {
         (await guild?.members.fetch(userId).catch(() => null));
       const authorName = member?.displayName ?? member?.user?.username ?? userId;
 
-      // «No me guardes» también aplica a la voz: se retira el consentimiento
-      // y este turno no entra ni a memoria ni a hechos.
-      const memoryRevoked = memoryRevocationRequested(query);
-      if (memoryRevoked) this.revokeVoiceMemory(session, userId);
-      // Sin consentimiento tampoco se persiste la transcripción; la timeline
-      // en memoria sirve solo para seguir esta llamada.
-      const canRemember = voiceTurnAllowedInMemory({
-        revoked: memoryRevoked,
-        canRemember: !this.deps.social || this.deps.social.canRemember(userId, session.guildId),
-      });
-
       // Todo turno válido entra a la línea de tiempo, incluso si no va dirigido
       // a KaraKord: así puede entender conversaciones de varias personas.
       // Lo que el reconocedor oyó además de palabras: risas, o varias voces
@@ -2353,60 +2443,30 @@ export class VoiceManager {
       ];
       const turnId = `voice_user_${userId}_${timing.endedAt}`;
       const turnText = heard.length > 0 ? `${query} [${heard.join(', ')}]` : query;
-      if (!memoryRevoked) {
-        session.timeline.recordTurn({
-          id: turnId,
-          speakerId: userId,
-          speakerName: authorName,
-          text: turnText,
-          startedAt: timing.startedAt,
-          endedAt: timing.endedAt,
-          addressed,
-          kind,
-        });
-      }
+      const { canRemember } = this.persistVoiceTurn(session, {
+        turnId,
+        userId,
+        authorName,
+        query,
+        text: turnText,
+        startedAt: timing.startedAt,
+        endedAt: timing.endedAt,
+        addressed,
+        kind,
+      });
       this.deps.metrics.counter('karakord_voice_turns_total');
-      if (canRemember) {
-        this.deps.memory.recordMessage({
-          id: turnId,
-          channelId: session.channelId,
-          guildId: session.guildId,
-          userId,
-          authorName,
-          role: 'user',
-          content: `[voz] ${query}`,
-          surface: 'voice',
-          createdAt: timing.endedAt,
-        });
-        void this.deps.memory
-          .indexText('message', turnId, `[voz] ${query}`)
-          .catch((error: unknown) =>
-            this.deps.logger.debug({ err: error, userId }, 'No se pudo indexar el turno de voz'),
-          );
-      }
-      if (canRemember && query.trim().length > 0) {
-        const extracted = extractFacts(query);
-        if (extracted.length > 0) {
-          void this.deps.memory
-            .saveFacts(userId, extracted, {
-              scope: 'guild',
-              channelId: session.channelId,
-              source: 'rule',
-              subjectName: authorName,
-            })
-            .catch((error: unknown) =>
-              this.deps.logger.debug({ err: error, userId }, 'No se pudieron guardar hechos de voz'),
-            );
-        }
-      }
 
       // El STT a veces termina tarde. El turno ya quedó guardado como contexto,
       // pero responder ahora hablaría encima de una conversación que siguió.
-      if (isLateVoiceTranscript(timing.endedAt, Date.now())) {
+      // Un turno dirigido al bot conserva un margen mayor porque el cierre por
+      // lotes de una frase larga puede tardar sin que el momento se haya perdido.
+      const directedTurn = addressed || soloCall;
+      if (isLateVoiceTranscript(timing.endedAt, Date.now(), directedTurn)) {
         this.deps.logger.debug(
           {
             userId,
             lateMs: Date.now() - timing.endedAt,
+            directed: directedTurn,
             text: query.slice(0, 120),
           },
           'Transcripción tardía de voz: se guarda, no se responde',
@@ -2567,6 +2627,16 @@ export class VoiceManager {
       const relationship =
         this.deps.social?.getRelationshipForContext(userId, session.guildId) ?? null;
       // Sin consentimiento no se recuperan ni se inyectan recuerdos personales.
+      // La audiencia de una llamada es quien está presente: solo entran canales
+      // de texto que TODOS los presentes pueden ver.
+      const visibleChannelIds =
+        canRemember && guild
+          ? this.textChannelsVisibleToPresentHumans(
+              session,
+              guild,
+              this.presentHumans(session, guild),
+            )
+          : undefined;
       const recall = canRemember
         ? await this.deps.memory.recall({
             query,
@@ -2577,6 +2647,7 @@ export class VoiceManager {
             channelId: session.channelId,
             guildId: session.guildId,
             userId,
+            ...(visibleChannelIds ? { visibleChannelIds } : {}),
           })
         : { hits: [], context: '', tokensUsed: 0 };
       const callContext = this.buildCallContext(session, guild, userId);
@@ -2603,7 +2674,9 @@ export class VoiceManager {
         .map((entry) => entry.content);
       const authorStyle = formatStyle(analyzeStyle(authorMessages));
       const authorContext = canRemember
-        ? buildAuthorContext(this.deps.memory, userId, session.guildId, session.channelId)
+        ? buildAuthorContext(this.deps.memory, userId, session.guildId, session.channelId, {
+            ...(visibleChannelIds ? { visibleChannelIds } : {}),
+          })
         : undefined;
       const allowedGuildIds = new Set<string>([session.guildId]);
       for (const candidateGuild of this.deps.client.guilds.cache.values()) {
@@ -2618,6 +2691,7 @@ export class VoiceManager {
             allowedGuildIds,
             maxChars: 4_200,
             botName: this.deps.settings.get().identity.name,
+            ...(visibleChannelIds ? { visibleChannelIds } : {}),
           })
         : undefined;
       const globalContext = (() => {
@@ -3094,46 +3168,81 @@ export class VoiceManager {
     this.deps.logger.info({ guildId, userId }, 'Consentimiento de memoria revocado por voz');
   }
 
-  /** Resumen de lo que pasa en otros canales de texto mientras hay llamada. */
-  private buildTextChannelsContext(session: VoiceSession): string {
-    const guild = this.deps.client.guilds.cache.get(session.guildId);
-    if (!guild) return '';
+  /** Humanos presentes en el canal de voz de la sesión, resolubles en caché. */
+  private presentHumans(session: VoiceSession, guild: Guild): GuildMember[] {
     const botId = this.deps.client.user?.id;
-    const humans: unknown[] = [];
+    const humans: GuildMember[] = [];
     for (const state of guild.voiceStates.cache.values()) {
       if (state.channelId !== session.channelId || state.id === botId) continue;
       const member = state.member ?? guild.members.cache.get(state.id);
       if (member && !member.user?.bot) humans.push(member);
     }
+    return humans;
+  }
+
+  /**
+   * true si cada humano presente puede ver el canal. El criterio es la
+   * audiencia real: con una sola persona equivale a los canales que esa
+   * persona ve; con varias, a la intersección de lo que ven todas.
+   */
+  private channelVisibleToHumans(
+    channel: GuildBasedChannel,
+    humans: readonly GuildMember[],
+  ): boolean {
+    if (humans.length === 0) return false;
+    if (typeof channel.permissionsFor !== 'function') return false;
+    for (const member of humans) {
+      try {
+        if (channel.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel) !== true) {
+          return false;
+        }
+      } catch {
+        // Un permiso irresoluble excluye el canal.
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Canales de texto que TODOS los humanos presentes en la llamada pueden ver.
+   * Es la audiencia real del contexto personal y de otros canales. Si no hay
+   * humanos resolubles devuelve `undefined` para que el llamador use el valor
+   * por defecto seguro (solo el canal actual).
+   */
+  private textChannelsVisibleToPresentHumans(
+    session: VoiceSession,
+    guild: Guild,
+    humans: readonly GuildMember[],
+  ): Set<string> | undefined {
+    if (humans.length === 0) return undefined;
+    const excluded = offPolicyChannelIds(this.deps.memory, session.guildId);
+    const visible = new Set<string>([session.channelId]);
+    for (const channel of guild.channels.cache.values()) {
+      if (channel.id === session.channelId) continue;
+      if (excluded.has(channel.id)) continue;
+      if (typeof channel.isTextBased === 'function' && !channel.isTextBased()) continue;
+      if (!this.channelVisibleToHumans(channel, humans)) continue;
+      visible.add(channel.id);
+    }
+    return visible;
+  }
+
+  /** Resumen de lo que pasa en otros canales de texto mientras hay llamada. */
+  private buildTextChannelsContext(session: VoiceSession): string {
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    if (!guild) return '';
+    const humans = this.presentHumans(session, guild);
     // Sin humanos resolubles no hay forma de comprobar visibilidad: no se
     // filtra nada privado a ciegas.
-    if (humans.length === 0) return '';
-    // Un canal solo entra si TODOS los presentes pueden verlo. Si el canal o
-    // sus permisos no se resuelven, se excluye.
-    const visibleToEveryone = (channel: unknown): boolean => {
-      const permissionsFor = (
-        channel as {
-          permissionsFor?: (member: unknown) => { has: (flag: bigint) => boolean } | null;
-        }
-      ).permissionsFor;
-      if (typeof permissionsFor !== 'function') return false;
-      const everyone = permissionsFor(guild.roles.everyone);
-      if (!everyone?.has(PermissionFlagsBits.ViewChannel)) return false;
-      for (const member of humans) {
-        const permissions = permissionsFor(member);
-        if (!permissions?.has(PermissionFlagsBits.ViewChannel)) return false;
-      }
-      return true;
-    };
+    const visible = this.textChannelsVisibleToPresentHumans(session, guild, humans);
+    if (!visible) return '';
     const messages = this.deps.memory
       .recentGuildMessages(session.guildId, 30)
       .filter(
         (entry) => entry.channelId !== session.channelId && entry.content.trim().length > 0,
       )
-      .filter((entry) => {
-        const channel = guild.channels.cache.get(entry.channelId);
-        return Boolean(channel) && visibleToEveryone(channel);
-      })
+      .filter((entry) => visible.has(entry.channelId))
       .slice(-20);
     if (messages.length === 0) return '';
     const byChannel = new Map<string, string[]>();
