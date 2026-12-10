@@ -14,7 +14,7 @@ import { fetchPublicResource } from './links.js';
  * - El resultado debe ser una imagen real (firma PNG/JPEG/WEBP/GIF).
  */
 
-export type ImageApiStyle = 'openai-images' | 'gemini' | 'openrouter-chat' | 'aihorde';
+export type ImageApiStyle = 'openai-images' | 'gemini' | 'openrouter-chat' | 'aihorde' | 'pollinations';
 
 export interface CloudImageTarget {
   /** Id del catálogo: 'openai', 'google', 'xai', 'together', 'fireworks', 'openrouter', ... */
@@ -85,6 +85,7 @@ export function imageApiStyleFor(providerId: string, _model: string): ImageApiSt
   // Abacus (RouteLLM) también entrega las imágenes por chat.
   if (provider === 'openrouter' || provider === 'abacus') return 'openrouter-chat';
   if (provider === 'aihorde') return 'aihorde';
+  if (provider === 'pollinations') return 'pollinations';
   if (provider === 'google' || provider === 'gemini') return 'gemini';
   return 'openai-images';
 }
@@ -118,6 +119,9 @@ export async function generateCloudImage(
 
   if (style === 'aihorde') {
     return generateHordeImage(target, request, fetchImpl, timeoutMs, signal);
+  }
+  if (style === 'pollinations') {
+    return generatePollinationsImage(target, request, fetchImpl, timeoutMs, signal);
   }
 
   try {
@@ -183,6 +187,42 @@ export async function generateCloudImage(
   } catch (error) {
     throw normalizeError(error, target.apiKey);
   }
+}
+
+async function generatePollinationsImage(
+  target: CloudImageTarget,
+  request: CloudImageRequest,
+  fetchImpl: typeof fetch,
+  _timeoutMs: number,
+  signal: AbortSignal,
+): Promise<CloudImageResult> {
+  const base = target.baseUrl.replace(/\/+$/, '');
+  const match = /^(\d+)x(\d+)$/.exec(request.size ?? '');
+  const width = match ? Number(match[1]) : 1024;
+  const height = match ? Number(match[2]) : 1024;
+  const url =
+    base +
+    '/prompt/' +
+    encodeURIComponent(request.prompt) +
+    '?width=' + width + '&height=' + height + '&nologo=true&model=' +
+    encodeURIComponent(target.model || 'flux');
+  const response = await fetchImpl(url, {
+    method: 'GET',
+    headers: { accept: 'image/*', 'user-agent': 'KaraKord/0.3' },
+    signal,
+  });
+  if (!response.ok) {
+    throw new ImageProviderError('HTTP ' + response.status, {
+      status: response.status,
+      retryable: response.status === 429 || response.status >= 500,
+    });
+  }
+  const data = Buffer.from(await response.arrayBuffer());
+  if (data.length === 0) throw new ImageProviderError('respuesta de imagen vacía');
+  if (data.length > MAX_RESPONSE_BYTES) throw new ImageProviderError('imagen de respuesta demasiado grande');
+  const mime = sniffImageMime(data);
+  if (!mime) throw new ImageProviderError('la respuesta del proveedor no es una imagen válida');
+  return { mime, data, model: target.model };
 }
 
 /**
@@ -259,7 +299,11 @@ async function generateHordeImage(
       throw new ImageProviderError(status.message || 'el trabajo de AI Horde falló');
     }
     if (status.done) {
-      const raw = status.generations?.[0]?.img;
+      const generation = status.generations?.[0] as { img?: string; censored?: boolean } | undefined;
+      if (generation?.censored) {
+        throw new ImageProviderError('AI Horde censuró la imagen; el modelo o el worker no permite ese contenido');
+      }
+      const raw = generation?.img;
       if (!raw) throw new ImageProviderError('AI Horde no devolvió imagen');
       // Según el worker, `img` llega como URL absoluta, ruta relativa o base64.
       let img = raw.trim();
@@ -273,6 +317,9 @@ async function generateHordeImage(
         );
       }
       const image = await downloadImage(img, 60_000);
+      if (image.data.length < 1_500) {
+        throw new ImageProviderError('AI Horde devolvió una imagen vacía');
+      }
       return { mime: image.mime, data: image.data, model: target.model };
     }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
