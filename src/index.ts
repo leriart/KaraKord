@@ -450,6 +450,16 @@ async function main(): Promise<void> {
           turns += 1;
         }
         const profile = social.getProfileForContext(input.userId, scope);
+        // Personas distintas hablando en el canal en la última media hora.
+        const humans = input.isDm
+          ? 1
+          : new Set(
+              recent
+                .filter(
+                  (entry) => entry.role === 'user' && Date.now() - entry.createdAt < 30 * 60_000,
+                )
+                .map((entry) => entry.userId),
+            ).size;
         const decision = decideCuriosity({
           incoming: input.text,
           direct: input.direct,
@@ -459,7 +469,7 @@ async function main(): Promise<void> {
           knownInterests: profile?.interests ?? [],
           warmth: relationship?.warmth ?? null,
           familiarity: relationship?.familiarity ?? null,
-          humans: input.isDm ? 1 : undefined,
+          humans,
         });
         const block = curiosityPromptBlock(decision);
         if (block) blocks.push(block);
