@@ -292,10 +292,12 @@ export class TtsService {
     const voiceId = config.elevenLabsVoiceId ?? voice;
     // /stream empieza a devolver audio antes de terminar la síntesis: menos
     // latencia percibida en llamadas aunque aquí se espere el buffer completo.
-    const params = new URLSearchParams({
-      output_format: 'opus_48000_64',
-      optimize_streaming_latency: String(config.elevenLabsOptimize ?? 3),
-    });
+    // Eleven v3 no admite optimize_streaming_latency: la API rechaza la
+    // petición entera con 400 unsupported_model.
+    const params = new URLSearchParams({ output_format: 'opus_48000_64' });
+    if (!/^eleven_v3/i.test(config.elevenLabsModel)) {
+      params.set('optimize_streaming_latency', String(config.elevenLabsOptimize ?? 3));
+    }
     const response = await this.fetchImpl(
       `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?${params.toString()}`,
       {

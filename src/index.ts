@@ -302,8 +302,14 @@ async function main(): Promise<void> {
   });
 
   // La clave de ElevenLabs puede venir del dashboard (Modelos) o del .env.
-  const elevenLabsKey = (): string | undefined =>
-    secrets.get('provider.elevenlabs.apiKey') ?? config.tts.elevenLabsApiKey;
+  const elevenLabsKey = (): string | undefined => {
+    // Durante el apagado la conexión SQLite ya puede estar cerrada.
+    try {
+      return secrets.get('provider.elevenlabs.apiKey') ?? config.tts.elevenLabsApiKey;
+    } catch {
+      return config.tts.elevenLabsApiKey;
+    }
+  };
   const tts = new TtsService({
     getConfig: () => ({
       ...config.tts,
