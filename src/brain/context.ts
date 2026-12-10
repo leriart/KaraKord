@@ -359,7 +359,10 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   while (turns.length > 0 && turns[0]?.role === 'assistant') turns.shift();
 
   if (input.pendingQuestions && input.pendingQuestions.length > 0) {
-    lines.push('', 'Preguntas que te hicieron y quedaron sin respuesta (retómalas si aporta):');
+    lines.push(
+      '',
+      'Preguntas que te hicieron y quedaron sin respuesta (son de hace tiempo; retómalas solo si siguen vivas y encajan en la charla actual, nunca las metas de golpe ni contestes algo que ya respondiste):',
+    );
     for (const pending of input.pendingQuestions.slice(0, 3)) {
       const minutes = Math.max(0, Math.round((Date.now() - pending.at) / 60_000));
       const when = minutes < 1 ? 'ahora' : minutes < 60 ? `hace ${minutes} min` : `hace ${Math.round(minutes / 60)} h`;
