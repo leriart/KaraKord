@@ -308,6 +308,12 @@ export function zonedParts(date: Date, timeZone: string): ZonedParts {
   };
 }
 
+/** Clave `YYYY-MM-DD` del día local en la zona indicada. */
+export function zonedDayKey(date: Date, timeZone: string): string {
+  const { year, month, day } = zonedParts(date, timeZone);
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 function weekdayInZone(date: Date, timeZone: string): number {
   const name = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(date);
   return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(name);

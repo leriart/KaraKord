@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { LogBuffer } from '../src/logger.js';
 import { Metrics } from '../src/observability/metrics.js';
 import { CostService } from '../src/observability/cost.js';
 import { HealthService } from '../src/observability/health.js';
+import { pruneBackups } from '../src/observability/backup.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 import { FakeBrain } from './helpers/fakeBrain.js';
 
@@ -32,6 +35,27 @@ describe('Metrics', () => {
     metrics.observe('x', Number.NaN);
     metrics.observe('x', Number.POSITIVE_INFINITY);
     expect(metrics.histogram('x')).toBeNull();
+  });
+
+  it('no duplica el sufijo _total en Prometheus', () => {
+    const metrics = new Metrics();
+    metrics.counter('karakord_jobs_total', { type: 'x' });
+    metrics.counter('karakord_responses');
+    const output = metrics.prometheus();
+    expect(output).toContain('karakord_jobs_total{type="x"} 1');
+    expect(output).not.toContain('karakord_jobs_total_total');
+    expect(output).toContain('karakord_responses_total 1');
+  });
+
+  it('acota la cardinalidad agrupando el exceso en other', () => {
+    const metrics = new Metrics({ maxSeriesPerMetric: 2 });
+    metrics.counter('http', { route: '/a' });
+    metrics.counter('http', { route: '/b' });
+    metrics.counter('http', { route: '/c' });
+    metrics.counter('http', { route: '/d' });
+    const entries = metrics.snapshot().counters.filter((entry) => entry.name === 'http');
+    expect(entries).toHaveLength(3);
+    expect(entries.filter((entry) => entry.labels.other === 'true')[0]?.value).toBe(2);
   });
 });
 
@@ -90,6 +114,48 @@ describe('HealthService', () => {
     const snapshot = await health.check();
     expect(snapshot.ok).toBe(false);
     expect(calls).toHaveLength(1);
+  });
+
+  it('mira Discord y distingue no configurado de caído', async () => {
+    env = createTestEnv();
+    const metrics = new Metrics();
+    const cost = new CostService(env.memory, env.settings, metrics);
+    let configured = false;
+    let ready = false;
+    const health = new HealthService(new FakeBrain(), env.memory, cost, metrics, console as never, {
+      discord: () => ({ configured, ready }),
+    });
+    const unconfigured = await health.check(true);
+    expect(unconfigured.checks.find((check) => check.name === 'discord')).toMatchObject({
+      ok: true,
+      detail: 'no configurado',
+    });
+    configured = true;
+    const down = await health.check(true);
+    expect(down.ok).toBe(false);
+    expect(down.checks.find((check) => check.name === 'discord')).toMatchObject({
+      ok: false,
+      detail: 'sin conexión',
+    });
+    ready = true;
+    const up = await health.check(true);
+    expect(up.ok).toBe(true);
+  });
+});
+
+describe('backup', () => {
+  it('la retención nunca borra la copia recién creada', async () => {
+    env = createTestEnv();
+    const dir = join(env.dir, 'backups');
+    await mkdir(dir, { recursive: true });
+    for (const name of ['karakord-2026-12-01T03-00-00-000Z.db', 'karakord-2026-12-02T03-00-00-000Z.db']) {
+      await writeFile(join(dir, name), 'x');
+    }
+    // keep=0 se interpreta como "al menos la más reciente".
+    const removed = await pruneBackups(dir, 0);
+    expect(removed).toBe(1);
+    const remaining = await readdir(dir);
+    expect(remaining).toEqual(['karakord-2026-12-02T03-00-00-000Z.db']);
   });
 });
 

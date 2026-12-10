@@ -34,6 +34,13 @@ export class HealthService {
       cacheTtlMs?: number;
       fetchImpl?: typeof fetch;
       version?: string;
+      /**
+       * Estado de la conexión con Discord. Se inyecta de forma opcional para
+       * no acoplar el health a discord.js. `configured=false` (modo
+       * configuración, sin token) cuenta como sano: el contenedor no debe
+       * reiniciarse en bucle mientras el operador configura el bot.
+       */
+      discord?: () => { configured: boolean; ready: boolean };
     } = {},
   ) {}
 
@@ -77,6 +84,19 @@ export class HealthService {
       ok: budgetOk,
       detail: `${budget.spentCents.toFixed(2)} / ${budget.budgetCents.toFixed(2)} centavos`,
     });
+
+    const discord = this.options.discord?.();
+    if (discord) {
+      checks.push({
+        name: 'discord',
+        ok: !discord.configured || discord.ready,
+        detail: !discord.configured
+          ? 'no configurado'
+          : discord.ready
+            ? 'conectado'
+            : 'sin conexión',
+      });
+    }
 
     const snapshot: HealthSnapshot = {
       ok: checks.every((check) => check.ok),

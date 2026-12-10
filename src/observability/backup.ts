@@ -21,8 +21,11 @@ export async function pruneBackups(dir: string, keep: number): Promise<number> {
       .filter((file) => file.startsWith('karakord-') && file.endsWith('.db'))
       .sort()
       .reverse();
+    // Nunca borres la copia recién creada: con keep=0 la retención se queda
+    // en 1. Los nombres son ISO, así que el orden lexicográfico es temporal.
+    const limit = Math.max(1, Math.floor(keep));
     let removed = 0;
-    for (const file of files.slice(Math.max(0, keep))) {
+    for (const file of files.slice(limit)) {
       await rm(join(dir, file), { force: true });
       removed += 1;
     }

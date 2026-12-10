@@ -74,21 +74,31 @@ export class ReminderService {
       content,
       allowedMentions: { users: [userId], parse: [] },
     });
-    const guildId = 'guildId' in channel && typeof channel.guildId === 'string'
-      ? channel.guildId
-      : undefined;
-    this.memory.recordMessage({
-      id: sent.id,
-      channelId,
-      guildId,
-      userId: this.client.user?.id ?? 'bot',
-      authorName: this.client.user?.username ?? 'KaraKord',
-      role: 'assistant',
-      content,
-      isDm: !guildId,
-    });
-    await this.memory.indexText('message', sent.id, content).catch(() => undefined);
+    // A partir de aquí el mensaje YA se envió. Un fallo secundario no debe
+    // propagarse: el scheduler reintentaría el job y el recordatorio saldría
+    // dos veces. Se registra y se deja el job como completado.
     this.metrics?.counter('karakord_reminders_delivered_total');
+    try {
+      const guildId = 'guildId' in channel && typeof channel.guildId === 'string'
+        ? channel.guildId
+        : undefined;
+      this.memory.recordMessage({
+        id: sent.id,
+        channelId,
+        guildId,
+        userId: this.client.user?.id ?? 'bot',
+        authorName: this.client.user?.username ?? 'KaraKord',
+        role: 'assistant',
+        content,
+        isDm: !guildId,
+      });
+      await this.memory.indexText('message', sent.id, content);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, jobId: job.id, channelId },
+        'Recordatorio enviado; fallo al registrarlo en memoria',
+      );
+    }
     this.logger.info({ jobId: job.id, channelId, userId }, 'Recordatorio entregado');
   }
 

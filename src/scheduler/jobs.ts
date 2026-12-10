@@ -84,8 +84,23 @@ export class JobsRepo {
   }
 
   /**
-   * Recupera jobs que quedaron 'running' por un crash. Se llama al arrancar el
-   * scheduler, antes de reclamar trabajo nuevo.
+   * Recupera TODOS los jobs que quedaron 'running'. Se llama una sola vez al
+   * arrancar el scheduler: en este proceso todavía no hay handlers en vuelo,
+   * así que cualquier fila 'running' es de una ejecución anterior que murió
+   * antes de completarse. Sin esto, un cierre duro en los primeros minutos del
+   * claim dejaba el job atascado para siempre.
+   */
+  requeueRunning(): number {
+    const result = this.db
+      .prepare("UPDATE jobs SET status = 'pending', updated_at = ? WHERE status = 'running'")
+      .run(Date.now());
+    return result.changes;
+  }
+
+  /**
+   * Recupera jobs 'running' que llevan demasiado tiempo sin actualizarse, para
+   * la recuperación periódica en caliente. El umbral evita tocar handlers que
+   * siguen vivos dentro del timeout normal.
    */
   requeueStaleRunning(olderThanMs = 10 * 60_000): number {
     const now = Date.now();

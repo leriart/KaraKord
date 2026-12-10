@@ -1,5 +1,6 @@
 import type { Db } from '../memory/db.js';
 import type { JobRecord, JobsRepo } from '../scheduler/jobs.js';
+import { zonedDayKey, zonedParts, zonedTimeToUtc } from '../scheduler/time.js';
 
 /**
  * Consultas de operación del dashboard: tareas programadas, histórico,
@@ -97,7 +98,10 @@ export function retryJob(db: Db, id: string, now = Date.now()): boolean {
 
 export function cancelJob(repo: JobsRepo, id: string): boolean {
   const job = repo.get(id);
-  if (!job || job.status !== 'pending') return false;
+  // `running` se permite a propósito: si un job quedó atascado, el admin debe
+  // poder cancelarlo desde el panel. El handler en vuelo (si existe) termina
+  // y `complete()` no pisa el estado `cancelled`.
+  if (!job || (job.status !== 'pending' && job.status !== 'running')) return false;
   return repo.cancel(id);
 }
 
@@ -125,27 +129,29 @@ export interface Insights {
 
 const DAY_MS = 86_400_000;
 
-function utcDayKey(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
-}
-
 export function buildInsights(
   db: Db,
-  options: { days: number; guildId?: string; now?: number },
+  options: { days: number; guildId?: string; now?: number; timezone?: string },
 ): Insights {
   const days = options.days;
   const now = options.now ?? Date.now();
-  const current = new Date(now);
-  const endOfToday = Date.UTC(
-    current.getUTCFullYear(),
-    current.getUTCMonth(),
-    current.getUTCDate(),
+  const timezone = options.timezone || 'UTC';
+  // El presupuesto y los resúmenes usan la zona del bot; el histórico debe
+  // agrupar con la misma, no con el día UTC del servidor.
+  const earliest = new Date(now - (days - 1) * DAY_MS);
+  const earliestParts = zonedParts(earliest, timezone);
+  const startMs = zonedTimeToUtc(
+    earliestParts.year,
+    earliestParts.month,
+    earliestParts.day,
+    0,
+    0,
+    timezone,
   );
-  const startMs = endOfToday - (days - 1) * DAY_MS;
 
   const points = new Map<string, InsightPoint>();
-  for (let i = 0; i < days; i += 1) {
-    const day = utcDayKey(startMs + i * DAY_MS);
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const day = zonedDayKey(new Date(now - i * DAY_MS), timezone);
     points.set(day, { day, messages: 0, replies: 0, costCents: 0 });
   }
 
@@ -157,19 +163,21 @@ export function buildInsights(
   }
   const messageRows = db
     .prepare(
-      `SELECT date(created_at / 1000, 'unixepoch') AS day,
+      `SELECT strftime('%Y-%m-%dT%H', created_at / 1000, 'unixepoch') AS hour,
               SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END) AS messages,
               SUM(CASE WHEN role = 'assistant' THEN 1 ELSE 0 END) AS replies
        FROM messages
        WHERE ${messageWhere.join(' AND ')}
-       GROUP BY day`,
+       GROUP BY hour`,
     )
-    .all(...messageParams) as Array<{ day: string; messages: number; replies: number }>;
+    .all(...messageParams) as Array<{ hour: string; messages: number; replies: number }>;
   for (const row of messageRows) {
-    const point = points.get(row.day);
+    const at = Date.parse(`${row.hour}:00:00Z`);
+    if (!Number.isFinite(at)) continue;
+    const point = points.get(zonedDayKey(new Date(at), timezone));
     if (!point) continue;
-    point.messages = Number(row.messages ?? 0);
-    point.replies = Number(row.replies ?? 0);
+    point.messages += Number(row.messages ?? 0);
+    point.replies += Number(row.replies ?? 0);
   }
 
   const costWhere = ['l.created_at >= ?'];
@@ -182,18 +190,20 @@ export function buildInsights(
   }
   const costRows = db
     .prepare(
-      `SELECT date(l.created_at / 1000, 'unixepoch') AS day,
+      `SELECT strftime('%Y-%m-%dT%H', l.created_at / 1000, 'unixepoch') AS hour,
               COALESCE(SUM(l.cost_cents), 0) AS cost
        FROM cost_ledger l
        ${costJoin}
        WHERE ${costWhere.join(' AND ')}
-       GROUP BY day`,
+       GROUP BY hour`,
     )
-    .all(...costParams) as Array<{ day: string; cost: number }>;
+    .all(...costParams) as Array<{ hour: string; cost: number }>;
   for (const row of costRows) {
-    const point = points.get(row.day);
+    const at = Date.parse(`${row.hour}:00:00Z`);
+    if (!Number.isFinite(at)) continue;
+    const point = points.get(zonedDayKey(new Date(at), timezone));
     if (!point) continue;
-    point.costCents = Math.round(Number(row.cost ?? 0) * 100) / 100;
+    point.costCents = Math.round((point.costCents + Number(row.cost ?? 0)) * 100) / 100;
   }
 
   const series = [...points.values()].sort((a, b) => a.day.localeCompare(b.day));

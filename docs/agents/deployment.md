@@ -63,7 +63,8 @@ sudo systemctl enable --now karakord
 
 La unidad usa `ProtectSystem=strict`, `NoNewPrivileges`, `PrivateTmp`,
 `RestrictAddressFamilies`, `ReadWritePaths=/opt/karakord/data` y
-`EnvironmentFile=/etc/karakord/karakord.env`.
+`EnvironmentFile=/etc/karakord/karakord.env`. `TimeoutStopSec=45` deja margen
+al cierre ordenado (respuestas en curso, scheduler y SQLite).
 
 Acceso al dashboard:
 
@@ -90,7 +91,11 @@ Detalles:
   escribir.
 - `DASHBOARD_PUBLIC_DIR=/app/dashboard` y `NODE_ENV=production` ya están en la
   imagen.
-- Healthcheck: `/healthz`; el detalle de IA está en `/health`.
+- Healthcheck: `/healthz` (DB + Discord). En modo configuración sin token
+  responde 200; con token y sin conexión, 503. El detalle de IA está en
+  `/health`.
+- `stop_grace_period` es 45 s: el cierre interno espera hasta 15 s respuestas en
+  curso y 3 s al scheduler, con margen para I/O.
 - Si el proveedor corre en el host: `AI_BASE_URL=http://host.docker.internal:...`.
 - La imagen incluye ffmpeg, pero **no** Piper ni whisper.cpp. Para voz local usa
   systemd, extiende la imagen o configura TTS/STT HTTP.
@@ -180,7 +185,8 @@ ls -lah data/backups/
 Si pones nginx/Caddy delante:
 
 - TLS obligatorio.
-- `DASHBOARD_TRUST_PROXY=true` solo si el proxy es de confianza.
+- `DASHBOARD_TRUST_PROXY=true` solo si el proxy es de confianza **y su salto es
+  loopback**; con otro salto la cabecera se ignora y se ve la IP del proxy.
 - `DASHBOARD_ALLOWED_IPS` con la IP del proxy o tailnet.
 - `DASHBOARD_SECURE_COOKIE=true`.
 - No expongas `/metrics` sin `METRICS_TOKEN`.
@@ -194,6 +200,7 @@ Si pones nginx/Caddy delante:
 - **Los secretos no van en la imagen ni en el repositorio.**
 - **El backup se hace antes de migrar.**
 - **El token de Discord requiere reinicio**; los demás cambios de conexión no.
+- **El apagado ordenado cabe en la gracia de 45 s** y SQLite se cierra siempre.
 - **La voz local necesita binarios/modelos dentro del entorno** donde corre el
   proceso.
 

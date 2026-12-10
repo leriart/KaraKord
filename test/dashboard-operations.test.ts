@@ -9,6 +9,7 @@ import { Metrics } from '../src/observability/metrics.js';
 import { logger } from '../src/logger.js';
 import { extractFacts } from '../src/memory/facts.js';
 import { JobsRepo } from '../src/scheduler/jobs.js';
+import { buildInsights } from '../src/dashboard/operations.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 import { FakeBrain } from './helpers/fakeBrain.js';
 
@@ -318,6 +319,21 @@ describe('dashboard: tareas programadas', () => {
       headers: authHeaders(owner),
     });
     expect(notApplicable.statusCode).toBe(404);
+
+    // Un job atascado en `running` también se puede cancelar desde el panel.
+    const stuck = repo.add({
+      type: 'agent.intent',
+      runAt: Date.now() - 1_000,
+      payload: { goal: 'atascado' },
+    });
+    repo.claim(stuck.id);
+    const cancelRunning = await app.inject({
+      method: 'POST',
+      url: `/api/jobs/${stuck.id}/cancel`,
+      headers: authHeaders(owner),
+    });
+    expect(cancelRunning.statusCode).toBe(200);
+    expect(repo.get(stuck.id)?.status).toBe('cancelled');
   });
 });
 
@@ -398,6 +414,27 @@ describe('dashboard: histórico', () => {
       const invalid = await app.inject({ method: 'GET', url, headers: { cookie: owner.cookie } });
       expect(invalid.statusCode, url).toBe(400);
     }
+  });
+
+  it('agrupa por el día local de la zona del bot, no por UTC', () => {
+    env = createTestEnv();
+    // 02:30Z del 4 dic es todavía el 3 dic en Ciudad de México.
+    env.memory.recordMessage({
+      id: 'tz1', channelId: 'c1', guildId: 'g1', userId: 'u1', authorName: 'Alex',
+      role: 'user', content: 'noche', createdAt: Date.parse('2026-12-04T02:30:00Z'),
+    });
+    env.memory.recordMessage({
+      id: 'tz2', channelId: 'c1', guildId: 'g1', userId: 'u1', authorName: 'Alex',
+      role: 'user', content: 'madrugada', createdAt: Date.parse('2026-12-04T07:00:00Z'),
+    });
+    const insights = buildInsights(env.db, {
+      days: 3,
+      now: Date.parse('2026-12-04T18:00:00Z'),
+      timezone: 'America/Mexico_City',
+    });
+    expect(insights.series.find((point) => point.day === '2026-12-03')?.messages).toBe(1);
+    expect(insights.series.find((point) => point.day === '2026-12-04')?.messages).toBe(1);
+    expect(insights.totals.messages).toBe(2);
   });
 });
 

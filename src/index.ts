@@ -47,7 +47,7 @@ import { JobsRepo } from './scheduler/jobs.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import { ReminderService } from './scheduler/reminders.js';
 import { PresenceService } from './scheduler/presence.js';
-import { scheduleDaily, scheduleInterval, type Stoppable } from './scheduler/recurring.js';
+import { scheduleDailyAdaptive, scheduleInterval, type Stoppable } from './scheduler/recurring.js';
 import { inflightCount } from './util/inflight.js';
 import { SummaryService } from './memory/summaries.js';
 import { CapabilityRegistry } from './capabilities/registry.js';
@@ -308,7 +308,10 @@ async function main(): Promise<void> {
   }
 
   const jobs = new JobsRepo(db);
-  const scheduler = new Scheduler(jobs, logger, metrics);
+  // Los jobs actuales (recordatorios, intents, respuestas tardías) necesitan
+  // Discord. Si el cliente no está listo se quedan `pending`: no se marcan
+  // fallidos ni se pierden mientras el proceso sigue vivo.
+  const scheduler = new Scheduler(jobs, logger, metrics, { canRun: () => client.isReady() });
   const reminders = new ReminderService(jobs, client, memory, logger, metrics);
   scheduler.register('reminder', (job) => reminders.deliver(job));
 
@@ -447,6 +450,7 @@ async function main(): Promise<void> {
   const health = new HealthService(brain, memory, cost, metrics, logger, {
     webhook: config.alerts.webhook,
     version: VERSION,
+    discord: () => ({ configured: Boolean(discordToken), ready: client.isReady() }),
   });
 
   // Precalienta los modelos de audio fuera del primer turno de voz.
@@ -527,14 +531,45 @@ async function main(): Promise<void> {
         return;
       }
     }
-    await agent.run({
-      type: 'scheduled',
-      guildId: typeof job.payload.guildId === 'string' ? job.payload.guildId : undefined,
-      channelId,
-      userId: typeof job.payload.userId === 'string' ? job.payload.userId : undefined,
-      goal: typeof job.payload.goal === 'string' ? job.payload.goal : 'retomar la conversación',
-      reason: typeof job.payload.reason === 'string' ? job.payload.reason : undefined,
-    });
+    const imageId =
+      job.payload.imageReady === true && typeof job.payload.imageId === 'string'
+        ? job.payload.imageId
+        : undefined;
+    if (imageId) {
+      const delivered = await imageGeneration?.isDelivered(imageId).catch(() => false);
+      if (delivered) {
+        logger.debug({ imageId, jobId: job.id }, 'Aviso de dibujo omitido: ya se entregó');
+        return;
+      }
+    }
+    try {
+      await agent.run({
+        type: 'scheduled',
+        guildId: typeof job.payload.guildId === 'string' ? job.payload.guildId : undefined,
+        channelId,
+        userId: typeof job.payload.userId === 'string' ? job.payload.userId : undefined,
+        goal: typeof job.payload.goal === 'string' ? job.payload.goal : 'retomar la conversación',
+        reason: typeof job.payload.reason === 'string' ? job.payload.reason : undefined,
+        ...(imageId ? { imageId } : {}),
+      });
+    } catch (error) {
+      if (!imageId) throw error;
+      logger.warn({ err: error, jobId: job.id, imageId }, 'Aviso de dibujo falló');
+      // Un aviso de imagen puede fallar o expirar sin entregar. Se permite UN
+      // reintento acotado, y solo si la imagen sigue sin entregarse. El error
+      // se absorbe para que el scheduler no sume sus propios reintentos.
+      const delivered = await imageGeneration?.isDelivered(imageId).catch(() => false);
+      if (!delivered && job.payload.imageRetry !== true) {
+        jobs.add({
+          type: 'agent.intent',
+          runAt: Date.now() + 120_000,
+          payload: { ...job.payload, imageRetry: true },
+          key: `image-ready-retry:${job.id}`,
+        });
+        metrics.counter('karakord_image_retry_total', { reason: 'intent_failed' });
+        logger.info({ jobId: job.id, imageId }, 'Aviso de dibujo reprogramado una vez');
+      }
+    }
   });
 
   const deps: HandlerDeps = {
@@ -789,29 +824,44 @@ async function main(): Promise<void> {
     // dependemos de que el modelo de texto decida enviarlos.
     if (job.autoDeliver && job.status === 'done' && job.result) {
       const result = job.result;
+      const target = job.guildId ? `channel:${job.channelId}` : `dm:${job.requestedBy}`;
       void (async () => {
         try {
+          if (job.guildId && settings.get().access.mediaBlockedGuilds.includes(job.guildId)) {
+            logger.info({ jobId: job.id }, 'Dibujo automático omitido: servidor sin medios');
+            return;
+          }
+          // Reserva atómica: si otro camino (o un reintento) ya lo entregó o
+          // lo está entregando al mismo destino, no se publica dos veces.
+          const claimed = (await imageGeneration?.claimDelivery(result.id, target)) ?? true;
+          if (!claimed) {
+            logger.debug({ jobId: job.id, imageId: result.id }, 'Dibujo ya entregado o en curso');
+            return;
+          }
           const caption =
             result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.';
           const payload = { content: caption, files: [result.path] };
           let sent: { id: string } | null = null;
-          if (job.guildId) {
-            const channel = await client.channels.fetch(job.channelId).catch(() => null);
-            if (channel && 'send' in channel) {
-              sent = await channel.send(payload).catch(() => null);
+          try {
+            if (job.guildId) {
+              const channel = await client.channels.fetch(job.channelId).catch(() => null);
+              if (channel && 'send' in channel) {
+                sent = await channel.send(payload).catch(() => null);
+              }
+            } else {
+              const user = await client.users.fetch(job.requestedBy).catch(() => null);
+              if (user) sent = await user.send(payload).catch(() => null);
             }
-          } else {
-            const user = await client.users.fetch(job.requestedBy).catch(() => null);
-            if (user) sent = await user.send(payload).catch(() => null);
+          } catch (error) {
+            imageGeneration?.releaseDelivery(result.id, target);
+            throw error;
           }
           if (!sent) {
+            imageGeneration?.releaseDelivery(result.id, target);
             logger.warn({ jobId: job.id }, 'No se pudo entregar el dibujo automático');
             return;
           }
-          await imageGeneration?.markDelivered(
-            result.id,
-            job.guildId ? `channel:${job.channelId}` : `dm:${job.requestedBy}`,
-          );
+          await imageGeneration?.markDelivered(result.id, target);
           // Queda en el historial: así recuerda qué te dibujó.
           memory.recordMessage({
             id: sent.id,
@@ -826,33 +876,89 @@ async function main(): Promise<void> {
           });
           logger.info({ jobId: job.id, imageId: result.id }, 'Dibujo entregado automáticamente');
         } catch (error) {
+          imageGeneration?.releaseDelivery(result.id, target);
           logger.warn({ err: error, jobId: job.id }, 'Fallo la entrega automática del dibujo');
         }
       })();
       return;
     }
+    const result = job.status === 'done' ? job.result : undefined;
     const describe =
-      job.status === 'done' && job.result
-        ? `El dibujo ${job.result.id} ya está listo (pedido: "${job.prompt.slice(0, 120)}").`
+      result
+        ? `El dibujo ${result.id} ya está listo (pedido: "${job.prompt.slice(0, 120)}").`
         : `El dibujo falló: ${job.error ?? 'error desconocido'}.`;
-    jobs.add({
-      type: 'agent.intent',
-      runAt: Date.now() + 1_000,
-      payload: {
-        ...(job.guildId ? { guildId: job.guildId } : {}),
-        channelId: job.channelId,
-        userId: job.requestedBy,
-        goal:
-          `${describe} NO vuelvas a dibujar ni pidas correcciones: este aviso es solo para entregar. ` +
-          'Decide si es buen momento y usa send_image con ese imageId. ' +
-          'Si estás en medio de una conversación o interrumpiría a alguien, espera y entregalo luego. ' +
-          (job.status === 'done' && job.result ? `imageId=${job.result.id}` : 'No hay imagen que entregar.'),
-        reason: 'dibujo terminado',
-      },
-      key: `image-ready:${job.id}`,
-    });
+    void (async () => {
+      // Si otro camino ya entregó la imagen, el aviso sobra (y provocaría un
+      // segundo envío). Solo se consulta cuando hay imagen.
+      if (result && (await imageGeneration?.isDelivered(result.id).catch(() => false))) {
+        logger.debug({ jobId: job.id, imageId: result.id }, 'Dibujo ya entregado; no se avisa');
+        return;
+      }
+      jobs.add({
+        type: 'agent.intent',
+        runAt: Date.now() + 1_000,
+        payload: {
+          ...(job.guildId ? { guildId: job.guildId } : {}),
+          channelId: job.channelId,
+          userId: job.requestedBy,
+          ...(result ? { imageId: result.id, imageReady: true } : {}),
+          goal:
+            `${describe} NO vuelvas a dibujar ni pidas correcciones: este aviso es solo para entregar. ` +
+            'Decide si es buen momento y usa send_image con ese imageId. ' +
+            'Si estás en medio de una conversación o interrumpiría a alguien, espera y entregalo luego. ' +
+            (result ? `imageId=${result.id}` : 'No hay imagen que entregar.'),
+          reason: 'dibujo terminado',
+        },
+        key: `image-ready:${job.id}`,
+      });
+    })();
   };
   const timers: Stoppable[] = [];
+
+  // El scheduler, los backups y el mantenimiento no dependen de que Discord
+  // conecte: en modo configuración el operador necesita que la base, los
+  // backups y el health sigan vivos. Los jobs que sí requieren Discord quedan
+  // pending gracias al gate `canRun`.
+  scheduler.start();
+  timers.push(
+    scheduleDailyAdaptive(
+      () => settings.get().summary.hour,
+      memory.timezone,
+      async () => {
+        const episodes = await summaries.runDaily();
+        logger.info({ episodes: episodes.length }, 'Resumen diario completado');
+      },
+    ),
+    scheduleDailyAdaptive(
+      () => 4,
+      memory.timezone,
+      async () => {
+        bonds.decay(1);
+        activities.closeExpired();
+        journal.prune(60);
+        selfMemory.prune();
+        const facts = memory.consolidateFacts();
+        const pruned = memory.prune(settings.get().memory.retentionDays);
+        const cached = await tts.cleanup();
+        const voiceFiles = await voice.cleanupMedia();
+        const relationships = social.decayRelationships(1);
+        dashboard?.auth.cleanup();
+        logger.info({ facts, pruned, cached, voiceFiles, relationships }, 'Mantenimiento diario');
+      },
+    ),
+    scheduleDailyAdaptive(
+      () => 3,
+      memory.timezone,
+      async () => {
+        const path = await backupDatabase(db, config.backupDir, config.backupKeep);
+        logger.info({ path }, 'Backup diario completado');
+      },
+    ),
+    scheduleInterval(5 * 60_000, async () => {
+      const snapshot = await health.check();
+      if (!snapshot.ok) logger.warn({ checks: snapshot.checks }, 'Healthcheck degradado');
+    }),
+  );
 
   let proactiveGuildIndex = 0;
 
@@ -862,7 +968,6 @@ async function main(): Promise<void> {
       'KaraKord conectado',
     );
     presence.start();
-    scheduler.start();
     const catchUpTimer = setTimeout(() => {
       void catchUp
         .run()
@@ -991,30 +1096,6 @@ async function main(): Promise<void> {
     };
 
     timers.push(
-      scheduleDaily(settings.get().summary.hour, memory.timezone, async () => {
-        const episodes = await summaries.runDaily();
-        logger.info({ episodes: episodes.length }, 'Resumen diario completado');
-      }),
-      scheduleDaily(4, memory.timezone, async () => {
-        bonds.decay(1);
-        activities.closeExpired();
-        journal.prune(60);
-        selfMemory.prune();
-        const facts = memory.consolidateFacts();
-        const pruned = memory.prune(settings.get().memory.retentionDays);
-        const cached = await tts.cleanup();
-        const voiceFiles = await voice.cleanupMedia();
-        const relationships = social.decayRelationships(1);
-        logger.info({ facts, pruned, cached, voiceFiles, relationships }, 'Mantenimiento diario');
-      }),
-      scheduleDaily(3, memory.timezone, async () => {
-        const path = await backupDatabase(db, config.backupDir, config.backupKeep);
-        logger.info({ path }, 'Backup diario completado');
-      }),
-      scheduleInterval(5 * 60_000, async () => {
-        const snapshot = await health.check();
-        if (!snapshot.ok) logger.warn({ checks: snapshot.checks }, 'Healthcheck degradado');
-      }),
       // Pulso de iniciativa: el agente decide si vale la pena iniciar o
       // continuar una conversación, en texto o voz. No hay guiones ni frases
       // predefinidas; solo contexto y herramientas.
@@ -1132,11 +1213,9 @@ async function main(): Promise<void> {
     const pendingBursts = deps.bursts?.hasPending() ?? false;
     if (pending > 0 || pendingBursts) {
       logger.info({ pending, pendingBursts }, 'Esperando respuestas en curso antes de apagar');
-      // La respuesta completa tarda ~16 s de mediana; con 8 s se perdían
-      // mensajes en cada reinicio. Los grupos de ráfaga también cuentan:
-      // si el autor está escribiendo, el turno aún no empezó y antes se
-      // cortaba sin esperar.
-      const deadline = Date.now() + 25_000;
+      // La gracia externa (systemd/Docker) es de 45 s. El presupuesto interno
+      // deja margen: 15 s de respuestas + 3 s de drenaje del scheduler.
+      const deadline = Date.now() + 15_000;
       while (Date.now() < deadline) {
         if (inflightCount() === 0 && !(deps.bursts?.hasPending() ?? false)) break;
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1151,28 +1230,36 @@ async function main(): Promise<void> {
       }
     }
     presence.stop();
-    const stopped = await scheduler.stop();
+    const stopped = await scheduler.stop({ timeoutMs: 3_000 });
     for (const timer of timers) timer.stop();
     await voice.leaveAll().catch(() => undefined);
     await dashboard?.stop().catch(() => undefined);
     client.destroy();
     if (stopped.forced) {
-      // Un handler ignoró el abort y puede seguir usando SQLite. Cerrar la
-      // base aquí dejaría al job con una conexión muerta: se marca el cierre
-      // como forzado y el proceso termina sin cerrar la base a mano.
       logger.warn(
         { remaining: stopped.remaining },
-        'Cierre forzado con jobs en vuelo; no se cierra SQLite',
+        'Cierre forzado con jobs en vuelo; se cierra SQLite igualmente antes de salir',
       );
-    } else {
+    }
+    // SQLite se cierra siempre: es idempotente y el proceso va a terminar en
+    // ~100 ms; dejar el descriptor abierto no protege a nadie.
+    try {
       db.close();
+    } catch (error) {
+      logger.warn({ err: error }, 'No se pudo cerrar SQLite al apagar');
     }
     setTimeout(() => process.exit(0), 100).unref?.();
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('unhandledRejection', (reason) => {
+    metrics.counter('karakord_process_errors_total', { kind: 'unhandled_rejection' });
     logger.error({ err: reason }, 'Promesa rechazada sin manejar');
+  });
+  process.on('uncaughtException', (error) => {
+    metrics.counter('karakord_process_errors_total', { kind: 'uncaught_exception' });
+    logger.fatal({ err: error }, 'Excepción no controlada; apagando de forma ordenada');
+    void shutdown('uncaughtException');
   });
 
   if (discordToken) {

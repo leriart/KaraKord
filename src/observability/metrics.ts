@@ -30,19 +30,26 @@ export class Metrics {
   private readonly gauges = new Map<string, number>();
   private readonly histograms = new Map<string, number[]>();
   private readonly startedAt = Date.now();
+  /** Series vistas por `tipo|métrica`, para acotar la cardinalidad. */
+  private readonly series = new Map<string, number>();
+  private readonly maxSeriesPerMetric: number;
+
+  constructor(options: { maxSeriesPerMetric?: number } = {}) {
+    this.maxSeriesPerMetric = Math.max(1, options.maxSeriesPerMetric ?? 100);
+  }
 
   counter(name: string, labels: Labels = {}, value = 1): void {
-    const key = this.key('c', name, labels);
+    const key = this.keyForWrite('c', name, labels);
     this.counters.set(key, (this.counters.get(key) ?? 0) + value);
   }
 
   gauge(name: string, value: number, labels: Labels = {}): void {
-    this.gauges.set(this.key('g', name, labels), value);
+    this.gauges.set(this.keyForWrite('g', name, labels), value);
   }
 
   observe(name: string, value: number, labels: Labels = {}): void {
     if (!Number.isFinite(value)) return;
-    const key = this.key('h', name, labels);
+    const key = this.keyForWrite('h', name, labels);
     const values = this.histograms.get(key) ?? [];
     values.push(value);
     if (values.length > 5_000) values.splice(0, values.length - 5_000);
@@ -81,7 +88,10 @@ export class Metrics {
     const lines: string[] = [];
     for (const [key, value] of this.counters) {
       const { name, labels } = this.parse('c', key, value);
-      lines.push(`${metricName(name)}_total${this.formatLabels(labels)} ${value}`);
+      const base = metricName(name);
+      // Un contador ya puede llamarse `*_total`; no dupliques el sufijo.
+      const series = base.endsWith('_total') ? base : `${base}_total`;
+      lines.push(`${series}${this.formatLabels(labels)} ${value}`);
     }
     for (const [key, value] of this.gauges) {
       const { name, labels } = this.parse('g', key, value);
@@ -105,10 +115,29 @@ export class Metrics {
     this.counters.clear();
     this.gauges.clear();
     this.histograms.clear();
+    this.series.clear();
   }
 
   private key(type: string, name: string, labels: Labels): string {
     return `${type}|${name}|${labelKey(labels)}`;
+  }
+
+  /**
+   * Clave de escritura con tope de series por métrica. Al superar el límite,
+   * las etiquetas nuevas se agrupan en `other="true"` en vez de crear series
+   * sin fin (p. ej. una ruta o un id inesperados).
+   */
+  private keyForWrite(type: string, name: string, labels: Labels): string {
+    const full = this.key(type, name, labels);
+    const group = `${type}|${name}`;
+    if (this.series.has(full)) return full;
+    const count = this.series.get(group) ?? 0;
+    if (count >= this.maxSeriesPerMetric) {
+      return this.key(type, name, { other: 'true' });
+    }
+    this.series.set(full, 1);
+    this.series.set(group, count + 1);
+    return full;
   }
 
   private parse(

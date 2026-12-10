@@ -36,7 +36,7 @@ import type { SummaryService } from '../memory/summaries.js';
 import { JobsRepo } from '../scheduler/jobs.js';
 import { BondMemory } from '../memory/bonds.js';
 import { DashboardAuth, type DashboardSession } from './auth.js';
-import { registerProviderRoutes } from './providers.js';
+import { registerProviderRoutes, parseBaseUrl } from './providers.js';
 import {
   buildInsights,
   cancelJob,
@@ -91,7 +91,11 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
   const app = Fastify({
     logger: false,
     bodyLimit: MAX_BODY,
-    trustProxy: deps.config.dashboard.trustProxy,
+    // `X-Forwarded-For` solo se cree si el salto inmediato es loopback (el
+    // proxy local). Con `true` cualquier cliente directo podía falsificar su IP
+    // y saltarse la allowlist y el rate limit. Un proxy en otra interfaz debe
+    // ir en DASHBOARD_ALLOWED_IPS y no podrá reescribir la IP del cliente.
+    trustProxy: deps.config.dashboard.trustProxy ? 'loopback' : false,
   });
   await app.register(cookie);
   const auth = new DashboardAuth(deps.db, deps.memory, {
@@ -173,7 +177,9 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
   app.addHook('onResponse', async (request, reply) => {
     deps.metrics.observe('karakord_http_duration_ms', reply.elapsedTime, {
       method: request.method,
-      route: request.routeOptions.url ?? request.url.split('?')[0] ?? 'unknown',
+      // Solo rutas registradas: la URL cruda de un 404 es cardinalidad sin
+      // límite (scanners, ids aleatorios). Lo no emparejado va a `unmatched`.
+      route: request.routeOptions.url ?? 'unmatched',
       status: String(reply.statusCode),
     });
   });
@@ -186,10 +192,27 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
   app.get('/healthz', async (_request, reply) => {
     try {
       const stats = deps.memory.stats();
-      return reply.code(200).send({
-        ok: true,
+      // Liveness con Discord: si hay token configurado pero el cliente no está
+      // listo, el bot no puede hacer su trabajo. Sin token (modo
+      // configuración) se considera sano para no reiniciar el contenedor en
+      // bucle mientras el operador configura las conexiones.
+      let discord:
+        | { status: 'unmanaged' | 'unconfigured' | 'ready' | 'down' }
+        | undefined;
+      let discordOk = true;
+      if (deps.client) {
+        const configured =
+          Boolean(deps.config.discord.token) || secretConfigured('discord.token');
+        const ready = deps.client.isReady();
+        const status = !configured ? 'unconfigured' : ready ? 'ready' : 'down';
+        discord = { status };
+        discordOk = !configured || ready;
+      }
+      return reply.code(discordOk ? 200 : 503).send({
+        ok: discordOk,
         uptimeSeconds: Math.round((Date.now() - startedAt) / 1_000),
         database: { messages: stats.messages, facts: stats.facts },
+        ...(discord ? { discord } : {}),
       });
     } catch (error) {
       return reply.code(503).send({ ok: false, error: 'database' });
@@ -426,6 +449,7 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     return buildInsights(deps.db, {
       days: query.data.days,
       guildId: query.data.guildId,
+      timezone: deps.config.karakord.timezone,
     });
   });
 
@@ -749,6 +773,16 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     const parsed = connectionsSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: validationMessage(parsed.error) });
     const { ai = {}, judgeAi = {}, useSeparateJudge, discord = {} } = parsed.data;
+    // Misma validación que /api/providers: una baseUrl mal formada o con
+    // credenciales no debe llegar a guardarse y romper el cerebro después.
+    if (ai.baseUrl !== undefined) {
+      const check = parseBaseUrl(ai.baseUrl);
+      if (!check.ok) return reply.code(400).send({ error: check.error });
+    }
+    if (judgeAi.baseUrl !== undefined) {
+      const check = parseBaseUrl(judgeAi.baseUrl);
+      if (!check.ok) return reply.code(400).send({ error: `juez: ${check.error}` });
+    }
     const aiPatch: Record<string, unknown> = {};
     const judgeAiPatch: Record<string, unknown> = {};
     for (const key of AI_CONNECTION_FIELDS) {
@@ -2119,7 +2153,8 @@ function clientIp(request: FastifyRequest): string {
 function metricsAllowed(request: FastifyRequest, config: AppConfig): boolean {
   if (config.dashboard.metricsToken) {
     const auth = request.headers.authorization;
-    return auth === `Bearer ${config.dashboard.metricsToken}`;
+    // Comparación constante: un `===` filtra longitud/prefijo por tiempo.
+    return typeof auth === 'string' && safeEqual(auth, `Bearer ${config.dashboard.metricsToken}`);
   }
   const ip = clientIp(request);
   return ip === '127.0.0.1' || ip === '::1';

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
 import { logger } from '../src/logger.js';
 import { Metrics } from '../src/observability/metrics.js';
@@ -6,8 +6,8 @@ import { JobsRepo } from '../src/scheduler/jobs.js';
 import { Scheduler } from '../src/scheduler/scheduler.js';
 import { ReminderService } from '../src/scheduler/reminders.js';
 import { parseWhen, TimeParseError, zonedParts } from '../src/scheduler/time.js';
-import { nextDailyAt } from '../src/scheduler/recurring.js';
-import { parseActivity } from '../src/scheduler/presence.js';
+import { nextDailyAt, scheduleDailyAdaptive } from '../src/scheduler/recurring.js';
+import { parseActivity, PresenceService } from '../src/scheduler/presence.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 import { createFakeMessage } from './helpers/fakeDiscord.js';
 
@@ -272,6 +272,41 @@ describe('JobsRepo y Scheduler', () => {
     await scheduler.drain();
     expect(jobs.get(job.id)?.status).toBe('failed');
   });
+
+  it('reencola todos los running al arrancar, sin esperar el umbral', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    const scheduler = new Scheduler(jobs, logger, new Metrics(), { pollMs: 10_000 });
+    const job = jobs.add({ type: 'later', runAt: Date.now() + 60_000, payload: {} });
+    jobs.claim(job.id);
+    expect(jobs.get(job.id)?.status).toBe('running');
+    scheduler.start();
+    expect(jobs.get(job.id)?.status).toBe('pending');
+    await scheduler.stop();
+  });
+
+  it('no reclama un job si canRun devuelve false', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    let ready = false;
+    const scheduler = new Scheduler(jobs, logger, new Metrics(), {
+      pollMs: 10_000,
+      canRun: () => ready,
+    });
+    let ran = false;
+    scheduler.register('gated', async () => {
+      ran = true;
+    });
+    const job = jobs.add({ type: 'gated', runAt: Date.now() - 1, payload: {} });
+    await scheduler.tick();
+    expect(ran).toBe(false);
+    expect(jobs.get(job.id)?.status).toBe('pending');
+    ready = true;
+    await scheduler.tick();
+    await scheduler.drain();
+    expect(ran).toBe(true);
+    await scheduler.stop();
+  });
 });
 
 describe('ReminderService', () => {
@@ -323,6 +358,35 @@ describe('ReminderService', () => {
     });
     await expect(reminders.deliver(jobs.get(result.id)!)).rejects.toThrow('ya no existe');
   });
+
+  it('no reenvía si falla el registro posterior al envío', async () => {
+    env = createTestEnv();
+    const jobs = new JobsRepo(env.db);
+    let sent = 0;
+    const channel = {
+      send: async () => {
+        sent += 1;
+        return { id: 'msg' };
+      },
+    };
+    const client = {
+      channels: { fetch: async () => channel },
+    } as unknown as Client;
+    const reminders = new ReminderService(jobs, client, env.memory, logger);
+    const result = reminders.schedule({
+      channelId: 'channel-1',
+      userId: 'user-1',
+      text: 'tomar agua',
+      when: 'en 1 minuto',
+    });
+    // El envío ya ocurrió; el fallo secundario no debe escapar del handler
+    // (si escapara, el job se reintentaría y el recordatorio saldría dos veces).
+    env.memory.recordMessage = () => {
+      throw new Error('disco lleno');
+    };
+    await expect(reminders.deliver(jobs.get(result.id)!)).resolves.toBeUndefined();
+    expect(sent).toBe(1);
+  });
 });
 
 describe('presencia', () => {
@@ -330,5 +394,58 @@ describe('presencia', () => {
     expect(parseActivity('escuchando spotify')).toMatchObject({ name: 'spotify' });
     expect(parseActivity('jugando ajedrez')).toMatchObject({ name: 'ajedrez' });
     expect(parseActivity('en modo chill')).toMatchObject({ name: 'en modo chill' });
+  });
+
+  it('relee el intervalo de rotación al cambiar settings', () => {
+    vi.useFakeTimers();
+    try {
+      env = createTestEnv();
+      let rotations = 0;
+      const client = {
+        user: { setPresence: () => { rotations += 1; } },
+      } as unknown as Client;
+      const presence = new PresenceService(client, env.settings, logger);
+      env.settings.update({ presence: { intervalMs: 30_000 } });
+      presence.start();
+      expect(rotations).toBe(1);
+      vi.advanceTimersByTime(30_000);
+      expect(rotations).toBe(2);
+      // El temporizador relee el valor al re-armarse.
+      env.settings.update({ presence: { intervalMs: 120_000 } });
+      vi.advanceTimersByTime(30_000);
+      expect(rotations).toBe(3);
+      vi.advanceTimersByTime(119_000);
+      expect(rotations).toBe(3);
+      vi.advanceTimersByTime(1_000);
+      expect(rotations).toBe(4);
+      presence.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('scheduleDailyAdaptive', () => {
+  it('se re-arma cuando cambia la hora configurada', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-03T18:00:00Z'));
+      let hour = 4;
+      let fired = 0;
+      const handle = scheduleDailyAdaptive(() => hour, 'UTC', () => {
+        fired += 1;
+      });
+      // El poll detecta la nueva hora y re-arma para las 05:00 del día siguiente.
+      hour = 5;
+      vi.advanceTimersByTime(60_000);
+      // 10 h desde las 18:00 son las 04:00: con la hora vieja ya habría saltado.
+      vi.advanceTimersByTime(10 * 3_600_000 - 60_000);
+      expect(fired).toBe(0);
+      vi.advanceTimersByTime(3_600_000);
+      expect(fired).toBe(1);
+      handle.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

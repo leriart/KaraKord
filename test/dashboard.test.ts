@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import type { Client } from 'discord.js';
 import { createDashboard, type DashboardServer } from '../src/dashboard/server.js';
 import { SecretStore } from '../src/security/secrets.js';
 import { totp } from '../src/security/totp.js';
@@ -28,7 +29,7 @@ afterEach(async () => {
 
 async function setup(
   overrides: Record<string, string> = {},
-  options: { judgeBrain?: FakeBrain } = {},
+  options: { judgeBrain?: FakeBrain; client?: Client } = {},
 ): Promise<void> {
   env = createTestEnv(overrides);
   const brain = new FakeBrain('Hola desde el playground.');
@@ -50,6 +51,7 @@ async function setup(
     health,
     capabilities,
     secrets,
+    ...(options.client ? { client: options.client } : {}),
     startedAt: Date.now(),
     version: 'test',
   });
@@ -564,8 +566,96 @@ describe('dashboard', () => {
     await setup({ DASHBOARD_ALLOWED_IPS: '203.0.113.10' });
     const index = await app.inject({ method: 'GET', url: '/' });
     expect(index.statusCode).toBe(403);
+    // Sin DASHBOARD_TRUST_PROXY la cabecera no se cree: no se puede falsificar
+    // la IP para saltarse la allowlist.
+    const spoofed = await app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { 'x-forwarded-for': '203.0.113.10' },
+    });
+    expect(spoofed.statusCode).toBe(403);
     const health = await app.inject({ method: 'GET', url: '/healthz' });
     expect(health.statusCode).toBe(200);
+  });
+
+  it('con trust proxy solo confía en un salto loopback', async () => {
+    await setup({ DASHBOARD_ALLOWED_IPS: '203.0.113.10', DASHBOARD_TRUST_PROXY: 'true' });
+    const viaProxy = await app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { 'x-forwarded-for': '203.0.113.10' },
+    });
+    expect(viaProxy.statusCode).toBe(200);
+    const direct = await app.inject({ method: 'GET', url: '/' });
+    expect(direct.statusCode).toBe(403);
+  });
+
+  it('exige el token de métricas con comparación constante', async () => {
+    await setup({ METRICS_TOKEN: 'metrics-secret' });
+    const wrong = await app.inject({
+      method: 'GET',
+      url: '/metrics',
+      headers: { authorization: 'Bearer otro' },
+    });
+    expect(wrong.statusCode).toBe(403);
+    const missing = await app.inject({ method: 'GET', url: '/metrics' });
+    expect(missing.statusCode).toBe(403);
+    const ok = await app.inject({
+      method: 'GET',
+      url: '/metrics',
+      headers: { authorization: 'Bearer metrics-secret' },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).toContain('karakord_uptime_seconds');
+  });
+
+  it('rechaza baseUrl de IA mal formadas en conexiones', async () => {
+    await setup();
+    const owner = await login();
+    for (const baseUrl of ['ftp://example.com', 'http://usuario:clave@example.com', 'no-es-url']) {
+      const rejected = await app.inject({
+        method: 'PUT',
+        url: '/api/connections',
+        headers: authHeaders(owner),
+        payload: { ai: { baseUrl } },
+      });
+      expect(rejected.statusCode, baseUrl).toBe(400);
+    }
+    const accepted = await app.inject({
+      method: 'PUT',
+      url: '/api/connections',
+      headers: authHeaders(owner),
+      payload: { ai: { baseUrl: 'http://127.0.0.1:9000/v1' } },
+    });
+    expect(accepted.statusCode).toBe(200);
+  });
+
+  it('refleja Discord en healthz: caído solo si hay token configurado', async () => {
+    let ready = false;
+    const client = { isReady: () => ready } as unknown as Client;
+    await setup({}, { client });
+    const down = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(down.statusCode).toBe(503);
+    expect(down.json()).toMatchObject({ ok: false, discord: { status: 'down' } });
+    ready = true;
+    const up = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(up.statusCode).toBe(200);
+    expect(up.json()).toMatchObject({ ok: true, discord: { status: 'ready' } });
+  });
+
+  it('borra sesiones caducadas con DashboardAuth.cleanup', async () => {
+    await setup();
+    await login();
+    env.db.prepare('UPDATE dashboard_sessions SET expires_at = 0').run();
+    expect(
+      (env.db.prepare('SELECT COUNT(*) AS count FROM dashboard_sessions').get() as { count: number })
+        .count,
+    ).toBeGreaterThan(0);
+    dashboard.auth.cleanup();
+    expect(
+      (env.db.prepare('SELECT COUNT(*) AS count FROM dashboard_sessions').get() as { count: number })
+        .count,
+    ).toBe(0);
   });
 
   it('sirve la página Humanidad y guarda su bloque completo', async () => {

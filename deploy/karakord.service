@@ -15,7 +15,9 @@ ExecStart=/usr/bin/node /opt/karakord/dist/src/index.js
 Restart=always
 RestartSec=5
 KillSignal=SIGTERM
-TimeoutStopSec=30
+# El apagado ordenado interno usa ~15 s de respuestas + 3 s de scheduler.
+# 45 s deja margen para I/O lento sin que systemd mate el proceso a mitad.
+TimeoutStopSec=45
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true

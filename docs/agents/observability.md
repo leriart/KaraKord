@@ -54,8 +54,8 @@ Backups
 
 - **Petición:** handler → contador/histograma → respuesta; el dashboard agrega
   latencia, decisiones y coste.
-- **Health:** cada 5 min se ejecutan database/gateway/budget; si falla, se emite
-  una alerta con cooldown.
+- **Health:** cada 5 min se ejecutan database/gateway/budget/discord; si falla,
+  se emite una alerta con cooldown.
 - **Backup:** job diario o `npm run backup` → `db.backup()` → poda por retención.
 - **Diagnóstico:** logs del buffer + auditoría + snapshot de métricas.
 
@@ -75,10 +75,17 @@ Backups
 
 - Counters: `karakord_responses_total`, `karakord_decisions_total`,
   `karakord_brain_errors_total`, `karakord_send_errors_total`,
-  `karakord_jobs_total`, `karakord_voice_*`, `karakord_cost_cents_total`, etc.
+  `karakord_jobs_total`, `karakord_voice_*`, `karakord_cost_cents_total`,
+  `karakord_process_errors_total` (rechazos/excepciones no controladas),
+  `karakord_image_retry_total` (reintento acotado del aviso de dibujo).
 - Histograms: `karakord_response_latency_ms`, `karakord_brain_first_token_ms`,
   `karakord_job_duration_ms`, `karakord_voice_ttfa_ms`, `karakord_stt_latency_ms`.
 - Gauges: `karakord_health`, `karakord_uptime_seconds` (expuesto en Prometheus).
+
+Prometheus no añade `_total` si el contador ya termina así. La etiqueta
+`route` de `karakord_http_duration_ms` usa la ruta registrada o `unmatched`
+para 404: nunca la URL cruda. Cada métrica tiene un tope de series (100 por
+defecto); las etiquetas nuevas que lo superan se agrupan en `other="true"`.
 
 `GET /metrics` devuelve formato Prometheus 0.0.4. Solo se permite desde loopback
 o con `Authorization: Bearer <METRICS_TOKEN>`. El dashboard muestra un snapshot
@@ -94,12 +101,17 @@ mensajes) ni texto libre. Usa guild/canal solo cuando sea necesario y acotado.
 - `database`: `memory.stats()` funciona.
 - `gateway`: `brain.health()` responde.
 - `budget`: el gasto no superó el presupuesto diario.
+- `discord`: cliente listo. Sin token configurado (modo configuración) cuenta
+  como sano; con token y sin conexión, degrada.
 - Devuelve 200 si todo está bien, 503 si algo falla.
 - Si falla, envía un webhook (`KARAKORD_ALERT_WEBHOOK`) con cooldown de 10 min.
 
 `GET /healthz`:
 
-- Liveness simple: base de datos y uptime.
+- Liveness para Docker: base de datos y uptime.
+- Si el proceso tiene cliente de Discord y hay token configurado, exige
+  `client.isReady()`; sin token responde 200 (`discord.status=unconfigured`)
+  para no reiniciar el contenedor en bucle durante la configuración.
 - Es el usado por Docker `HEALTHCHECK`.
 - No consulta el proveedor de IA para no bloquear el arranque.
 
@@ -133,11 +145,12 @@ mensajes) ni texto libre. Usa guild/canal solo cuando sea necesario y acotado.
 
 - **Los logs no contienen secretos.**
 - **Las métricas no crecen sin límite**: los histogramas guardan hasta 5.000
-  valores y recortan los más viejos.
+  valores y cada métrica acota sus series (exceso → `other="true"`).
 - **`/metrics` no es público.**
 - **`/healthz` no depende de la IA** para no reiniciar el contenedor por un
-  proveedor lento.
-- **El backup es consistente** y la retención no borra el más reciente.
+  proveedor lento. Sin token de Discord (modo configuración) es sano.
+- **El backup es consistente** y la retención nunca borra la copia recién
+  creada (con `keep=0` conserva al menos la última).
 - **El presupuesto se evalúa por día y por zona del bot.**
 - **Una alerta no se repite cada minuto** (cooldown).
 

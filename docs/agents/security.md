@@ -104,8 +104,12 @@ Datos
 - Login: 8 intentos por IP cada 5 minutos.
 - API autenticada: 300 peticiones por minuto por IP.
 - El rate limiter es en memoria por proceso; un reinicio lo reinicia.
-- No confíes en `X-Forwarded-For` salvo `DASHBOARD_TRUST_PROXY=true` y un proxy
-  de confianza.
+- No confíes en `X-Forwarded-For` salvo `DASHBOARD_TRUST_PROXY=true` **y** que
+  el salto inmediato sea loopback (proxy local). Un cliente directo no puede
+  falsificar su IP para saltarse la allowlist ni el rate limit. Si el proxy
+  escucha en otra interfaz, añade su IP a `DASHBOARD_ALLOWED_IPS` y asume que
+  la IP vista será la del proxy.
+- `METRICS_TOKEN` se compara con `timingSafeEqual`, no con `===`.
 - Los endpoints públicos (`/health`, `/healthz`, `/version`, `/metrics`) tienen
   su propio control: `/metrics` solo loopback o `METRICS_TOKEN`.
 

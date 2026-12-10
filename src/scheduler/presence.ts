@@ -49,12 +49,24 @@ export class PresenceService {
   start(): void {
     if (this.timer) return;
     this.rotate();
-    this.timer = setInterval(() => this.rotate(), this.settings.get().presence.intervalMs);
+    this.arm();
+  }
+
+  /**
+   * Re-arma tras cada rotación leyendo el intervalo actual: si el operador lo
+   * cambia en el dashboard, se aplica en la siguiente vuelta sin reiniciar.
+   */
+  private arm(): void {
+    const intervalMs = Math.max(30_000, this.settings.get().presence.intervalMs);
+    this.timer = setTimeout(() => {
+      this.rotate();
+      this.arm();
+    }, intervalMs);
     this.timer.unref?.();
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
+    if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
   }
 

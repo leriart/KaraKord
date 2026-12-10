@@ -3,7 +3,7 @@ services:
     build: .
     restart: unless-stopped
     init: true
-    stop_grace_period: 30s
+    stop_grace_period: 45s
     env_file: .env
     environment:
       # El dashboard debe escuchar en todas las interfaces DENTRO del

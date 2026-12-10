@@ -49,7 +49,12 @@ src/index.ts
 - **Intento del agente:** `agent.intent` → `AgentService.run` → tools → fin.
 - **Respuesta tardía:** `human.reply` → validaciones → responder.
 - **Reintento:** error → `fail` → backoff → `pending` o `failed`.
-- **Arranque:** requeue de `running` viejos y arranque del bucle.
+- **Arranque:** reencola **todos** los `running` (no había handlers propios en
+  vuelo) y arranca el bucle, aunque Discord aún no haya conectado. El
+  scheduler se inicia fuera del evento `ready`; los jobs que necesitan Discord
+  se quedan `pending` hasta que el cliente esté listo.
+- **Recuperación en caliente:** cada minuto se reencolan los `running` con más
+  de `max(5 min, 2 * timeout)` sin avanzar.
 
 ## Modelo de jobs
 
@@ -68,10 +73,17 @@ Garantías:
   tomen el mismo job.
 - **Reintentos:** hasta 3 intentos por defecto; backoff
   `min(60 s, 2^attempts * 5 s)`.
-- **Recuperación:** al arrancar, los `running` más viejos que
-  `max(5 min, 2 * timeout)` vuelven a `pending`.
+- **Recuperación:** al arrancar, todos los `running` vuelven a `pending`: un
+  solo proceso escribe la base y en ese momento no hay handlers en vuelo, así
+  que cualquier `running` es de una ejecución anterior. La recuperación
+  periódica en caliente usa el umbral `max(5 min, 2 * timeout)` para no tocar
+  handlers vivos.
 - **Timeout:** 120 s por handler; un timeout no reintenta indefinidamente.
-- **Cancelación:** `cancel()` marca `cancelled` si sigue pendiente/en ejecución.
+- **Cancelación:** `cancel()` marca `cancelled` si sigue pendiente o en
+  ejecución. El panel puede cancelar un `running` atascado; un handler que
+  termine después no pisa el estado.
+- **Sin Discord:** los jobs que lo necesitan no se reclaman hasta que el
+  cliente esté listo; no se marcan fallidos por falta de conexión.
 
 ## Trabajos registrados
 
@@ -95,7 +107,8 @@ Al entregar:
 - verifica que el canal exista y acepte mensajes;
 - rechaza canales con política `off`;
 - envía con `allowedMentions` solo al autor;
-- registra el mensaje en memoria e indexa el texto;
+- registra el mensaje en memoria e indexa el texto (si esto falla, se loguea
+  pero el job queda completado: el mensaje ya salió y no se reenvía);
 - incrementa `karakord_reminders_delivered_total`.
 
 ### Respuestas tardías
@@ -116,22 +129,27 @@ Al entregar:
 
 ## Tareas periódicas
 
-Se programan al conectar (`client.once('ready')`), con la zona
-`memory.timezone` (`KARAKORD_TIMEZONE`):
+El **scheduler, el mantenimiento, el backup y el health** arrancan aunque
+Discord no haya conectado: en modo configuración el operador necesita que la
+base se mantenga sola. Las tareas que usan el cliente (presencia, catch-up,
+resumen de canales, iniciativa) se programan al conectar
+(`client.once('ready')`), con la zona `memory.timezone`
+(`KARAKORD_TIMEZONE`):
 
 | Tarea | Frecuencia | Notas |
 | --- | --- | --- |
 | Resumen diario | `summary.hour` (env `KARAKORD_SUMMARY_HOUR`, default 4) | Recorre canales permitidos |
-| Mantenimiento | 04:00 | Consolida hechos, poda retención, limpia TTS/voz, decae relaciones |
+| Mantenimiento | 04:00 | Consolida hechos, poda retención, limpia TTS/voz, decae relaciones, purga sesiones del dashboard caducadas |
 | Backup | 03:00 | `backupDatabase` con retención |
-| Health | cada 5 min | Alerta si algún check falla |
+| Health | cada 5 min | Alerta si algún check falla (DB, IA, presupuesto, Discord) |
 | Pulso de agente | cada 15 min (primero a los 60 s) | Iniciativa autónoma en guild/MD |
 | Iniciativa social | cada 30 min (primero a los 2 min) | Follow-ups, cumpleaños, eventos |
 | Presencia | `presence.intervalMs` (default 300.000 ms) | Rotación de actividad |
 
 Los timers usan `unref()` para no impedir el apagado. El scheduler se detiene y
-drena en `SIGINT`/`SIGTERM`. La hora del resumen se lee al arrancar: si la
-cambias en el dashboard, reinicia el proceso para reprogramarla.
+drena en `SIGINT`/`SIGTERM`. La hora del resumen y el intervalo de presencia se
+releen en cada vuelta (el resumen con un poll de un minuto): cambiarlos en el
+dashboard no exige reiniciar.
 
 ## Zona horaria
 
@@ -173,7 +191,7 @@ Para una prueba manual, pide un recordatorio a 1–2 minutos y revisa el log
 | Riesgo | Mitigación |
 | --- | --- |
 | Job duplicado | `key` + claim atómico |
-| Pérdida por crash | SQLite + requeue de `running` viejos |
+| Pérdida por crash | SQLite + requeue de todos los `running` al arrancar |
 | Recordatorio en canal borrado/off | validación al entregar |
 | Fechas mal interpretadas | `parseWhen` + zona explícita + tests |
 | Iniciativa fuera de horario | `isQuietNow` y configuración |

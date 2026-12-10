@@ -188,7 +188,7 @@ function persistSettings(deps: ProvidersDeps, next: RuntimeSettings): void {
   deps.settings.replace(next, 'dashboard', undefined, { reason: 'providers.disconnect' });
 }
 
-function parseBaseUrl(raw: string): { ok: true; value: string } | { ok: false; error: string } {
+export function parseBaseUrl(raw: string): { ok: true; value: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (trimmed === '') return { ok: true, value: '' };
   if (trimmed.length > 500) return { ok: false, error: 'baseUrl demasiado larga (máx. 500)' };

@@ -12,6 +12,12 @@ export interface SchedulerOptions {
   maxInFlight?: number;
   /** Corte defensivo para que un handler colgado no bloquee la cola. */
   jobTimeoutMs?: number;
+  /**
+   * Filtro opcional por job. Devuelve false cuando el job no puede reclamarse
+   * todavía (p. ej. necesita un cliente de Discord listo). El job sigue
+   * `pending`: no se marca fallido ni se pierde.
+   */
+  canRun?: (job: JobRecord) => boolean;
 }
 
 export interface SchedulerStopOptions {
@@ -47,6 +53,7 @@ export class Scheduler {
   private readonly handlers = new Map<string, JobHandler>();
   private readonly maxInFlight: number;
   private readonly jobTimeoutMs: number;
+  private lastStaleCheck = 0;
 
   constructor(
     private readonly jobs: JobsRepo,
@@ -67,10 +74,14 @@ export class Scheduler {
     if (this.timer) return;
     this.stopping = false;
     const pollMs = this.options.pollMs ?? 1_000;
-    const requeued = this.jobs.requeueStaleRunning(Math.max(5 * 60_000, this.jobTimeoutMs * 2));
+    // Al arrancar no hay handlers propios en vuelo: todo `running` es de una
+    // ejecución anterior que no pudo terminar. Se reencola sin esperar el
+    // umbral, que solo aplica a la recuperación periódica en caliente.
+    const requeued = this.jobs.requeueRunning();
     if (requeued > 0) {
       this.logger.warn({ requeued }, 'Jobs que quedaron en ejecución tras un cierre se reencolaron');
     }
+    this.lastStaleCheck = Date.now();
     this.timer = setInterval(() => {
       void this.tick();
     }, pollMs);
@@ -124,12 +135,22 @@ export class Scheduler {
     if (this.ticking || this.stopping) return;
     this.ticking = true;
     try {
+      // Recuperación en caliente: un `running` que lleva más de
+      // max(5 min, 2*timeout) sin avanzar ya no puede ser un handler vivo.
+      if (now - this.lastStaleCheck >= 60_000) {
+        this.lastStaleCheck = now;
+        const stale = this.jobs.requeueStaleRunning(Math.max(5 * 60_000, this.jobTimeoutMs * 2));
+        if (stale > 0) {
+          this.logger.warn({ requeued: stale }, 'Jobs atascados en ejecución se reencolaron');
+        }
+      }
       if (this.running.size >= this.maxInFlight) return;
       const due = this.jobs.due(now, this.options.batch ?? 10);
       for (const candidate of due) {
         if (this.stopping) break;
         if (this.running.size >= this.maxInFlight) break;
         if (this.running.has(candidate.id)) continue;
+        if (this.options.canRun && !this.options.canRun(candidate)) continue;
         const job = this.jobs.claim(candidate.id);
         if (!job) continue;
         const task = this.runJob(job).finally(() => {

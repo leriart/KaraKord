@@ -68,6 +68,9 @@ permite auditar todo el frontend.
 - Rate limit: login 8 intentos / 5 min por IP; API 300 req/min por IP.
 - `DASHBOARD_ALLOWED_IPS` bloquea el resto de IPs; `/health` y `/healthz` quedan
   exentos para el healthcheck.
+- `DASHBOARD_TRUST_PROXY=true` solo hace caso a `X-Forwarded-For` cuando el
+  salto inmediato es loopback. Un cliente directo no puede falsificar su IP
+  para saltarse la allowlist ni el rate limit.
 
 ## Flujos
 
@@ -86,10 +89,10 @@ permite auditar todo el frontend.
 
 | Ruta | Uso |
 | --- | --- |
-| `GET /health` | Salud completa: DB + proveedor IA + presupuesto |
-| `GET /healthz` | Liveness para Docker (solo DB) |
+| `GET /health` | Salud completa: DB + proveedor IA + presupuesto + Discord |
+| `GET /healthz` | Liveness para Docker (DB y Discord si hay token) |
 | `GET /version` | Versión, uptime y versión de Node |
-| `GET /metrics` | Prometheus; loopback o `METRICS_TOKEN` |
+| `GET /metrics` | Prometheus; loopback o `METRICS_TOKEN` (comparación constante) |
 | `GET /` | SPA |
 
 ### Autenticación
@@ -127,7 +130,7 @@ permite auditar todo el frontend.
 | `GET /api/control` | Estado de la pausa global |
 | `GET /api/providers`, `/api/providers/:id/models` | Proveedores de IA, roles y modelos disponibles (admin) |
 | `GET /api/jobs?status=&limit=` | Tareas programadas y conteos (admin) |
-| `GET /api/insights?days=&guildId=` | Serie diaria de mensajes, respuestas y coste |
+| `GET /api/insights?days=&guildId=` | Serie diaria (zona del bot) de mensajes, respuestas y coste |
 | `GET /api/privacy/users/:id` | Consentimientos y contadores de una persona (admin) |
 | `GET /api/privacy/users/:id/export` | Descarga de sus datos (owner) |
 
@@ -160,6 +163,11 @@ permite auditar todo el frontend.
 
 `GET /api/audit` acepta filtros `actor`, `action`, `q`, `since` y `until`. Las
 consultas de estas rutas viven en `src/dashboard/operations.ts`.
+
+`POST /api/jobs/:id/cancel` acepta jobs `pending` y `running` (para liberar uno
+atascado). `PUT /api/connections` valida `baseUrl` con la misma regla que
+`/api/providers`: http/https, sin credenciales y con tamaño acotado. El
+histórico agrupa por el día local de `KARAKORD_TIMEZONE`.
 
 La lista exacta, payloads y códigos de error están en [`../API.md`](../API.md).
 Si agregas una ruta, actualiza ese documento y las pruebas de dashboard.
