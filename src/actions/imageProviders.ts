@@ -259,8 +259,19 @@ async function generateHordeImage(
       throw new ImageProviderError(status.message || 'el trabajo de AI Horde falló');
     }
     if (status.done) {
-      const img = status.generations?.[0]?.img;
-      if (!img) throw new ImageProviderError('AI Horde no devolvió imagen');
+      const raw = status.generations?.[0]?.img;
+      if (!raw) throw new ImageProviderError('AI Horde no devolvió imagen');
+      // Según el worker, `img` llega como URL absoluta, ruta relativa o base64.
+      let img = raw.trim();
+      if (img.startsWith('/')) img = 'https://aihorde.net' + img;
+      else if (!/^https?:|^data:/i.test(img) && img.length > 200) {
+        img = 'data:image/webp;base64,' + img;
+      }
+      if (!/^https?:|^data:/i.test(img)) {
+        throw new ImageProviderError(
+          'AI Horde devolvió una referencia de imagen no soportada: ' + img.slice(0, 60),
+        );
+      }
       const image = await downloadImage(img, 60_000);
       return { mime: image.mime, data: image.data, model: target.model };
     }
