@@ -3218,14 +3218,23 @@ export class AgentService implements AgentToolPort {
             users: [...new Set([mentionId, event.userId].filter((id): id is string => Boolean(id)))],
           },
         });
+        // El guild real del canal destino, no el del evento: enviar a otro
+        // servidor con el guild equivocado mezclaba los historiales.
+        const sentGuildId =
+          'guildId' in channel && channel.guildId
+            ? (channel.guildId as string)
+            : channel.id === event.channelId
+              ? event.guildId
+              : undefined;
         this.deps.memory.recordMessage({
           id: sent.id,
           channelId: channel.id,
-          guildId: event.guildId,
+          guildId: sentGuildId,
           userId: this.deps.client.user?.id ?? 'bot',
           authorName: settings.identity.name,
           role: 'assistant',
           content: truncate(text, MAX_AGENT_TEXT),
+          isDm: !sentGuildId,
         });
         this.textSends.set(event, (this.textSends.get(event) ?? 0) + 1);
         this.deps.memory.audit({
@@ -5286,16 +5295,23 @@ export class AgentService implements AgentToolPort {
     content: string,
     messageId: string,
   ): void {
+    // Si el destino es otro canal, el guild del evento no le corresponde: se
+    // toma el del canal real para no mezclar historiales entre servidores.
+    let guildId = event.guildId;
+    if (channelId !== event.channelId) {
+      const target = this.deps.client.channels.cache.get(channelId);
+      guildId = target && 'guildId' in target && target.guildId ? target.guildId : undefined;
+    }
     try {
       this.deps.memory.recordMessage({
         id: messageId,
         channelId,
-        guildId: event.guildId,
+        guildId,
         userId: this.deps.client.user?.id ?? 'bot',
         authorName: this.deps.settings.get().identity.name,
         role: 'assistant',
         content,
-        isDm: !event.guildId,
+        isDm: !guildId,
       });
     } catch {
       // Un fallo de memoria no debe convertir un envío exitoso en error.

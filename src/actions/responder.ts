@@ -735,7 +735,9 @@ export class ResponseService {
           systemMessage.content +=
             '\nTus dibujos guardados (lista real; no supongas otros):\n' +
             JSON.stringify(drawings) +
-            '\nResponde con esta lista. Para enviar uno usa send_image con su id. No encargues un dibujo nuevo si solo te preguntan por los que ya tienes.';
+            '\nReglas para este turno: la lista es la única verdad; nunca digas que no ves la galería ni que no tienes dibujos. ' +
+            'Nombra cuántos hay y cuál te gusta, con su fecha o modelo si viene al caso. ' +
+            'Para mandar uno usa send_image con su id exacto. No encargues un dibujo nuevo si solo te preguntan por los que ya tienes.';
         }
       } catch (error) {
         this.deps.logger.debug({ err: error }, 'No se pudieron consultar los dibujos propios');
