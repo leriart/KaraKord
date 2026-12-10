@@ -41,7 +41,8 @@ Consulta
 | `src/memory/summaries.ts` | Resúmenes diarios por canal (episodios) |
 | `src/memory/authorContext.ts` | Continuidad del autor en otros canales |
 | `src/memory/guildContext.ts` | Dossier del servidor para el prompt |
-| `src/memory/personalContext.ts` | Memoria personal cross-canal/MD |
+| `src/memory/personalContext.ts` | Memoria personal cross-canal visible/MD |
+| `src/security/visibility.ts` | Regla de canales visibles desde el canal actual |
 | `src/config.ts` | `KARAKORD_MEMORY_PATH`, retención, embeddings, recall |
 | `src/dashboard/server.ts` | Búsqueda, listados y borrado desde el panel |
 
@@ -130,6 +131,12 @@ Reglas de privacidad:
   privado actual (o sin guild).
 - Los mensajes de un canal no se buscan desde otro canal salvo que el rol lo
   permita (búsqueda de servidor para admins).
+- El contexto personal de `buildPersonalContext()` en servidor solo cita
+  mensajes, hechos y notas con canal de origen si ese canal es visible desde el
+  actual: el propio canal o uno donde `@everyone` tiene `ViewChannel`. Sin
+  conjunto explícito (`visibleChannelIds`), el default es solo el canal actual;
+  los canales con política `off` también se excluyen. En MD no se filtra. La
+  regla y el adaptador viven en `src/security/visibility.ts`.
 - Los MD no se inyectan en el contexto de guild.
 
 ### Resúmenes
@@ -181,6 +188,9 @@ Patrones de `extractConsentHints` (`src/human/signals.ts`):
 
 - **Aislamiento por guild.** Ningún recall de guild devuelve datos de otro guild.
 - **DM separado.** El contexto privado no se usa en canales públicos.
+- **Canales privados fuera del prompt.** En servidor, el contexto personal solo
+  cita otros canales visibles para todos desde el canal actual; los privados y
+  los de política `off` no entran.
 - **Hechos globales solo del autor.** No se exponen hechos globales de terceros.
 - **Consentimiento primero.** Sin `memoryConsent`, no se guardan perfiles ni
   hechos nuevos; sin `dmConsent`, no hay DM proactivo.
@@ -216,7 +226,7 @@ Patrones de `extractConsentHints` (`src/human/signals.ts`):
 
 ```bash
 npm run typecheck
-npx vitest run test/memory.test.ts test/facts.test.ts test/facts-hygiene.test.ts test/social-memory.test.ts test/recall.eval.test.ts
+npx vitest run test/memory.test.ts test/facts.test.ts test/facts-hygiene.test.ts test/social-memory.test.ts test/personal-context.test.ts test/visibility.test.ts test/recall.eval.test.ts
 npm run eval:memory
 npm run reindex:embeddings
 ```

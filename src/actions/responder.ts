@@ -27,6 +27,7 @@ import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import { buildAuthorContext } from '../memory/authorContext.js';
 import { buildPersonalContext } from '../memory/personalContext.js';
+import { guildVisibleChannelIds, offPolicyChannelIds } from '../security/visibility.js';
 import { extractCommitments } from '../human/signals.js';
 import { collectPresence, formatPresenceContext } from './presence.js';
 import { analyzeStyle, formatStyle } from '../util/style.js';
@@ -499,6 +500,21 @@ export class ResponseService {
             // no debe poder citar lo hablado en otra superficie.
             includeDms: isDM,
             includeOtherGuilds: isDM,
+            // En servidor tampoco se cita lo hablado en canales del mismo guild
+            // que la gente del canal actual no puede ver (staff, privados...).
+            ...(isDM
+              ? {}
+              : {
+                  visibleChannelIds: guildVisibleChannelIds(
+                    message.guild,
+                    channelId,
+                    {
+                      excludeChannelIds: guildId
+                        ? offPolicyChannelIds(this.deps.memory, guildId)
+                        : undefined,
+                    },
+                  ),
+                }),
           })
         : undefined;
     const humanState = this.deps.humanState && personalMemoryAllowed

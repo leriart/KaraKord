@@ -21,6 +21,13 @@ export interface PersonalContextOptions {
    * charla de otro guild no se mezcla con el canal actual.
    */
   includeOtherGuilds?: boolean;
+  /**
+   * Canales del mismo servidor desde los que se puede citar contenido en el
+   * canal actual. El canal actual siempre cuenta como visible. Si no se pasa,
+   * el comportamiento en servidor es el seguro: solo entra contenido del canal
+   * actual (o sin canal de origen atribuible); en MD no se filtra.
+   */
+  visibleChannelIds?: ReadonlySet<string> | string[];
   now?: number;
 }
 
@@ -89,6 +96,21 @@ export function buildPersonalContext(
   };
   const includeDms = options.includeDms === true;
   const includeOtherGuilds = options.includeOtherGuilds === true;
+  const visibleChannels: ReadonlySet<string> | undefined = options.visibleChannelIds
+    ? Array.isArray(options.visibleChannelIds)
+      ? new Set(options.visibleChannelIds)
+      : options.visibleChannelIds
+    : undefined;
+  // En servidor, sin una lista explícita de canales visibles el valor por
+  // defecto es el seguro: solo el canal actual. El contenido sin canal de
+  // origen atribuible (hechos globales del autor, notas sin canal) sigue
+  // entrando. En MD y en turnos sin canal no se filtra.
+  const channelFilterActive = !includeDms && Boolean(options.currentChannelId);
+  const channelVisible = (channelId?: string): boolean => {
+    if (!channelFilterActive || !channelId) return true;
+    if (channelId === options.currentChannelId) return true;
+    return visibleChannels?.has(channelId) === true;
+  };
   const currentGuildId = options.currentChannelId
     ? memory.getChannel(options.currentChannelId)?.guildId
     : undefined;
@@ -109,7 +131,8 @@ export function buildPersonalContext(
   const facts = memory
     .listFacts({ userId, limit: 60, includeExpired: false })
     .filter((fact) => fact.predicate !== 'note')
-    .filter(allowedGuild);
+    .filter(allowedGuild)
+    .filter((fact) => channelVisible(fact.channelId));
   if (facts.length > 0) {
     add('Hechos y datos:');
     for (const fact of facts.slice(0, 20)) {
@@ -126,13 +149,19 @@ export function buildPersonalContext(
     ...memory.searchUserNotes(userId, '', 8),
   ];
   for (const note of noteCandidates) {
-    if (!allowedGuild(note)) continue;
+    if (!allowedGuild(note) || !channelVisible(note.channelId)) continue;
     notes.set(note.id, note.text.replace(/^\[kara:[^\]]+\]\s*/i, '').trim());
   }
   for (const note of memory.searchLegacyNotes(query, 4)) {
     // Las notas heredadas pueden pertenecer al propio bot o a otra
     // persona; en el contexto de este autor solo se incluyen las suyas.
-    if (note.subjectId !== userId || !allowedGuild(note)) continue;
+    if (
+      note.subjectId !== userId ||
+      !allowedGuild(note) ||
+      !channelVisible(note.channelId)
+    ) {
+      continue;
+    }
     notes.set(note.id, note.text.replace(/^\[kara:[^\]]+\]\s*/i, '').trim());
   }
   if (notes.size > 0) {
@@ -155,6 +184,7 @@ export function buildPersonalContext(
     })
     .filter((message) => !message.isDm)
     .filter(surfaceAllowed)
+    .filter((message) => channelVisible(message.channelId))
     .filter((message) => {
       if (!options.allowedGuildIds) return true;
       return Boolean(message.guildId && options.allowedGuildIds.has(message.guildId));
@@ -171,6 +201,7 @@ export function buildPersonalContext(
       const fresh = relevant
         .filter((message) => !seen.has(message.id))
         .filter(surfaceAllowed)
+        .filter((message) => channelVisible(message.channelId))
         .filter((message) => {
           if (!options.allowedGuildIds || message.isDm) return true;
           return Boolean(message.guildId && options.allowedGuildIds.has(message.guildId));

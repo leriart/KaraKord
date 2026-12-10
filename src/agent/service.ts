@@ -25,6 +25,7 @@ import {
   type FollowUpTrigger,
 } from '../human/followUp.js';
 import { buildPersonalContext } from '../memory/personalContext.js';
+import { guildVisibleChannelIds, offPolicyChannelIds } from '../security/visibility.js';
 import type { SocialMemory } from '../memory/social.js';
 import type { BondMemory } from '../memory/bonds.js';
 import type { ActivityService } from '../community/activities.js';
@@ -975,6 +976,15 @@ export class AgentService implements AgentToolPort {
             // Los MD y otros servidores solo entran cuando el turno es privado.
             includeDms: !event.guildId,
             includeOtherGuilds: !event.guildId,
+            // En servidor solo se cita lo de canales visibles para todos desde
+            // este canal; los privados del mismo guild quedan fuera.
+            ...(event.guildId && event.channelId
+              ? {
+                  visibleChannelIds: guildVisibleChannelIds(guild, event.channelId, {
+                    excludeChannelIds: offPolicyChannelIds(this.deps.memory, event.guildId),
+                  }),
+                }
+              : {}),
           })
         : undefined;
     const relationship = event.userId && memoryAllowed

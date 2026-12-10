@@ -123,8 +123,62 @@ describe('memoria personal entre contextos', () => {
     expect(context).not.toContain('Mi perro se llama Toby');
     expect(context).not.toContain('Project Zomboid');
     expect(context).not.toContain('Casa de Alex');
-    // El mismo guild sí puede usarse para continuidad entre canales.
+    // Sin lista de canales visibles, el default seguro tampoco cita otros
+    // canales del mismo servidor.
+    expect(context).not.toContain('Terraria');
+    expect(context).not.toContain('Otros canales y servidores');
+  });
+
+  it('en servidor solo incluye contenido de los canales declarados visibles', async () => {
+    const testEnv = seedContext();
+    await testEnv.memory.saveFacts(
+      'u-1',
+      [
+        { predicate: 'likes', object: 'Terraria', confidence: 0.9, raw: '' },
+      ],
+      {
+        scope: 'guild',
+        channelId: 'chan-3',
+        subjectName: 'Alex',
+      },
+    );
+    testEnv.memory.ensureChannel('chan-4', 'guild-1', 'staff');
+    await testEnv.memory.saveFacts(
+      'u-1',
+      [{ predicate: 'likes', object: 'El canal de staff', confidence: 0.9, raw: '' }],
+      {
+        scope: 'guild',
+        channelId: 'chan-4',
+        subjectName: 'Alex',
+      },
+    );
+
+    const context = buildPersonalContext(testEnv.memory, 'u-1', {
+      query: 'Terraria',
+      currentChannelId: 'chan-1',
+      maxChars: 6_000,
+      visibleChannelIds: ['chan-3'],
+    });
+
+    // El canal declarado visible sí entra (mensaje y hecho)…
     expect(context).toContain('Terraria');
+    expect(context).toContain('En otro canal del mismo servidor hablamos de Terraria');
+    // …y el que no está en el conjunto queda fuera.
+    expect(context).not.toContain('El canal de staff');
+    expect(context).not.toContain('Project Zomboid');
+  });
+
+  it('en MD mantiene el comportamiento sin filtro por canal', async () => {
+    const testEnv = seedContext();
+    const context = buildPersonalContext(testEnv.memory, 'u-1', {
+      query: 'Terraria',
+      currentChannelId: 'dm-1',
+      maxChars: 6_000,
+      includeDms: true,
+      includeOtherGuilds: true,
+    });
+    expect(context).toContain('Project Zomboid');
+    expect(context).toContain('En otro canal del mismo servidor hablamos de Terraria');
   });
 
   it('respeta los guilds permitidos en hechos y mensajes', async () => {

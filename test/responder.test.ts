@@ -71,6 +71,26 @@ function mockPayload(target: { send: unknown }): Array<Record<string, unknown>> 
   ).mock.calls.map((call) => call[0]);
 }
 
+/** Simula permisos @everyone por canal para probar la visibilidad del contexto. */
+function addGuildVisibilityChannel(
+  fake: ReturnType<typeof createFakeMessage>,
+  id: string,
+  name: string,
+  viewableByEveryone: boolean,
+): void {
+  const guild = (fake.message as unknown as {
+    guild: { channels: { cache: Map<string, unknown> }; roles?: unknown };
+  }).guild;
+  guild.channels.cache.set(id, {
+    id,
+    name,
+    type: 0,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => viewableByEveryone }),
+  });
+  guild.roles = { everyone: { id: 'role-everyone' } };
+}
+
 describe('ResponseService', () => {
   it('pide una búsqueda web y responde con los resultados', async () => {
     const brain = new FakeBrain('');
@@ -1042,6 +1062,42 @@ describe('ResponseService', () => {
     await responder.respond(createFakeMessage({ isDM: true, id: 'm-dm' }).message, 'reply', {});
     const dmSystem = brain.calls[1]?.messages.find((entry) => entry.role === 'system');
     expect(dmSystem?.content).toContain('me mudé a Córdoba');
+  });
+
+  it('no cita en un canal público lo que el autor dijo en un canal privado del mismo servidor', async () => {
+    const { responder, brain } = build('Hola.');
+    env.memory.ensureChannel('channel-1', 'guild-1', 'general');
+    env.memory.ensureChannel('channel-2', 'guild-1', 'staff');
+    env.memory.ensureChannel('channel-3', 'guild-1', 'anuncios');
+    env.memory.recordMessage({
+      id: 'privado-staff',
+      channelId: 'channel-2',
+      guildId: 'guild-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'En staff hablamos del secreto 4242',
+      createdAt: Date.now() - 40_000,
+    });
+    env.memory.recordMessage({
+      id: 'publico-anuncios',
+      channelId: 'channel-3',
+      guildId: 'guild-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'En anuncios hablamos de Terraria',
+      createdAt: Date.now() - 30_000,
+    });
+
+    const fake = createFakeMessage({ mentioned: true });
+    addGuildVisibilityChannel(fake, 'channel-2', 'staff', false);
+    addGuildVisibilityChannel(fake, 'channel-3', 'anuncios', true);
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+
+    const system = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
+    expect(system?.content).toContain('Terraria');
+    expect(system?.content).not.toContain('secreto 4242');
   });
 
   it('un turno abortado no envía texto parcial ni se marca como enviado', async () => {

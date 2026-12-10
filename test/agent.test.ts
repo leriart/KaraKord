@@ -245,7 +245,23 @@ function build(
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
   });
-  return { agent, brain, reactions, dms, dmPayloads, replies, humanState };
+  return { agent, brain, reactions, dms, dmPayloads, replies, humanState, guild };
+}
+
+function addGuildVisibilityChannel(
+  guild: { channels: { cache: Map<string, unknown> }; roles?: unknown },
+  id: string,
+  name: string,
+  viewableByEveryone: boolean,
+): void {
+  guild.channels.cache.set(id, {
+    id,
+    name,
+    type: 0,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => viewableByEveryone }),
+  });
+  guild.roles = { everyone: { id: 'role-everyone' } };
 }
 
 function recordHistory(
@@ -293,6 +309,52 @@ describe('agente autónomo', () => {
     });
     expect(result.sent).toBe(true);
     expect(sent[0]?.content).toContain('Se me ocurrió');
+  });
+
+  it('no cita en el canal público lo que el autor dijo en un canal privado del mismo servidor', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, brain, guild } = build(
+      sent,
+      '{"thought":"nada que aportar","actions":[{"tool":"no_action","args":{}}]}',
+    );
+    env.memory.ensureChannel('channel-2', 'guild-1', 'staff');
+    env.memory.ensureChannel('channel-3', 'guild-1', 'anuncios');
+    env.memory.recordMessage({
+      id: 'privado-staff',
+      channelId: 'channel-2',
+      guildId: 'guild-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'En staff hablamos del secreto 4242',
+      createdAt: Date.now() - 40_000,
+    });
+    env.memory.recordMessage({
+      id: 'publico-anuncios',
+      channelId: 'channel-3',
+      guildId: 'guild-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'En anuncios hablamos de Terraria',
+      createdAt: Date.now() - 30_000,
+    });
+    addGuildVisibilityChannel(guild, 'channel-2', 'staff', false);
+    addGuildVisibilityChannel(guild, 'channel-3', 'anuncios', true);
+
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+
+    const prompt = (brain.calls[0]?.messages ?? [])
+      .map((entry) => entry.content)
+      .join('\n');
+    expect(prompt).toContain('Terraria');
+    expect(prompt).not.toContain('secreto 4242');
   });
 
   it('no actúa mientras la pausa global está activa', async () => {
