@@ -234,9 +234,16 @@ async function generateHordeImage(
   const job = (await created.json()) as { id?: string };
   if (!job.id) throw new ImageProviderError('AI Horde no devolvió id de trabajo');
   const deadline = Date.now() + timeoutMs;
+  // Anónimo tiene límites estrictos: se sondea despacio y se tolera el 429.
+  let pollMs = headers.apikey === '0000000000' ? 10_000 : 5_000;
   while (Date.now() < deadline) {
     if (signal.aborted) throw new ImageProviderError('generación cancelada');
     const statusResponse = await fetchImpl(`${base}/generate/status/${job.id}`, { headers, signal });
+    if (statusResponse.status === 429) {
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+      pollMs = Math.min(pollMs * 2, 30_000);
+      continue;
+    }
     if (!statusResponse.ok) {
       throw new ImageProviderError(`HTTP ${statusResponse.status} al consultar AI Horde`, {
         status: statusResponse.status,
@@ -257,7 +264,7 @@ async function generateHordeImage(
       const image = await downloadImage(img, 60_000);
       return { mime: image.mime, data: image.data, model: target.model };
     }
-    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
   throw new ImageProviderError('AI Horde agotó el tiempo de espera en la cola', { retryable: true });
 }
