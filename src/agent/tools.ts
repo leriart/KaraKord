@@ -415,9 +415,9 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     parameters: object({
       values: strings('Valores que te definen.'),
       tastes: strings('Gustos personales estables.'),
-      opinions: strings('Opiniones propias que querés mantener coherentes.'),
+      opinions: strings('Opiniones propias que quieres mantener coherentes.'),
       projects: strings('Cosas que estás haciendo o te importan ahora.'),
-      boundaries: strings('Límites que querés respetar.'),
+      boundaries: strings('Límites que quieres respetar.'),
       moodNote: string('Cómo te sentís ahora, en una frase.'),
     }),
   },
@@ -488,7 +488,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     reply: true,
     parameters: object(
       {
-        text: string('La idea o cosa que querés compartir.'),
+        text: string('La idea o cosa que quieres compartir.'),
         userId: string('Persona a la que le puede interesar.'),
         channelId: string('Canal donde compartirla después.'),
         motive: string('Por qué te acordaste de esa persona.'),
