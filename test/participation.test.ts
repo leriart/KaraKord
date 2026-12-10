@@ -13,6 +13,7 @@ import {
   formatParticipationHistory,
   summarizeChannelActivity,
 } from '../src/filter/conversation.js';
+import type { ConversationDynamics } from '../src/filter/dynamics.js';
 import type { MessageRecord } from '../src/memory/store.js';
 import { CostService } from '../src/observability/cost.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
@@ -402,6 +403,117 @@ describe('participación proactiva', () => {
     });
     expect(result.action).toBe('reply');
   });
+
+  it('no responde cuando dynamics marca una respuesta dirigida a otra persona', async () => {
+    const brain = new FakeBrain('{"action":"reply","reason":"aporto","score":0.7}');
+    const result = await decideContextually({
+      ...baseInput(brain),
+      content: 'te preguntaba si al final vienes',
+      isMentioned: false,
+      addressedByName: false,
+      dynamics: dynamics({
+        addressee: { target: 'human', confidence: 'explicit', name: 'Beto', userId: 'user-2' },
+        minProactiveScore: 0.8,
+        pressure: 0.4,
+      }),
+    });
+    expect(result.action).toBe('silent');
+    expect(result.reason).toContain('otra persona');
+  });
+
+  it('usa el umbral dinámico de dynamics para decidir sin mención', async () => {
+    const low = new FakeBrain('{"action":"reply","reason":"aporto","score":0.7}');
+    const below = await decideContextually({
+      ...baseInput(low),
+      content: 'comentario suelto',
+      isMentioned: false,
+      addressedByName: false,
+      dynamics: dynamics({ minProactiveScore: 0.8 }),
+    });
+    expect(below.action).toBe('silent');
+    expect(below.reason).toContain('proactivo');
+
+    const high = new FakeBrain('{"action":"reply","reason":"aporto","score":0.85}');
+    const above = await decideContextually({
+      ...baseInput(high),
+      content: 'comentario suelto',
+      isMentioned: false,
+      addressedByName: false,
+      dynamics: dynamics({ minProactiveScore: 0.8 }),
+    });
+    expect(above.action).toBe('reply');
+  });
+
+  it('ignora el umbral dinámico cuando lo llaman directamente', async () => {
+    const brain = new FakeBrain('{"action":"reply","reason":"me llaman","score":0.1}');
+    const result = await decideContextually({
+      ...baseInput(brain),
+      content: 'KaraKord, ¿qué opinas?',
+      isMentioned: true,
+      dynamics: dynamics({
+        addressee: { target: 'bot', confidence: 'explicit' },
+        minProactiveScore: 0.9,
+      }),
+    });
+    expect(result.action).toBe('reply');
+  });
+
+  it('solo trata la continuación como dirigida si dynamics apunta al bot', async () => {
+    const humanBrain = new FakeBrain('{"action":"reply","reason":"sigo","score":0.5}');
+    const toHuman = await decideContextually({
+      ...baseInput(humanBrain),
+      content: 'sigo con lo que decía Beto',
+      isMentioned: false,
+      addressedByName: false,
+      continuingConversation: true,
+      dynamics: dynamics({
+        addressee: { target: 'human', confidence: 'inferred', name: 'Beto' },
+        minProactiveScore: 0.7,
+      }),
+    });
+    expect(toHuman.action).toBe('silent');
+
+    const botBrain = new FakeBrain('{"action":"reply","reason":"sigo","score":0.5}');
+    const toBot = await decideContextually({
+      ...baseInput(botBrain),
+      content: 'sigo con lo que decíamos',
+      isMentioned: false,
+      addressedByName: false,
+      continuingConversation: true,
+      dynamics: dynamics({
+        addressee: { target: 'bot', confidence: 'inferred' },
+        minProactiveScore: 0.7,
+      }),
+    });
+    expect(toBot.action).toBe('reply');
+  });
+
+  it('envía la dinámica al juez sin el userId del destinatario', async () => {
+    const brain = new FakeBrain('{"action":"silent","score":0.1}');
+    const notes = ['el mensaje responde a Beto, no a ti', 'llevas 3 turnos seguidos contestando'];
+    await decideContextually({
+      ...baseInput(brain),
+      content: 'te preguntaba si al final vienes',
+      isMentioned: false,
+      addressedByName: false,
+      dynamics: dynamics({
+        addressee: { target: 'human', confidence: 'explicit', name: 'Beto', userId: 'user-2' },
+        notes,
+        minProactiveScore: 0.78,
+        pressure: 0.6,
+      }),
+    });
+    const payload = JSON.parse(String(brain.calls[0]?.messages[1]?.content)) as Record<string, unknown>;
+    expect(payload.minProactiveScore).toBe(0.78);
+    const sentDynamics = payload.dynamics as Record<string, unknown>;
+    expect(sentDynamics.notes).toEqual(notes);
+    expect(sentDynamics.addressee).toEqual({
+      target: 'human',
+      confidence: 'explicit',
+      name: 'Beto',
+    });
+    expect(JSON.stringify(sentDynamics)).not.toContain('userId');
+  });
 });
 
 describe('señales del historial', () => {
@@ -438,6 +550,46 @@ describe('señales del historial', () => {
     expect(text).toContain('[hace 1 min] KaraKord (KaraKord): hola');
     expect(formatParticipationHistory(history)).toContain('BOT (KaraKord): hola');
   });
+
+  it('marca a quién responde una entrada si el citado está en el historial', () => {
+    const target: MessageRecord = {
+      ...record('user', 1_000, 'user-2'),
+      id: 'h-beto',
+      authorName: 'Beto',
+    };
+    const reply: MessageRecord = {
+      ...record('user', 2_000, 'user-1'),
+      id: 'h-ana',
+      authorName: 'Ana',
+      replyToId: 'h-beto',
+    };
+    const bot: MessageRecord = {
+      ...record('assistant', 3_000),
+      id: 'b-1',
+      authorName: 'KaraKord',
+    };
+    const answerToBot: MessageRecord = {
+      ...record('user', 4_000, 'user-1'),
+      id: 'h-ana-2',
+      authorName: 'Ana',
+      replyToId: 'b-1',
+    };
+    const text = formatParticipationHistory([target, reply, bot, answerToBot], 12, {
+      botLabel: 'KaraKord',
+    });
+    expect(text).toContain('USUARIO (Ana → responde a Beto): hola');
+    expect(text).toContain('USUARIO (Ana → responde a KaraKord): hola');
+  });
+
+  it('no cambia el historial sin referencia o con una referencia ausente', () => {
+    const plain = record('user', 1_000, 'user-1');
+    expect(formatParticipationHistory([plain])).toBe('USUARIO (Usuario user-1): hola');
+    const dangling: MessageRecord = {
+      ...record('user', 2_000, 'user-1'),
+      replyToId: 'h-fantasma',
+    };
+    expect(formatParticipationHistory([dangling])).toBe('USUARIO (Usuario user-1): hola');
+  });
 });
 
 let recordSeq = 0;
@@ -472,5 +624,22 @@ function baseInput(brain: FakeBrain): ContextualDecisionInput {
     capabilities: allCaps,
     availableStickers: [],
     availableMemeTemplates: ['drake', 'distracted'],
+  };
+}
+
+function dynamics(overrides: Partial<ConversationDynamics> = {}): ConversationDynamics {
+  return {
+    addressee: { target: 'open', confidence: 'inferred' },
+    humans: 2,
+    botShare: 0.3,
+    fairShare: 0.33,
+    botStreak: 0,
+    botMessages: 1,
+    engagement: 0.5,
+    humanExchange: false,
+    pressure: 0,
+    minProactiveScore: 0.45,
+    notes: [],
+    ...overrides,
   };
 }

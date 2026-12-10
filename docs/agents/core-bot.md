@@ -51,6 +51,7 @@ resto se queda en silencio.
 | `src/handlers/dmApproval.ts` | Aprobación/denegación de MD por owner |
 | `src/filter/participation.ts` | Juez de participación y saneamiento de la decisión |
 | `src/filter/conversation.ts` | Historial textual y resumen de actividad del canal |
+| `src/filter/dynamics.ts` | Análisis puro de la dinámica viva: destinatario, cuota, racha y presión |
 | `src/actions/responder.ts` | Generación, herramientas, anti-repetición, envío |
 | `src/actions/queue.ts` | Cola por canal y token bucket de envíos |
 | `src/security/access.ts` | Políticas de guild/DM y roles owner/admin |
@@ -83,8 +84,9 @@ resto se queda en silencio.
 7. **Límites duros.** Canal `off`, horario silencioso (salvo mensaje directo,
    mención o respuesta al bot), cooldowns, máximo por hora y presupuesto diario.
 8. **Juez.** `decideContextually()` recibe historial, perfil, relación,
-   compromisos, actividad, capacidades y hora. Devuelve `reply`, `react` o
-   `silent` con un `score`.
+   compromisos, actividad, capacidades, la dinámica viva de la conversación
+   (destinatario, cuota del bot, racha y presión) y hora. Devuelve `reply`,
+   `react` o `silent` con un `score`.
 9. **Entrega.** El respondedor arma contexto, ejecuta herramientas, aplica
    anti-repetición, divide el texto y envía por `SendQueue`.
 10. **Cierre.** Se registran memoria, feedback, coste, latencia, métricas y
@@ -92,17 +94,28 @@ resto se queda en silencio.
 
 ## Participación
 
-- El juez no exige mención. En canales `social` el umbral proactivo es más bajo
-  (`0.42`) que en `on-topic` (`0.55`).
-- Si el mensaje menciona a otras personas y no al bot, la decisión de responder
-  se descarta salvo score muy alto (`>= 0.8`).
+- El juez no exige mención. El umbral proactivo no es fijo: parte de la base
+  por política (`0.42` en `social`, `0.55` en `on-topic`) y
+  `src/filter/dynamics.ts` lo ajusta con la dinámica viva (destinatario, cuota
+  del bot frente a la cuota justa, racha de turnos, si retoman lo que dice,
+  intercambio entre humanos y silencio reciente). El valor final queda dentro
+  de `[0.25, 0.92]`.
+- Una respuesta de Discord a otra persona se trata como dirigida a ella. Si
+  `dynamics.addressee.target` es `human`, el bot no contesta por esa persona ni
+  adivina datos que solo ella sabe; la respuesta proactiva se descarta salvo
+  score muy alto (`>= 0.8`). La misma regla cubre los mensajes que mencionan
+  solo a otras personas y no al bot.
+- Las respuestas forzadas por continuidad o por conversación activa se
+  desactivan cuando el mensaje va para otra persona o cuando la presión de
+  silencio es alta: el bot ya habla de más o nadie retoma lo que dice.
 - Un mensaje dirigido por DM, mención o respuesta al bot se considera
   `hardDirect`: se salta el horario silencioso y el límite por hora, pero no la
   política de canal, el presupuesto ni los controles de acceso.
 - Un sticker o emoji suelto no abre una conversación. Solo se responde si hay
   texto sustantivo, contenido visual o una continuación real.
-- Si el juez falla y el mensaje es dirigido o continúa una charla, se aplica un
-  fallback mínimo; si no, se mantiene silencio.
+- Si el juez falla y el mensaje es dirigido o continúa una charla con el bot, se
+  aplica un fallback mínimo; si va para otra persona o no hay continuación, se
+  mantiene silencio.
 
 ## Invariantes
 
@@ -123,7 +136,7 @@ resto se queda en silencio.
 
 ```bash
 npm run typecheck
-npx vitest run test/handlers.test.ts test/burst.test.ts test/participation.test.ts test/responder.test.ts
+npx vitest run test/dynamics.test.ts test/handlers.test.ts test/burst.test.ts test/participation.test.ts test/responder.test.ts
 npm run smoke
 ```
 
@@ -136,7 +149,7 @@ falso: no necesita token de Discord.
 | Riesgo | Mitigación |
 | --- | --- |
 | Responder dos veces por reintentos o ediciones | `claimMessage`, dedupe por ID y burst |
-| Responder a conversaciones ajenas | `addressedToOthers`, umbral de score y prompt del juez |
+| Responder a conversaciones ajenas | `dynamics`, `addressedToOthers`, umbral de score y prompt del juez |
 | Bucles con emojis/stickers | `hasSubstantiveText`, `hasVisualContent` y anti-repetición |
 | Ráfagas que rompen el orden | cola por canal y cancelación de generación |
 | Coste descontrolado | presupuesto diario, cooldown, máximo por hora y juez separado |

@@ -8,6 +8,7 @@ import {
   type ParticipationCapabilities,
 } from '../filter/participation.js';
 import { formatParticipationHistory, summarizeChannelActivity } from '../filter/conversation.js';
+import { analyzeConversationDynamics } from '../filter/dynamics.js';
 import { enrichMessage } from '../actions/attachments.js';
 import { describeMentions, mentionAudience } from '../actions/mentions.js';
 import { referenceContext } from '../actions/reference.js';
@@ -1202,6 +1203,19 @@ export async function handleMessageCreate(
     lastTurn,
     deps.client.user?.id,
   );
+  const dynamics = analyzeConversationDynamics(
+    recent,
+    {
+      userId: message.author.id,
+      content: rawText,
+      ...(lastTurn.reference?.messageId ? { replyToId: lastTurn.reference.messageId } : {}),
+      mentionsBot: mentioned,
+      replyToBot,
+      mentionsOnlyOthers: audience.onlyOthers,
+      isDM,
+    },
+    { now, baseScore: policy === 'social' ? 0.42 : 0.55 },
+  );
   const addressedToOthers = audience.others.map((entry) => entry.name);
   const replyToOther = Boolean(lastTurn.reference?.messageId) && !replyToBot;
   const addressedElsewhere = (audience.onlyOthers || replyToOther) && !mentioned;
@@ -1430,6 +1444,7 @@ export async function handleMessageCreate(
     availableEmojis,
     availableMemeTemplates: [...new Set(MEME_TEMPLATES)],
     parts: enriched.parts.slice(0, 4),
+    dynamics,
   }, { minProactiveScore: policy === 'social' ? 0.42 : 0.55 });
 
   if (
@@ -1446,7 +1461,9 @@ export async function handleMessageCreate(
     activity.lastBotReplyAgeMs !== undefined &&
     activity.lastBotReplyAgeMs < 8 * 60_000 &&
     hasSubstantiveText(rawText) &&
-    !looksLikeClosure(rawText)
+    !looksLikeClosure(rawText) &&
+    dynamics.addressee.target !== 'human' &&
+    dynamics.pressure < 0.35
   ) {
     decision = {
       action: 'reply',
@@ -1460,9 +1477,10 @@ export async function handleMessageCreate(
       meme: null,
     };
   }
+  const followUpForBot = conversationFollowUp && dynamics.addressee.target !== 'human';
   const judgeFailed =
     decision.action === 'silent' && /evaluador|no válida|sin contenido/i.test(decision.reason);
-  if (judgeFailed && (hardDirect || conversationFollowUp)) {
+  if (judgeFailed && (hardDirect || followUpForBot)) {
     decision = {
       action: 'reply',
       reason: 'el juez falló; se responde con criterio mínimo para no ignorar',
@@ -1479,7 +1497,9 @@ export async function handleMessageCreate(
     canRespond &&
     decision.action === 'silent' &&
     conversationFollowUp &&
-    !hardDirect
+    !hardDirect &&
+    dynamics.addressee.target !== 'human' &&
+    dynamics.pressure < 0.6
   ) {
     decision = {
       action: 'reply',
@@ -1617,6 +1637,10 @@ export async function handleMessageCreate(
     policy,
     guild: guildId ?? 'dm',
   });
+  deps.metrics.observe('karakord_participation_pressure', dynamics.pressure, {
+    policy,
+    guild: guildId ?? 'dm',
+  });
   deps.logger.debug(
     {
       channelId: message.channelId,
@@ -1624,6 +1648,9 @@ export async function handleMessageCreate(
       action: decision.action,
       reason: decision.reason,
       score: Number(decision.score.toFixed(3)),
+      addressee: dynamics.addressee.target,
+      pressure: dynamics.pressure,
+      minScore: dynamics.minProactiveScore,
       mentionAuthor: decision.mentionAuthor,
       useVoice: decision.useVoice,
       media: mediaKind,

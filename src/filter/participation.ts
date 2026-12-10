@@ -1,6 +1,7 @@
 import type { Brain } from '../brain/types.js';
 import type { ChatContentPart } from '../brain/types.js';
 import type { CostService } from '../observability/cost.js';
+import type { ConversationDynamics } from './dynamics.js';
 
 export type ChannelPolicy = 'social' | 'on-topic' | 'off';
 
@@ -95,6 +96,8 @@ export interface ContextualDecisionInput {
   availableMemeTemplates?: string[];
   /** Imágenes que el juez también debe ver (adjuntos, stickers, emojis, GIFs). */
   parts?: ChatContentPart[];
+  /** Dinámica viva de la conversación: destinatario, cuota y presión. */
+  dynamics?: ConversationDynamics;
 }
 
 /**
@@ -145,9 +148,9 @@ c) continuingConversation es true porque el mismo autor retoma el hilo tras una 
 d) es una pregunta o petición concreta al canal que el bot puede responder con su persona y aporta información, ayuda o un comentario breve;
 e) el contexto muestra que hablan del bot, lo esperan o piden su opinión aunque no lo nombren.
 
-Proactividad: no necesitas que te mencionen ni que te llamen por tu nombre. Lee el mensaje y el historial y decide si tu intervención aporta algo. Si el autor ya participa en la conversación (conversationParticipant true) o el canal está activo con varias personas, trátalo como parte del grupo y no como un extraño. Si channelActivity es "active" y recentBotReplies es mayor que 0, puedes intervenir sin que te mencionen cuando aportes algo nuevo y relevante; no exijas un score altísimo para una respuesta breve y natural. Con "normal" responde si el mensaje invita a participar, aporta información, sigue el tema o pide una opinión; con "quiet" sé conservador. Si channelPolicy es "on-topic", pide algo más de relevancia para intervenir sin mención; si es "social", puedes sumarte a la conversación casual con más naturalidad. Si lastBotReplyAgeMs es pequeño (acabas de responder), evita repetir o dominar la conversación; interviene si otra persona aporta algo nuevo. No repitas siempre la misma respuesta, el mismo chiste ni el mismo emoji.
+Proactividad: no necesitas que te mencionen ni que te llamen por tu nombre, pero una charla viva entre otras personas no es una invitación: que el canal esté activo o que ya hayas hablado no te da turno. Lee dynamics antes de decidir. dynamics.addressee indica a quién va el mensaje: si target es "human", la pregunta o el comentario es para esa persona; no contestes por ella ni adivines datos que solo ella sabe, y solo intervén si aportas algo que nadie más puede aportar o si piden la opinión del canal. Si target es "open", decide por el valor de lo que aportarías; si es "bot", te están hablando a ti. Si botShare supera fairShare, botStreak es alto o engagement es bajo, estás hablando de más o nadie retoma lo que dices: deja pasar turnos y, como mucho, reacciona con un emoji; un engagement alto indica que eres bienvenido. dynamics.notes resume los motivos; una pressure cercana a 1 pide silencio salvo que te llamen. Con channelPolicy "on-topic" pide algo más de relevancia para intervenir sin mención; con "social" puedes sumarte a la conversación casual con más naturalidad. Con "quiet" sé conservador. No repitas siempre la misma respuesta, el mismo chiste ni el mismo emoji.
 
-Si la conversación gira sobre ti, sobre algo que dijiste o sobre cómo eres, una pregunta sin tu nombre también va para ti: respóndela salvo que esté claramente dirigida a otra persona. Mantente en silent si es una conversación claramente ajena en la que el autor no participa contigo, un "me too", un "jaja", un emoji suelto, un cierre ("ok", "gracias", "nos vemos") o algo dirigido a otra persona. Un "gracias" solo es cierre si no trae nada más: si viene con una frase con contenido nuevo o emocional (planes, una persona, una despedida cariñosa), responde algo breve. Si acabas de comentar un meme o una imagen, deja pasar el siguiente salvo que invite a algo concreto: no comentes cada sticker. Si el mensaje es solo un emoji suelto o una reacción, no respondas. Si es solo un sticker, GIF, meme o imagen, puedes reaccionar con un emoji o responder una línea breve cuando el canal está activo y el autor participa contigo; no lo hagas con cada uno ni repitas el mismo recurso. Tampoco respondas a provocaciones de una sola palabra o a la repetición del mismo mensaje: si alguien insiste, varía el enfoque o guarda silencio. No entres en un bucle de réplicas ni te burles repetidamente del mismo usuario. Si conversationParticipant es true, no la trates como ajena solo porque no te mencionaron. No respondas a todos los mensajes, pero tampoco te limites siempre a la misma persona.
+Si la conversación gira sobre ti, sobre algo que dijiste o sobre cómo eres, una pregunta sin tu nombre también va para ti: respóndela salvo que esté claramente dirigida a otra persona. Mantente en silent si es una conversación claramente ajena en la que el autor no participa contigo, un "me too", un "jaja", un emoji suelto, un cierre ("ok", "gracias", "nos vemos") o algo dirigido a otra persona. Un "gracias" solo es cierre si no trae nada más: si viene con una frase con contenido nuevo o emocional (planes, una persona, una despedida cariñosa), responde algo breve. Si acabas de comentar un meme o una imagen, deja pasar el siguiente salvo que invite a algo concreto: no comentes cada sticker. Si el mensaje es solo un emoji suelto o una reacción, no respondas. Si es solo un sticker, GIF, meme o imagen, puedes reaccionar con un emoji o responder una línea breve cuando el canal está activo y el autor participa contigo; no lo hagas con cada uno ni repitas el mismo recurso. Tampoco respondas a provocaciones de una sola palabra o a la repetición del mismo mensaje: si alguien insiste, varía el enfoque o guarda silencio. No entres en un bucle de réplicas ni te burles repetidamente del mismo usuario. Si conversationParticipant es true, no la trates como ajena solo porque no te mencionaron, salvo que dynamics.addressee indique que el mensaje va para otra persona. No respondas a todos los mensajes, pero tampoco te limites siempre a la misma persona.
 
 Acciones posibles: reply (responder con texto), react (reaccionar al mensaje) o silent. Una respuesta reply puede incluir además una reacción con emoji y como máximo un recurso multimedia: un sticker disponible, un GIF o un meme. No inventes capacidades ni recursos. Si el usuario pide explícitamente un sticker, un GIF o un meme y la capacidad está permitida, elige ese recurso y no respondas que no puedes.
 
@@ -324,6 +327,30 @@ function resolveMinProactiveScore(options: DecideContextuallyOptions): number {
   return Math.max(0, Math.min(1, raw));
 }
 
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/** Resumen de la dinámica para el juez; nunca expone el userId del destinatario. */
+function buildDynamicsPayload(dynamics: ConversationDynamics | undefined): Record<string, unknown> | null {
+  if (!dynamics) return null;
+  return {
+    addressee: {
+      target: dynamics.addressee.target,
+      confidence: dynamics.addressee.confidence,
+      ...(dynamics.addressee.name ? { name: dynamics.addressee.name } : {}),
+    },
+    humans: dynamics.humans,
+    botShare: round2(dynamics.botShare),
+    fairShare: round2(dynamics.fairShare),
+    botStreak: dynamics.botStreak,
+    engagement: dynamics.engagement === null ? null : round2(dynamics.engagement),
+    humanExchange: dynamics.humanExchange,
+    pressure: dynamics.pressure,
+    notes: dynamics.notes,
+  };
+}
+
 /**
  * Consulta al modelo para decidir participación y forma. Los vetos duros
  * (acceso, política de canal, horario, cooldowns, presupuesto y límites) se
@@ -344,7 +371,9 @@ export async function decideContextually(
     isReplyToBot: input.isReplyToBot,
     history: input.history,
   });
-  const minProactiveScore = resolveMinProactiveScore(options);
+  const minProactiveScore = input.dynamics
+    ? Math.max(0, Math.min(1, input.dynamics.minProactiveScore))
+    : resolveMinProactiveScore(options);
   const messages = [
     { role: 'system' as const, content: DECISION_SYSTEM_PROMPT },
     {
@@ -366,6 +395,7 @@ export async function decideContextually(
         channelActivity: input.channelActivity ?? 'normal',
         channelPolicy: input.channelPolicy ?? null,
         minProactiveScore,
+        dynamics: buildDynamicsPayload(input.dynamics),
         time: input.time ?? null,
         profile: input.profile ?? null,
         relationship: input.relationship ?? null,
@@ -410,26 +440,37 @@ export async function decideContextually(
       input.availableStickers ?? [],
     );
     // Una conversación ya abierta con el bot cuenta como dirigida: el umbral
-    // solo frena intervenciones proactivas en conversaciones ajenas.
+    // solo frena intervenciones proactivas en conversaciones ajenas. Con
+    // dynamics el umbral ya llega ajustado y no se aplica el descuento fijo.
     const effectiveMinProactiveScore = Math.max(
       0,
-      minProactiveScore - (input.conversationParticipant ? 0.1 : 0),
+      minProactiveScore - (!input.dynamics && input.conversationParticipant ? 0.1 : 0),
     );
-    const addressedElsewhere =
-      !input.isMentioned &&
-      !input.isReplyToBot &&
-      !addressedByName &&
-      (input.addressedToOthers?.length ?? 0) > 0;
+    const notDirectedAtBot =
+      !input.isMentioned && !input.isReplyToBot && !addressedByName;
+    const addressedToOthersByMention = notDirectedAtBot && (input.addressedToOthers?.length ?? 0) > 0;
+    const addressedToAnotherHuman =
+      notDirectedAtBot &&
+      input.dynamics?.addressee.target === 'human' &&
+      input.dynamics.addressee.confidence === 'explicit';
+    const addressedElsewhere = addressedToOthersByMention || addressedToAnotherHuman;
     if (decision.action === 'reply' && addressedElsewhere && decision.score < 0.8) {
+      const reason =
+        addressedToAnotherHuman && !addressedToOthersByMention
+          ? 'va dirigido a otra persona; no al bot'
+          : 'menciona a otras personas; no va dirigido al bot';
       return {
-        ...SILENT('menciona a otras personas; no va dirigido al bot'),
+        ...SILENT(reason),
         score: decision.score,
       };
     }
+    const continuingToBot =
+      Boolean(input.continuingConversation) &&
+      (!input.dynamics || input.dynamics.addressee.target === 'bot');
     const clearlyAddressed =
       input.isMentioned ||
       input.isReplyToBot ||
-      Boolean(input.continuingConversation) ||
+      continuingToBot ||
       addressedByName;
     if (decision.action === 'reply' && !clearlyAddressed && decision.score < effectiveMinProactiveScore) {
       return { ...SILENT('score proactivo insuficiente; se mantiene silencio'), score: decision.score };

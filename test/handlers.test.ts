@@ -338,6 +338,82 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(fake.sent).toHaveLength(1);
   });
 
+  it('no fuerza responder a una respuesta de Discord dirigida a otra persona', async () => {
+    const { deps } = await buildDeps(['No debería contestar.'], {}, {
+      decision: { action: 'silent', reason: 'la charla es entre ellos', score: 0.2 },
+    });
+    env.memory.setChannelPolicy('channel-1', 'social');
+    const now = Date.now();
+    const seed = [
+      ['h-ana-1', 'Ana', 'user', 'u-ana', now - 140_000],
+      ['b-1', 'KaraKord', 'assistant', '999999999999999999', now - 120_000],
+      ['h-beto-1', 'Beto', 'user', 'u-beto', now - 100_000],
+      ['b-2', 'KaraKord', 'assistant', '999999999999999999', now - 80_000],
+      ['h-ana-2', 'Ana', 'user', 'u-ana', now - 60_000],
+      ['b-3', 'KaraKord', 'assistant', '999999999999999999', now - 40_000],
+    ] as const;
+    for (const [id, name, role, userId, createdAt] of seed) {
+      env.memory.recordMessage({
+        id,
+        channelId: 'channel-1',
+        guildId: 'guild-1',
+        userId,
+        authorName: name,
+        role,
+        content: `mensaje ${id}`,
+        createdAt,
+      });
+    }
+    const fake = createFakeMessage({
+      id: 'm-reply-to-ana',
+      authorId: 'u-beto',
+      authorName: 'Beto',
+      content: 'Sí, Ana, a mí también me pasó lo mismo.',
+      reference: { messageId: 'h-ana-1' },
+      referenceAuthorId: 'u-ana',
+    });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('tampoco responde si el juez quiere hacerlo con score medio a otra persona', async () => {
+    const { deps } = await buildDeps(['No debería contestar.'], {}, {
+      decision: { action: 'reply', reason: 'aporto', score: 0.7 },
+    });
+    env.memory.setChannelPolicy('channel-1', 'social');
+    const now = Date.now();
+    const seed = [
+      ['h-ana-1', 'Ana', 'user', 'u-ana', now - 140_000],
+      ['b-1', 'KaraKord', 'assistant', '999999999999999999', now - 120_000],
+      ['h-beto-1', 'Beto', 'user', 'u-beto', now - 100_000],
+      ['b-2', 'KaraKord', 'assistant', '999999999999999999', now - 80_000],
+      ['h-ana-2', 'Ana', 'user', 'u-ana', now - 60_000],
+      ['b-3', 'KaraKord', 'assistant', '999999999999999999', now - 40_000],
+    ] as const;
+    for (const [id, name, role, userId, createdAt] of seed) {
+      env.memory.recordMessage({
+        id,
+        channelId: 'channel-1',
+        guildId: 'guild-1',
+        userId,
+        authorName: name,
+        role,
+        content: `mensaje ${id}`,
+        createdAt,
+      });
+    }
+    const fake = createFakeMessage({
+      id: 'm-reply-to-ana-2',
+      authorId: 'u-beto',
+      authorName: 'Beto',
+      content: 'Sí, Ana, a mí también me pasó lo mismo.',
+      reference: { messageId: 'h-ana-1' },
+      referenceAuthorId: 'u-ana',
+    });
+    await handleMessageCreate(fake.message, deps);
+    expect(fake.sent).toHaveLength(0);
+  });
+
   it('no fuerza una respuesta a un saludo dirigido a otra persona', async () => {
     const { deps, gateway } = await buildDeps(['No debería contestar.'], {}, {
       decision: { action: 'silent', reason: 'saludo a otra persona', score: 0.2 },
@@ -614,17 +690,29 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     });
     env.memory.setChannelPolicy('channel-1', 'on-topic');
     const now = Date.now();
-    for (let index = 0; index < 8; index += 1) {
-      const isBot = index % 2 === 1;
+    // Conversación activa con dos humanos y el bot sin dominar la cuota. El
+    // último humano habló hace más de 3 min, así que dynamics ve el mensaje
+    // como abierto al canal y no como dirigido a una persona concreta.
+    const seed = [
+      ['seed-new-0', 'Alex', 'user', 'u-alex', now - 600_000],
+      ['seed-new-1', 'Alex', 'user', 'u-alex', now - 540_000],
+      ['seed-new-2', 'KaraKord', 'assistant', '999999999999999999', now - 480_000],
+      ['seed-new-3', 'Beto', 'user', 'u-beto', now - 420_000],
+      ['seed-new-4', 'Beto', 'user', 'u-beto', now - 360_000],
+      ['seed-new-5', 'Beto', 'user', 'u-beto', now - 270_000],
+      ['seed-new-6', 'Beto', 'user', 'u-beto', now - 240_000],
+      ['seed-new-7', 'KaraKord', 'assistant', '999999999999999999', now - 10_000],
+    ] as const;
+    for (const [id, name, role, userId, createdAt] of seed) {
       env.memory.recordMessage({
-        id: `seed-new-${index}`,
+        id,
         channelId: 'channel-1',
         guildId: 'guild-1',
-        userId: isBot ? '999999999999999999' : 'u-alex',
-        authorName: isBot ? 'KaraKord' : 'Alex',
-        role: isBot ? 'assistant' : 'user',
-        content: isBot ? 'te sigo' : `mensaje ${index}`,
-        createdAt: now - (8 - index) * 15_000,
+        userId,
+        authorName: name,
+        role,
+        content: role === 'assistant' ? 'te sigo' : `mensaje ${id}`,
+        createdAt,
       });
     }
     const fake = createFakeMessage({

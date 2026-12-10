@@ -19,9 +19,24 @@ export function formatParticipationHistory(
     .map((entry) => {
       const speaker = entry.role === 'assistant' ? botLabel : entry.role === 'user' ? 'USUARIO' : 'SISTEMA';
       const age = options.now === undefined ? '' : `[${formatAge(options.now - entry.createdAt)}] `;
-      return `${age}${speaker} (${entry.authorName ?? entry.userId}): ${entry.content.slice(0, 600)}`;
+      const replyMark = formatReplyMark(entry, history, botLabel);
+      return `${age}${speaker} (${entry.authorName ?? entry.userId}${replyMark}): ${entry.content.slice(0, 600)}`;
     })
     .join('\n');
+}
+
+/**
+ * Marca a quién responde una entrada, buscando el mensaje citado en el
+ * historial completo (no solo en la ventana recortada). Sin referencia
+ * resoluble no cambia la salida.
+ */
+function formatReplyMark(entry: MessageRecord, history: MessageRecord[], botLabel: string): string {
+  if (!entry.replyToId) return '';
+  const referenced = history.find((candidate) => candidate.id === entry.replyToId);
+  if (!referenced) return '';
+  const label =
+    referenced.role === 'assistant' ? botLabel : referenced.authorName ?? referenced.userId;
+  return ` → responde a ${label}`;
 }
 
 export interface ChannelActivitySummary {
