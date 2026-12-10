@@ -61,6 +61,8 @@ function build() {
   };
   const image = {
     findImage: async () => ({ id: 'image-1', path: '/tmp/x.png', prompt: 'un dibujo' }),
+    claimDelivery: async () => true,
+    releaseDelivery: () => undefined,
     markDelivered: async () => undefined,
   } as unknown as ImageGenerationService;
   const agent = new AgentService({

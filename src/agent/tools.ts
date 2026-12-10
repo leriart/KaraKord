@@ -753,6 +753,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
         caption: string('Texto breve que quieres acompañar al dibujo cuando lo entregues.'),
         correctionOf: string('ID del dibujo anterior si es una corrección.'),
         referenceMessageId: string('Otro mensaje con imágenes de referencia, si no son las del mensaje actual ni las del citado.'),
+        variant: string('Distintivo si el mismo mensaje pide varios dibujos distintos; cada variante es un encargo separado.'),
       },
       ['prompt'],
     ),
@@ -760,7 +761,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'send_image',
     description:
-      'Entregar un dibujo ya generado: al canal actual, a otro canal, o por MD a una persona autorizada de la whitelist. Úsalo cuando el dibujo esté listo y el momento sea bueno (nadie está hablando, la charla lo permite). Si no es buen momento, espera y entregalo luego.',
+      'Entregar un dibujo ya generado: al canal actual, a otro canal, o por MD a una persona autorizada de la whitelist. Úsalo cuando el dibujo esté listo y el momento sea bueno (nadie está hablando, la charla lo permite). Si no es buen momento, espera y entregalo luego. Cada dibujo se entrega una sola vez por destino: si la herramienta dice que ya se entregó, no lo reenvíes ni escribas otro mensaje anunciándolo.',
     reply: true,
     parameters: object(
       {
@@ -768,6 +769,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
         channelId: string('Canal destino; por defecto el actual.'),
         recipientUserId: string('Persona a la que enviarlo por MD (debe estar autorizada).'),
         caption: string('Texto breve que acompaña al dibujo.'),
+        resend: boolean('Solo si la persona pide expresamente que lo reenvíes: permite repetir una entrega ya hecha a ese destino.'),
       },
       ['imageId'],
     ),

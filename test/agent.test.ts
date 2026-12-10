@@ -551,6 +551,8 @@ describe('agente autónomo', () => {
     const sent: Array<Record<string, unknown>> = [];
     const image = {
       findImage: async () => ({ id: 'img-1', path: '/tmp/fake.png' }),
+      claimDelivery: async () => true,
+      releaseDelivery: () => undefined,
       markDelivered: async () => undefined,
       gallery: async () => [],
     } as unknown as ImageGenerationService;

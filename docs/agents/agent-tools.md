@@ -103,7 +103,7 @@ la redacción.
 | `react` | Reaccionar con un emoji |
 | `create_poll` | Crear una encuesta nativa |
 | `create_thread` | Abrir un hilo |
-| `schedule_intent` | Programar un retomado o seguimiento |
+| `schedule_intent` | Programar un retomado o seguimiento; el canal se valida al programar y solo un admin puede usar el `userId` de otra persona |
 | `set_reminder` | Apuntar un recordatorio para quien lo pide en el canal actual |
 | `edit_own_message` | Corregir un mensaje propio (solo en el turno del agente) |
 | `delete_own_message` | Borrar un mensaje propio (solo en el turno del agente) |
@@ -182,8 +182,8 @@ Lógica en `src/agent/lifeTools.ts`. Cada herramienta exige
 | --- | --- |
 | `send_media` | Sticker, GIF o meme |
 | `send_voice_note` | Generar y enviar una nota de voz real |
-| `draw_image` | Encargar un dibujo en segundo plano (solo owner) |
-| `send_image` | Entregar un dibujo existente |
+| `draw_image` | Encargar un dibujo en segundo plano (solo owner); un mismo mensaje es un solo encargo y `variant` separa varios |
+| `send_image` | Entregar un dibujo existente una sola vez por destino; `resend` solo si lo piden expresamente |
 | `forward_files` | Reenviar archivos de un mensaje |
 
 ### Voz
@@ -209,10 +209,15 @@ basta con no llamar a ninguna.
   hasta `MAX_ACTIONS_PER_PLAN = 4` llamadas por paso.
 - `agent.maxMessagesPerRun` (1–3) limita los envíos reales por turno.
 - `agent.maxActionsPerHour` limita las acciones registradas en la última hora.
+- El bucle de respuesta (`executeTool`) aplica también el presupuesto por hora y
+  un tope de acciones de escritura por evento/turno. Las lecturas y el estado
+  humano no consumen ese cupo; al agotarlo devuelve un error claro al modelo.
 - Si el proveedor no soporta tools, se parsea el JSON de respaldo
   (`parseAgentPlan`). Si no es válido, el turno termina sin actuar.
 - Cada resultado de herramienta vuelve al modelo como mensaje `tool` con
   `ok`, `result` o `error`. El modelo no debe afirmar una acción si `ok=false`.
+- Cada turno tiene un `AbortController`: al vencer el timeout se aborta la
+  petición al cerebro y no se ejecutan más herramientas ni envíos.
 
 ## Gating y permisos
 
@@ -220,6 +225,23 @@ No hay una “allowlist de herramientas” separada: el acceso se controla por
 settings y por contexto. Las allowlists de guild/DM (`access.guildWhitelist`,
 `access.dmWhitelist`) son la primera barrera antes de que el agente reciba un
 turno.
+
+### Identidad y destino
+
+- `schedule_intent` programa en el canal actual por defecto. Si el modelo indica
+  otro canal, se valida al programar con `resolveTextChannel` (existencia,
+  allowlist, política del canal y `ViewChannel`/`SendMessages` del actor). Un
+  miembro solo puede usar su propio `userId`; el de otra persona exige admin o
+  turno autónomo. Al ejecutar, el turno programado revalida el canal y que la
+  persona siga en el servidor.
+- `group_snapshot`, `search_server`, `list_channels`, `read_channel` y
+  `get_message` no muestran canales que el actor no puede ver ni canales con
+  política `off`. Un admin ve todo.
+- Momentos y recuerdos de otra persona (`recall_moments`, `remember_moment`)
+  exigen admin o turno autónomo; los propios siguen libres. `search_memory`
+  omite los recuerdos del autor si retiró el consentimiento.
+- Cambiar o cerrar una actividad exige ser quien la inició o un admin; unirse y
+  puntuar siguen abiertos.
 
 | Condición | Herramientas afectadas |
 | --- | --- |
@@ -232,7 +254,7 @@ turno.
 | `agent.followUps=false` | `send_followup` |
 | `humanity.actions.imageGeneration=false` | `draw_image`, `send_image` |
 | `humanity.actions.threads/polls/pins` | Acciones específicas de Discord |
-| `access.mediaBlockedGuilds` | Solo memes; bloquea stickers, GIFs y archivos |
+| `access.mediaBlockedGuilds` | Memes solamente; bloquea stickers, GIFs, archivos, imágenes y notas de voz |
 | `ai`/`judgeAi` separados | El juez decide, el respondedor redacta |
 
 Además, el agente de voz usa un subconjunto (`voiceTools()`): no puede enviar
@@ -260,10 +282,15 @@ MD, notas de voz, unirse a otro VC ni duplicar la voz.
   para otra persona. En canal exige `mentionUserId`; por MD, `userId`.
 - `draw_image` solo lo puede pedir el owner, nunca por iniciativa propia ni en
   un pulso programado. Devuelve un `jobId`; el dibujo termina en segundo plano.
-- `send_image` entrega un `imageId` existente, evita duplicados por destino y
-  respeta `access.mediaBlockedGuilds`.
+- `send_image` entrega un `imageId` existente, reserva la entrega antes de
+  enviar, evita duplicados por destino (sin ventana de tiempo) y respeta
+  `access.mediaBlockedGuilds`. `resend` solo se usa si la persona pide repetir
+  una entrega ya hecha. En turnos de iniciativa solo entrega el dibujo del aviso
+  «imagen lista», reciente y sin entrega previa.
 - `forward_files` reenvía archivos de un mensaje; no descarga contenido
-  arbitrario fuera de Discord.
+  arbitrario fuera de Discord. Si reenvía una imagen generada conocida, registra
+  el destino como entrega.
+- `send_voice_note` también respeta `mediaBlockedGuilds`.
 
 ## Invariantes
 
@@ -274,6 +301,8 @@ MD, notas de voz, unirse a otro VC ni duplicar la voz.
 - **Los límites se aplican antes de la acción**, no después.
 - **Toda escritura se audita** (`agent.send_message`, `agent.send_dm`,
   `agent.send_voice_note`, etc.).
+- **Una imagen no se entrega dos veces al mismo destino**; la reserva se toma
+  antes de enviar y la iniciativa no rescata dibujos viejos.
 - **Las herramientas de lectura no mutan estado**; las de escritura devuelven
   `kind: 'write'` y consumen el cupo.
 - **El bucle se corta** al alcanzar `maxMessagesPerRun` o al terminar sin

@@ -380,6 +380,9 @@ export function updateActivity(input: {
   activityId?: string;
   guildId?: string;
   userId?: string;
+  /** Quien ejecuta la acción; para cambios, debe ser quien la inició o un admin. */
+  actorId?: string;
+  admin?: boolean;
   title?: string;
   state?: Record<string, unknown>;
   closesAt?: number | null;
@@ -397,6 +400,19 @@ export function updateActivity(input: {
   const current = input.activities.get(activityId);
   if (!current || current.guildId !== input.guildId) {
     return { kind: 'write', sent: false, ok: false, error: 'actividad no encontrada en este servidor' };
+  }
+  const hasPatch =
+    input.title !== undefined || input.state !== undefined || input.closesAt !== undefined;
+  // Cambiar título, estado o cierre es de quien la inició o de un admin.
+  const actorId = input.actorId ?? input.userId;
+  const owns = !current.startedBy || (Boolean(actorId) && current.startedBy === actorId);
+  if (hasPatch && !owns && input.admin !== true) {
+    return {
+      kind: 'write',
+      sent: false,
+      ok: false,
+      error: 'solo quien inició la actividad (o un admin) puede cambiarla',
+    };
   }
 
   let updated: Activity | null = current;
@@ -437,8 +453,6 @@ export function updateActivity(input: {
     scored = true;
   }
 
-  const hasPatch =
-    input.title !== undefined || input.state !== undefined || input.closesAt !== undefined;
   if (hasPatch) {
     updated =
       input.activities.update(
@@ -502,6 +516,9 @@ export function closeActivity(input: {
   activities: ActivityService;
   activityId?: string;
   guildId?: string;
+  /** Quien cierra: debe ser quien la inició o un admin. */
+  actorId?: string;
+  admin?: boolean;
   now?: number;
 }): LifeWrite {
   if (!input.guildId) {
@@ -514,6 +531,16 @@ export function closeActivity(input: {
   const current = input.activities.get(activityId);
   if (!current || current.guildId !== input.guildId) {
     return { kind: 'write', sent: false, ok: false, error: 'actividad no encontrada en este servidor' };
+  }
+  const owns =
+    !current.startedBy || (Boolean(input.actorId) && current.startedBy === input.actorId);
+  if (!owns && input.admin !== true) {
+    return {
+      kind: 'write',
+      sent: false,
+      ok: false,
+      error: 'solo quien inició la actividad (o un admin) puede cerrarla',
+    };
   }
   const closed = input.activities.close(activityId, input.now);
   if (!closed) {

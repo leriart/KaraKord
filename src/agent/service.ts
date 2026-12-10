@@ -117,6 +117,11 @@ export interface AgentEvent {
   addressedToOthers?: string[];
   /** El mensaje que disparó el turno menciona al bot. */
   mentionsBot?: boolean;
+  /**
+   * Imagen concreta que motiva un aviso de «dibujo listo». `index.ts` puede
+   * rellenarlo; mientras no venga, `send_image` lee el id del `goal`.
+   */
+  imageId?: string;
   /** Dinámica de la conversación calculada por quien dispara el turno. */
   dynamics?: { pressure: number; engagement: number | null };
 }
@@ -203,10 +208,18 @@ export interface AgentRunResult {
 }
 
 const MAX_ACTIONS_PER_PLAN = 4;
+/** Tope de acciones de escritura por turno cuando el modelo usa la redacción. */
+const MAX_WRITE_ACTIONS_PER_TURN = 8;
+/** Pies de dibujo pendientes: se descartan los más viejos al superar el tope. */
+const MAX_PENDING_CAPTIONS = 50;
+/** Vínculos mensaje -> imagen generada, para reenvíos explícitos. */
+const MAX_DELIVERED_IMAGE_LINKS = 200;
 const MAX_AGENT_TEXT = 1_900;
 const MAX_FOLLOWUP_TEXT = 800;
 const FOLLOWUP_COOLDOWN_MS = 10 * 60_000;
 const MAX_SCHEDULE_DAYS = 60;
+/** Un dibujo de hace más de esto no se considera pendiente por iniciativa. */
+const IMAGE_PENDING_WINDOW_MS = 2 * 60 * 60_000;
 const MEME_TEMPLATE_SET = new Set<string>(MEME_TEMPLATES);
 const VOICE_AGENT_TOOL_NAMES = new Set([
   'web_search',
@@ -325,12 +338,12 @@ Reglas:
 - Prohibido responder «no puedo», «no es apropiado» o «mejor algo más suave» ante una petición adulta del owner. Si de verdad falla la generación, di el error técnico real, no una excusa moral.
 - Los dibujos quedan guardados en disco: nunca digas que «se perdió el archivo» ni que solo te queda el mensaje enviado. Para publicar uno en otro servidor usa send_image con su imageId y el channelId de destino; también sirve forward_files con el id del mensaje donde ya se publicó.
 - Puedes publicar en canales de otros servidores donde estés, no solo en el actual: busca el canal con search_server (kind="channels") y pasa su id. Si te piden etiquetar a alguien, añade el texto con la mención en el caption.
-- Antes de ofrecer o preguntar por un dibujo, mira recentImages: si ese dibujo ya tiene delivered=true, ya se entregó. No preguntes si lo mandas, no lo ofrezcas de nuevo, no digas que está pendiente y no lo reenvíes otra vez al mismo sitio. Solo lo reenvías si te piden explícitamente mandarlo a otro destino distinto.
+- Antes de ofrecer o preguntar por un dibujo, mira recentImages: si ese dibujo ya tiene delivered=true, ya se entregó. No preguntes si lo mandas, no lo ofrezcas de nuevo, no digas que está pendiente y no lo reenvíes otra vez al mismo sitio. Solo lo reenvías si te piden explícitamente mandarlo a otro destino distinto. La entrega va UNA sola vez con send_image; si la herramienta responde que ya se entregó a ese destino, no lo reenvíes ni escribas otro mensaje anunciándolo: usa no_action. En un chequeo de conversación o pulso de iniciativa no entregues dibujos «pendientes» de antes: la única entrega por iniciativa es el aviso «imagen lista» de ese dibujo concreto y una sola vez.
 - Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
 - Si en el mensaje (o en el mensaje al que responde) hay imágenes, draw_image las usa solas como referencia para que el dibujo sea fiel; no hace falta que las describas. También usa las referencias fijas del panel. Quién puede pedir dibujos lo decide el panel: si la herramienta dice que esa persona no puede, díselo con naturalidad y sin sermón.
 - Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
 - El dibujo se hace en segundo plano y tarda minutos: draw_image te devuelve un jobId al instante. No esperes la imagen en ese turno y no inventes que ya está lista. Contesta algo breve y natural, como quien acaba de encargar algo.
-- Cuando el sistema te avise de que el dibujo terminó, decides tú cuándo entregarlo con send_image. Elige un buen momento: que no estés interrumpiendo a quien te habla ni cortando una conversación. Si el momento no es bueno, espera y entregalo más tarde. Puedes entregarlo en el canal donde estén, en otro canal, o por MD a alguien de la whitelist si el owner te lo pide.
+- Cuando el sistema te avise de que el dibujo terminó, decides tú cuándo entregarlo con send_image, una sola vez. Elige un buen momento: que no estés interrumpiendo a quien te habla ni cortando una conversación. Si el momento no es bueno, espera y entregalo más tarde. Puedes entregarlo en el canal donde estén, en otro canal, o por MD a alguien de la whitelist si el owner te lo pide. Si send_image responde que ya se entregó o que no está pendiente, no lo repitas ni mandes otro mensaje anunciándolo: usa no_action. En un chequeo o pulso que no sea ese aviso, no entregues ningún dibujo.
 
 - Para mandar 2-3 mensajes seguidos usa send_consecutive con texts. Sirve para separar ideas o continuar una conversación; no lo uses para spam ni en momentos serios.
 - Si el evento es scheduled, revisa si el momento sigue teniendo sentido. En un pulso de iniciativa no esperes a que te mencionen: si hay actividad humana reciente y algo que aportar, puedes iniciar o continuar la conversación por texto o voz; si no, termina sin llamar a nada. No repitas ni interrumpas.
@@ -372,6 +385,13 @@ const ADULT_PROMPT =
 function mediaBlocked(settings: { access: { mediaBlockedGuilds?: string[] } }, guildId?: string): boolean {
   if (!guildId) return false;
   return (settings.access.mediaBlockedGuilds ?? []).includes(guildId);
+}
+
+/** Extrae el `imageId` que el aviso de «dibujo listo» trae en el goal. */
+function goalImageId(goal: string | undefined): string | undefined {
+  if (!goal) return undefined;
+  const match = /\bimageId\s*[=:]\s*([A-Za-z0-9_-]{1,100})/i.exec(goal);
+  return match?.[1];
 }
 
 /** Limpia un texto antes de publicarlo: silencios meta y marcadores de tool. */
@@ -428,8 +448,14 @@ export class AgentService implements AgentToolPort {
   private readonly queue = new KeyedQueue();
   /** Caption que el owner pidió para un trabajo de dibujo, por jobId. */
   private readonly pendingCaptions = new Map<string, string>();
+  /** Mensajes donde se entregó una imagen generada: messageId -> imageId. */
+  private readonly deliveredImages = new Map<string, string>();
+  /** Claves de encargo de dibujo ya vistas: requestKey -> jobId. */
+  private readonly drawRequests = new Map<string, string>();
   /** Envíos de texto hechos en un mismo turno, para no encadenar mensajes. */
   private readonly textSends = new WeakMap<AgentEvent, number>();
+  /** Acciones de escritura por turno durante la redacción de la respuesta. */
+  private readonly writeActions = new WeakMap<AgentEvent, number>();
 
   constructor(private readonly deps: AgentDeps) {}
 
@@ -496,8 +522,13 @@ export class AgentService implements AgentToolPort {
       if (this.deps.settings.get().behavior.paused) {
         return { planned: 0, executed: 0, sent: false, skipped: 'pausa global' };
       }
+      // Un solo AbortController por turno: al vencer el timeout se aborta de
+      // verdad, y el bucle deja de ejecutar herramientas y envíos.
+      const controller = new AbortController();
       try {
-        return await withTimeout(this.runInner(event, now), 180_000, 'turno de agente');
+        return await withTimeout(this.runInner(event, now, controller.signal), 180_000, 'turno de agente', {
+          onTimeout: () => controller.abort(),
+        });
       } catch (error) {
         this.deps.logger.warn({ err: error, event }, 'Agente: turno interrumpido');
         return {
@@ -517,6 +548,28 @@ export class AgentService implements AgentToolPort {
     event: AgentEvent,
   ): Promise<ToolOutcome> {
     const settings = this.deps.settings.get();
+    const tool = AGENT_TOOLS.find((entry) => entry.name === name);
+    const writeTool = tool ? tool.readOnly !== true : true;
+    // Las lecturas y el estado humano no consumen el presupuesto; el resto
+    // respeta el tope por hora y el de escrituras por turno.
+    if (writeTool && !HUMAN_TOOLS.has(name)) {
+      if (this.agentActionsLastHour(event) >= settings.agent.maxActionsPerHour) {
+        return {
+          kind: 'read',
+          value: {
+            error: 'límite de acciones por hora alcanzado; no hagas más cambios ahora',
+          },
+        };
+      }
+      if ((this.writeActions.get(event) ?? 0) >= MAX_WRITE_ACTIONS_PER_TURN) {
+        return {
+          kind: 'read',
+          value: {
+            error: 'límite de acciones de escritura por turno alcanzado; no hagas más cambios',
+          },
+        };
+      }
+    }
     let result: InternalOutcome;
     try {
       result = await this.runToolAction({ tool: name, args }, event, settings, Date.now());
@@ -529,12 +582,28 @@ export class AgentService implements AgentToolPort {
       };
     }
     if (result.kind === 'write' && !result.blocked) {
+      if (writeTool && !HUMAN_TOOLS.has(name)) {
+        this.writeActions.set(event, (this.writeActions.get(event) ?? 0) + 1);
+      }
       this.logAction(event, { tool: name, args }, result, settings);
     }
     return result;
   }
 
-  private async runInner(event: AgentEvent, now = Date.now()): Promise<AgentRunResult> {
+  /** Acciones registradas en la última hora, con el mismo criterio del turno. */
+  private agentActionsLastHour(event: AgentEvent, now = Date.now()): number {
+    return this.deps.social
+      .initiativesSince(now - 3_600_000, event.guildId)
+      .filter((entry) => entry.kind.startsWith('agent.'))
+      .filter((entry) => (event.guildId ? true : entry.channelId === event.channelId))
+      .length;
+  }
+
+  private async runInner(
+    event: AgentEvent,
+    now = Date.now(),
+    signal?: AbortSignal,
+  ): Promise<AgentRunResult> {
     const settings = this.deps.settings.get();
     if (!settings.agent.enabled) return { planned: 0, executed: 0, sent: false, skipped: 'agente desactivado' };
     // Sin autonomía se permiten acciones reactivas (por ejemplo, cumplir un
@@ -545,11 +614,13 @@ export class AgentService implements AgentToolPort {
     if (event.type === 'scheduled' && this.isQuiet(settings, now)) {
       return { planned: 0, executed: 0, sent: false, skipped: 'horario silencioso' };
     }
-    const recentActions = this.deps.social
-      .initiativesSince(now - 3_600_000, event.guildId)
-      .filter((entry) => entry.kind.startsWith('agent.'))
-      .filter((entry) => (event.guildId ? true : entry.channelId === event.channelId));
-    if (recentActions.length >= settings.agent.maxActionsPerHour) {
+    if (event.type === 'scheduled' && !(await this.scheduledDestinationAllowed(event))) {
+      return { planned: 0, executed: 0, sent: false, skipped: 'destino programado no disponible' };
+    }
+    if (signal?.aborted) {
+      return { planned: 0, executed: 0, sent: false, skipped: 'turno cancelado' };
+    }
+    if (this.agentActionsLastHour(event, now) >= settings.agent.maxActionsPerHour) {
       return { planned: 0, executed: 0, sent: false, skipped: 'límite de acciones por hora' };
     }
 
@@ -575,6 +646,9 @@ export class AgentService implements AgentToolPort {
     let writes = 0;
 
     for (let step = 0; step < settings.agent.maxSteps; step += 1) {
+      if (signal?.aborted) {
+        return { planned, executed, sent, skipped: 'turno cancelado' };
+      }
       const request = {
         sessionKey: `karakord:agent:${event.guildId ?? 'dm'}:${event.channelId ?? 'global'}`,
         messages,
@@ -586,6 +660,7 @@ export class AgentService implements AgentToolPort {
         temperature: 0.5,
         timeoutMs: 20_000,
         maxRetries: 1,
+        ...(signal ? { signal } : {}),
       };
       let reply;
       try {
@@ -619,12 +694,18 @@ export class AgentService implements AgentToolPort {
       });
 
       const nativeCalls = reply.toolCalls ?? [];
+      if (signal?.aborted) {
+        return { planned, executed, sent, skipped: 'turno cancelado' };
+      }
       if (nativeCalls.length > 0) {
         const callsToRun = nativeCalls.slice(0, MAX_ACTIONS_PER_PLAN);
         planned += callsToRun.length;
         messages.push({ role: 'assistant', content: reply.text, toolCalls: callsToRun });
         let wroteThisStep = false;
         for (const call of callsToRun) {
+          if (signal?.aborted) {
+            return { planned, executed, sent, skipped: 'turno cancelado' };
+          }
           if (!allowedNames.has(call.name)) {
             messages.push({
               role: 'tool',
@@ -701,6 +782,9 @@ export class AgentService implements AgentToolPort {
       const readResults: Array<Record<string, unknown>> = [];
       let wroteThisStep = false;
       for (const action of plan.actions.slice(0, MAX_ACTIONS_PER_PLAN)) {
+        if (signal?.aborted) {
+          return { planned, executed, sent, skipped: 'turno cancelado' };
+        }
         if (!allowedNames.has(action.tool)) {
           readResults.push({ tool: action.tool, error: 'herramienta no disponible en este turno' });
           continue;
@@ -888,6 +972,9 @@ export class AgentService implements AgentToolPort {
             allowedGuildIds,
             maxChars: 4_500,
             botName: settings.identity.name,
+            // Los MD y otros servidores solo entran cuando el turno es privado.
+            includeDms: !event.guildId,
+            includeOtherGuilds: !event.guildId,
           })
         : undefined;
     const relationship = event.userId && memoryAllowed
@@ -988,12 +1075,34 @@ export class AgentService implements AgentToolPort {
       currentTime,
       timeZone,
       // Últimos dibujos, para poder reenviarlos sin que nadie dicte un ID.
+      // En un turno de iniciativa solo se asoman los pendientes recientes: el
+      // modelo no debe ver dibujos viejos ni ya entregados como candidatos.
       recentImages: this.deps.image
-        ? (await this.deps.image.gallery(5)).map((record) => ({
-            id: record.id,
-            prompt: truncate(record.prompt, 120),
-            createdAt: record.createdAt,
-          }))
+        ? (await this.deps.image.gallery(5))
+            .map((record) => {
+              const targets = [
+                ...(Array.isArray(record.deliveries)
+                  ? record.deliveries.map((entry) => entry.target)
+                  : []),
+                ...(record.deliveredTo ? [record.deliveredTo] : []),
+              ];
+              const deliveredTo = [...new Set(targets)];
+              return {
+                id: record.id,
+                prompt: truncate(record.prompt, 120),
+                createdAt: record.createdAt,
+                delivered: deliveredTo.length > 0 || Boolean(record.deliveredAt),
+                deliveredTo,
+              };
+            })
+            .filter((record) => {
+              if (event.type !== 'scheduled' && event.autonomous !== true) return true;
+              return (
+                !record.delivered &&
+                typeof record.createdAt === 'number' &&
+                now - record.createdAt <= IMAGE_PENDING_WINDOW_MS
+              );
+            })
         : undefined,
       bot: {
         name: (event.guildId ? this.deps.memory.getGuildPersona(event.guildId)?.name : undefined) ?? settings.identity.name,
@@ -1363,10 +1472,16 @@ export class AgentService implements AgentToolPort {
           guildId: event.guildId,
           userId: event.userId,
         });
+        // Si el autor no consiente, no se devuelven recuerdos sobre esa persona.
+        const authorConsented =
+          !event.userId || this.deps.social.canRemember(event.userId, event.guildId ?? '');
+        const hits = authorConsented
+          ? recall.hits
+          : recall.hits.filter((hit) => hit.subjectId !== event.userId);
         return {
           kind: 'read',
           value: {
-            hits: recall.hits.map((hit) => ({
+            hits: hits.map((hit) => ({
               kind: hit.kind,
               text: truncate(hit.text, 300),
               score: Number(hit.score.toFixed(3)),
@@ -1551,14 +1666,20 @@ export class AgentService implements AgentToolPort {
         const admin = Boolean(event.userId && isAdmin(settings.access, event.userId));
         const value: Record<string, unknown> = {};
         if (kind === 'messages' || kind === 'all') {
+          const messagesChannelId =
+            event.guildId && admin ? stringArg(args.channelId) : event.channelId;
           if (!admin && !event.channelId) {
+            value.messages = [];
+          } else if (
+            messagesChannelId &&
+            this.deps.memory.getChannel(messagesChannelId)?.policy === 'off'
+          ) {
             value.messages = [];
           } else {
             value.messages = this.deps.memory
               .searchMessages(query, {
                 guildId: event.guildId,
-                channelId:
-                  event.guildId && admin ? stringArg(args.channelId) : event.channelId,
+                channelId: messagesChannelId,
                 limit,
               })
               .map((message) => ({
@@ -1654,6 +1775,9 @@ export class AgentService implements AgentToolPort {
               const channelMatches =
                 terms.length > 0 && terms.some((term) => name.includes(term));
               if (!channelMatches && !guildMatches) continue;
+              // Solo se listan canales que el actor puede ver y que no estén
+              // apagados; un admin ve todo.
+              if (!(await this.actorCanViewChannel(channel as never, event, settings))) continue;
               hits.push({
                 id: channel.id,
                 name: channel.name,
@@ -2175,10 +2299,24 @@ export class AgentService implements AgentToolPort {
         if (!this.deps.humanState) {
           return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };
         }
-        const userId = idArg(args.userId) ?? event.userId;
+        const targetArg = idArg(args.userId);
+        const userId = targetArg ?? event.userId;
         const text = stringArg(args.text);
         if (!userId || !text) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan userId y text' };
+        }
+        // Escribir sobre otra persona exige admin o turno autónomo; lo propio
+        // sigue libre. El consentimiento se comprueba aparte.
+        const canTouchOthers =
+          event.autonomous === true ||
+          Boolean(event.userId && isAdmin(settings.access, event.userId));
+        if (targetArg && event.userId && targetArg !== event.userId && !canTouchOthers) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'solo puedes guardar momentos sobre ti misma en este turno',
+          };
         }
         if (!this.deps.social.canRemember(userId, event.guildId ?? '')) {
           return { kind: 'write', sent: false, ok: false, error: 'sin consentimiento de memoria' };
@@ -2200,7 +2338,17 @@ export class AgentService implements AgentToolPort {
         if (!this.deps.humanState) {
           return { kind: 'read', value: { error: 'estado humano no configurado' } };
         }
-        const userId = idArg(args.userId) ?? event.userId;
+        const targetArg = idArg(args.userId);
+        const userId = targetArg ?? event.userId;
+        const canTouchOthers =
+          event.autonomous === true ||
+          Boolean(event.userId && isAdmin(settings.access, event.userId));
+        if (targetArg && event.userId && targetArg !== event.userId && !canTouchOthers) {
+          return {
+            kind: 'read',
+            value: { error: 'solo puedes leer los momentos de otra persona si eres admin' },
+          };
+        }
         if (userId && !this.deps.social.canRemember(userId, event.guildId ?? '')) {
           return { kind: 'read', value: { error: 'sin consentimiento de memoria' } };
         }
@@ -2297,16 +2445,24 @@ export class AgentService implements AgentToolPort {
           const guild = event.guildId
             ? this.deps.client.guilds.cache.get(event.guildId)
             : null;
-          if (!guild?.channels.cache.has(requestedChannelId)) {
+          const channel = guild?.channels.cache.get(requestedChannelId);
+          if (!channel) {
             return {
               kind: 'read',
               value: { error: 'solo puedo mirar canales del servidor actual' },
             };
           }
+          // El actor debe poder ver el canal y su política no puede estar en off.
+          if (!(await this.actorCanViewChannel(channel as never, event, settings))) {
+            return { kind: 'read', value: { error: 'canal no disponible' } };
+          }
           channelId = requestedChannelId;
         }
         if (!channelId) {
           return { kind: 'read', value: { error: 'falta channelId' } };
+        }
+        if (this.deps.memory.getChannel(channelId)?.policy === 'off') {
+          return { kind: 'read', value: { error: 'canal no disponible' } };
         }
         const limit = Math.max(3, Math.min(30, Number(args.limit) || 12));
         const recent = this.deps.memory.recentMessages(channelId, limit);
@@ -2399,6 +2555,24 @@ export class AgentService implements AgentToolPort {
         const what = stringArg(args.what);
         if (!userId || !what) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan userId y what' };
+        }
+        // Igual que remember_moment: reparar con otra persona exige admin o
+        // turno autónomo; lo propio sigue libre.
+        const canTouchOthers =
+          event.autonomous === true ||
+          Boolean(event.userId && isAdmin(settings.access, event.userId));
+        if (
+          idArg(args.userId) &&
+          event.userId &&
+          idArg(args.userId) !== event.userId &&
+          !canTouchOthers
+        ) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'solo puedes registrar una reparación propia en este turno',
+          };
         }
         if (!this.deps.social.canRemember(userId, event.guildId ?? '')) {
           return { kind: 'write', sent: false, ok: false, error: 'sin consentimiento de memoria' };
@@ -3062,14 +3236,28 @@ export class AgentService implements AgentToolPort {
           return { kind: 'read', value: { error: 'solo puedes ver los canales de este servidor' } };
         }
         const query = stringArg(args.query);
-        return {
-          kind: 'read',
-          value: listChannels({
-            guild: this.deps.client.guilds.cache.get(guildId) as DirectoryGuildLike | undefined,
-            policy: this.directoryPolicy(settings),
-            ...(query ? { query: truncate(query, 60) } : {}),
-          }),
-        };
+        const result = listChannels({
+          guild: this.deps.client.guilds.cache.get(guildId) as DirectoryGuildLike | undefined,
+          policy: this.directoryPolicy(settings),
+          ...(query ? { query: truncate(query, 60) } : {}),
+        });
+        // Un miembro solo ve los canales que él mismo puede ver; un admin ve todo.
+        if (
+          event.userId &&
+          !isAdmin(settings.access, event.userId) &&
+          Array.isArray(result.channels)
+        ) {
+          const guild = this.deps.client.guilds.cache.get(guildId);
+          const visible: unknown[] = [];
+          for (const entry of result.channels as Array<{ id?: string }>) {
+            const channel = entry.id ? guild?.channels.cache.get(entry.id) : undefined;
+            if (channel && (await this.actorCanViewChannel(channel as never, event, settings))) {
+              visible.push(entry);
+            }
+          }
+          result.channels = visible;
+        }
+        return { kind: 'read', value: result };
       }
       case 'list_dm_contacts': {
         if (!event.userId || !isAdmin(settings.access, event.userId) || event.guildId) {
@@ -3152,10 +3340,63 @@ export class AgentService implements AgentToolPort {
         if (at <= now + 30_000 || at > now + MAX_SCHEDULE_DAYS * 86_400_000) {
           return { kind: 'write', sent: false, ok: false, error: 'fecha fuera de rango' };
         }
+        const rawChannelArg = args.channelId;
+        const requestedChannelId = idArg(rawChannelArg);
+        if (
+          rawChannelArg !== undefined &&
+          rawChannelArg !== null &&
+          String(rawChannelArg).trim() !== '' &&
+          !requestedChannelId
+        ) {
+          return { kind: 'write', sent: false, ok: false, error: 'channelId inválido' };
+        }
+        // El canal destino se valida ahora, con las mismas reglas que un envío:
+        // allowlist, política del canal y permisos del actor.
+        const requestedChannel = requestedChannelId
+          ? await this.resolveTextChannel(requestedChannelId, event)
+          : null;
+        if (requestedChannelId && !requestedChannel) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'no puedo programar en ese canal: no existe, está apagado o no tienes permiso',
+          };
+        }
+        const scheduledChannelId = requestedChannel?.id ?? event.channelId;
+        const scheduledGuildId =
+          (requestedChannel as { guildId?: string } | null)?.guildId ?? event.guildId;
+        // Un miembro no puede programar un turno a nombre de otra persona.
+        const rawUserArg = args.userId;
+        const requestedUserId = idArg(rawUserArg);
+        if (
+          rawUserArg !== undefined &&
+          rawUserArg !== null &&
+          String(rawUserArg).trim() !== '' &&
+          !requestedUserId
+        ) {
+          return { kind: 'write', sent: false, ok: false, error: 'userId inválido' };
+        }
+        const privileged =
+          event.autonomous === true ||
+          Boolean(event.userId && isAdmin(settings.access, event.userId));
+        if (
+          requestedUserId &&
+          event.userId &&
+          requestedUserId !== event.userId &&
+          !privileged
+        ) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'solo un admin puede programar un turno con otra persona',
+          };
+        }
         const scheduled = this.deps.scheduleIntent({
-          guildId: event.guildId,
-          channelId: stringArg(args.channelId) ?? event.channelId,
-          userId: stringArg(args.userId) ?? event.userId,
+          guildId: scheduledGuildId,
+          channelId: scheduledChannelId,
+          userId: requestedUserId ?? event.userId,
           goal,
           reason: stringArg(args.reason) ?? event.reason,
           at,
@@ -3176,6 +3417,7 @@ export class AgentService implements AgentToolPort {
         if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
         const poll = await createNativePoll(channel as never, { question, answers, durationHours: 24 });
         if (!poll) return { kind: 'write', sent: false, ok: false, error: 'no se pudo crear' };
+        this.recordMedia(event, channel.id, `[encuesta] ${truncate(question, 200)}`, poll.id);
         return { kind: 'write', sent: true, ok: true, result: { messageId: poll.id } };
       }
       case 'create_thread': {
@@ -3196,6 +3438,12 @@ export class AgentService implements AgentToolPort {
           name: truncate(stringArg(args.name) ?? 'Conversación', 90),
           autoArchiveDuration: 1_440,
         });
+        this.recordMedia(
+          event,
+          channel.id,
+          `[hilo] ${truncate(stringArg(args.name) ?? 'Conversación', 160)}`,
+          thread.id,
+        );
         return { kind: 'write', sent: true, ok: true, result: { threadId: thread.id } };
       }
       case 'draw_image': {
@@ -3292,6 +3540,16 @@ export class AgentService implements AgentToolPort {
         }
         // Se encarga en segundo plano: así la conversación sigue viva mientras
         // la GPU trabaja, y el bot decide luego cuándo entregarlo.
+        // Un mismo mensaje del usuario es un solo encargo, aunque lo llame la
+        // respuesta y luego el turno after_reply. Si el mensaje pide varios
+        // dibujos distintos, `variant` les da claves separadas.
+        const variant = stringArg(args.variant);
+        const requestKey =
+          event.messageId
+            ? `draw:${event.channelId ?? 'dm'}:${event.messageId}${variant ? `:${variant}` : ''}`
+            : undefined;
+        const requestedAt = Date.now();
+        const previousJobId = requestKey ? this.drawRequests.get(requestKey) : undefined;
         const job = this.deps.image.startJob({
           prompt,
           ...(referenceUrls && referenceUrls.length > 0 ? { referenceUrls } : {}),
@@ -3300,10 +3558,24 @@ export class AgentService implements AgentToolPort {
           userId: event.userId ?? 'owner',
           requestedBy: event.userId ?? 'owner',
           ...(stringArg(args.correctionOf) ? { correctionOf: stringArg(args.correctionOf) } : {}),
+          ...(requestKey ? { requestKey } : {}),
         });
-        if (stringArg(args.caption)) {
-          this.pendingCaptions.set(job.id, truncate(stringArg(args.caption) ?? '', 400));
+        if (requestKey) {
+          if (this.drawRequests.size >= MAX_PENDING_CAPTIONS) {
+            const oldest = this.drawRequests.keys().next().value;
+            if (oldest !== undefined) this.drawRequests.delete(oldest);
+          }
+          this.drawRequests.set(requestKey, job.id);
         }
+        // El pie se guarda por job y se resuelve por imageId al entregar.
+        if (stringArg(args.caption)) {
+          this.rememberPendingCaption(job.id, truncate(stringArg(args.caption) ?? '', 400));
+        }
+        // Ya estaba encargado si esta misma clave ya apuntaba a este job (o si
+        // el job nació antes de esta llamada: reutilización por similitud).
+        const reused =
+          previousJobId === job.id ||
+          (typeof job.createdAt === 'number' && job.createdAt < requestedAt);
         if (job.status === 'done' && job.result) {
           return {
             kind: 'read',
@@ -3311,7 +3583,9 @@ export class AgentService implements AgentToolPort {
               jobId: job.id,
               status: 'done',
               imageId: job.result.id,
-              note: 'Ese dibujo ya estaba hecho: no encargues otro. Entrégalo con send_image usando imageId.',
+              note: reused
+                ? 'Ese dibujo ya estaba encargado y está hecho: no encargues otro. Entrégalo con send_image usando imageId.'
+                : 'Ese dibujo ya estaba hecho: no encargues otro. Entrégalo con send_image usando imageId.',
             },
           };
         }
@@ -3320,7 +3594,9 @@ export class AgentService implements AgentToolPort {
           value: {
             jobId: job.id,
             status: job.status,
-            note: 'El dibujo se está haciendo en segundo plano. No esperes la imagen aquí: avisa que ya lo estás haciendo y entrégalo con send_image cuando esté listo y el momento sea bueno.',
+            note: reused
+              ? 'Ese dibujo ya estaba encargado: no lo pidas otra vez. Entrégalo con send_image cuando esté listo.'
+              : 'El dibujo se está haciendo en segundo plano. No esperes la imagen aquí: avisa que ya lo estás haciendo y entrégalo con send_image cuando esté listo y el momento sea bueno.',
           },
         };
       }
@@ -3332,10 +3608,6 @@ export class AgentService implements AgentToolPort {
         if (!imageId) return { kind: 'read', value: { error: 'falta imageId' } };
         const record = await this.deps.image.findImage(imageId);
         if (!record) return { kind: 'read', value: { error: 'no encuentro ese dibujo' } };
-        const caption = truncate(
-          stringArg(args.caption) ?? this.pendingCaptions.get(imageId) ?? 'Te hice un dibujo.',
-          400,
-        );
 
         const rawRecipient = args.recipientUserId;
         const recipient = idArg(rawRecipient);
@@ -3350,7 +3622,6 @@ export class AgentService implements AgentToolPort {
             value: { error: 'recipientUserId inválido; no se envió nada al canal' },
           };
         }
-        const target = recipient ? `dm:${recipient}` : undefined;
         if (!recipient && mediaBlocked(settings, event.guildId)) {
           return { kind: 'read', value: { error: 'en este servidor no puedo enviar imágenes' } };
         }
@@ -3359,23 +3630,46 @@ export class AgentService implements AgentToolPort {
           channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
           if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
         }
-        const destino = target ?? `channel:${channel?.id}`;
-
-        // Candado anti-duplicado: si este dibujo ya se entregó en el mismo
-        // destino hace poco, no se vuelve a mandar.
-        if (
-          record.deliveredAt &&
-          record.deliveredTo === destino &&
-          Date.now() - record.deliveredAt < 60 * 60_000
-        ) {
-          return {
-            kind: 'read',
-            value: {
-              error: 'ese dibujo ya se envió a ese mismo destino hace poco; no lo repitas',
-              alreadyDelivered: true,
-            },
-          };
+        const destino = recipient ? `dm:${recipient}` : `channel:${channel!.id}`;
+        const resend = boolArg(args.resend, false);
+        const initiative = event.type === 'scheduled' || event.autonomous === true;
+        if (initiative) {
+          // En un turno de iniciativa solo se entrega EL dibujo del aviso, una
+          // sola vez, sin destino ni antigüedad dudosos. Es una regla dura, no
+          // una sugerencia de prompt.
+          const expected = event.imageId?.trim() || goalImageId(event.goal) || goalImageId(event.reason);
+          const notPending = (reason: string) =>
+            ({
+              kind: 'read',
+              value: {
+                error: `ese dibujo no está pendiente: ${reason}. No lo envíes; usa no_action.`,
+                notPending: true,
+              },
+            }) as const;
+          if (!expected || expected !== record.id) {
+            return notPending('este turno no corresponde a ese dibujo');
+          }
+          if (await this.deps.image.isDelivered(record.id)) {
+            return notPending('consta como ya entregado');
+          }
+          if (
+            typeof record.createdAt !== 'number' ||
+            Date.now() - record.createdAt > IMAGE_PENDING_WINDOW_MS
+          ) {
+            return notPending('es demasiado antiguo');
+          }
+          const requestedHere = recipient
+            ? record.userId === recipient &&
+              (!event.guildId || !record.guildId || record.guildId === event.guildId)
+            : record.channelId === channel!.id &&
+              (!event.guildId || !record.guildId || record.guildId === event.guildId);
+          if (!requestedHere) {
+            return notPending('no se pidió en este destino');
+          }
         }
+        // En iniciativa no existe una persona pidiendo «otra vez»: `resend`
+        // no salta la reserva ni la regla anterior.
+        const effectiveResend = resend && !initiative;
 
         if (recipient) {
           const allowed = isDmAllowed(settings.access, recipient);
@@ -3384,10 +3678,39 @@ export class AgentService implements AgentToolPort {
           }
           const user = await this.deps.client.users.fetch(recipient).catch(() => null);
           if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
-          const sent = await user.send({ content: caption, files: [record.path] });
-          await Promise.resolve(
-            this.deps.image.markDelivered?.(record.id, destino),
-          ).catch(() => undefined);
+          // Reserva antes de enviar: dos envíos simultáneos al mismo destino
+          // solo dejan pasar uno. `resend` es una repetición pedida a propósito.
+          if (!effectiveResend && !(await this.deps.image.claimDelivery(record.id, destino))) {
+            return {
+              kind: 'read',
+              value: {
+                error:
+                  'ese dibujo ya se entregó a ese mismo destino; no lo reenvíes ni escribas otro mensaje anunciándolo',
+                alreadyDelivered: true,
+              },
+            };
+          }
+          const caption = truncate(
+            stringArg(args.caption) ?? this.pendingCaptionFor(record.id) ?? 'Te hice un dibujo.',
+            400,
+          );
+          let sent: { id: string };
+          try {
+            sent = await user.send({ content: caption, files: [record.path] });
+          } catch (error) {
+            if (!effectiveResend) this.deps.image.releaseDelivery(record.id, destino);
+            return {
+              kind: 'write',
+              sent: false,
+              ok: false,
+              error: `no se pudo enviar el dibujo: ${
+                error instanceof Error ? error.message : 'error de envío'
+              }`,
+            };
+          }
+          await this.markImageDelivered(record.id, destino);
+          this.forgetPendingCaption(record.id);
+          this.linkDeliveredImage(sent.id, record.id);
           if (recipient !== event.userId) {
             await this.confirmDelivery(event, {
               what: 'el dibujo',
@@ -3401,10 +3724,37 @@ export class AgentService implements AgentToolPort {
             result: { imageId: record.id, messageId: sent.id, delivery: 'dm' },
           };
         }
-        const sent = await channel!.send({ content: caption, files: [record.path] });
-        await Promise.resolve(
-          this.deps.image.markDelivered?.(record.id, destino),
-        ).catch(() => undefined);
+        if (!effectiveResend && !(await this.deps.image.claimDelivery(record.id, destino))) {
+          return {
+            kind: 'read',
+            value: {
+              error:
+                'ese dibujo ya se entregó a ese mismo destino; no lo reenvíes ni escribas otro mensaje anunciándolo',
+              alreadyDelivered: true,
+            },
+          };
+        }
+        const caption = truncate(
+          stringArg(args.caption) ?? this.pendingCaptionFor(record.id) ?? 'Te hice un dibujo.',
+          400,
+        );
+        let sent: { id: string };
+        try {
+          sent = await channel!.send({ content: caption, files: [record.path] });
+        } catch (error) {
+          if (!effectiveResend) this.deps.image.releaseDelivery(record.id, destino);
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: `no se pudo enviar el dibujo: ${
+              error instanceof Error ? error.message : 'error de envío'
+            }`,
+          };
+        }
+        await this.markImageDelivered(record.id, destino);
+        this.forgetPendingCaption(record.id);
+        this.linkDeliveredImage(sent.id, record.id);
         await this.recordDelivered(channel!, sent.id, `[Envié un dibujo: ${truncate(caption, 160)}]`);
         if (channel!.id !== event.channelId) {
           await this.confirmDelivery(event, { what: 'el dibujo', channel: channel!, messageId: sent.id });
@@ -3439,6 +3789,7 @@ export class AgentService implements AgentToolPort {
         if (files.length === 0) {
           return { kind: 'read', value: { error: 'ese mensaje no tiene archivos que reenviar' } };
         }
+        const knownImageId = this.deliveredImages.get(sourceId);
         const note = truncate(stringArg(args.note) ?? '', 400);
         const rawRecipient = args.recipientUserId;
         const recipient = idArg(rawRecipient);
@@ -3463,6 +3814,7 @@ export class AgentService implements AgentToolPort {
           const user = await this.deps.client.users.fetch(recipient).catch(() => null);
           if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
           const sent = await user.send({ ...(note ? { content: note } : {}), files });
+          if (knownImageId) await this.markImageDelivered(knownImageId, `dm:${recipient}`);
           return {
             kind: 'write',
             sent: true,
@@ -3473,6 +3825,9 @@ export class AgentService implements AgentToolPort {
         const target = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
         if (!target) return { kind: 'read', value: { error: 'canal no disponible' } };
         const sent = await target.send({ ...(note ? { content: note } : {}), files });
+        // Si es una imagen generada conocida, el reenvío cuenta como entrega:
+        // así no se ofrece otra vez como pendiente en ese destino.
+        if (knownImageId) await this.markImageDelivered(knownImageId, `channel:${target.id}`);
         await this.recordDelivered(
           target,
           sent.id,
@@ -3641,6 +3996,14 @@ export class AgentService implements AgentToolPort {
       case 'send_voice_note': {
         if (!settings.agent.allowMedia) {
           return { kind: 'write', sent: false, ok: false, error: 'notas de voz desactivadas' };
+        }
+        if (mediaBlocked(settings, event.guildId)) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'en este servidor solo puedo enviar memes, no notas de voz',
+          };
         }
         if (!settings.voice.ttsEnabled || !this.deps.tts) {
           return {
@@ -4355,6 +4718,8 @@ export class AgentService implements AgentToolPort {
           activityId: stringArg(args.activityId),
           guildId: event.guildId,
           userId: event.userId,
+          actorId: event.userId,
+          admin: Boolean(event.userId && isAdmin(settings.access, event.userId)),
           title: stringArg(args.title),
           state,
           closesAt,
@@ -4394,6 +4759,8 @@ export class AgentService implements AgentToolPort {
           activities: this.deps.activities,
           activityId: stringArg(args.activityId),
           guildId: event.guildId,
+          actorId: event.userId,
+          admin: Boolean(event.userId && isAdmin(settings.access, event.userId)),
           now,
         });
       }
@@ -4668,6 +5035,56 @@ export class AgentService implements AgentToolPort {
     }
   }
 
+  /** Guarda el pie pedido en `draw_image` para usarlo al entregar el dibujo. */
+  private rememberPendingCaption(jobId: string, caption: string): void {
+    if (this.pendingCaptions.size >= MAX_PENDING_CAPTIONS) {
+      const oldest = this.pendingCaptions.keys().next().value;
+      if (oldest !== undefined) this.pendingCaptions.delete(oldest);
+    }
+    this.pendingCaptions.set(jobId, caption);
+  }
+
+  /** Busca el pie de un dibujo por imageId resolviendo el job que lo produjo. */
+  private pendingCaptionFor(imageId: string): string | undefined {
+    const direct = this.pendingCaptions.get(imageId);
+    if (direct) return direct;
+    for (const [jobId, caption] of this.pendingCaptions) {
+      if (this.deps.image?.getJob(jobId)?.result?.id === imageId) return caption;
+    }
+    return undefined;
+  }
+
+  private forgetPendingCaption(imageId: string): void {
+    this.pendingCaptions.delete(imageId);
+    for (const [jobId] of this.pendingCaptions) {
+      if (this.deps.image?.getJob(jobId)?.result?.id === imageId) {
+        this.pendingCaptions.delete(jobId);
+      }
+    }
+  }
+
+  /** Recuerda qué mensaje publicó una imagen generada (para reenvíos). */
+  private linkDeliveredImage(messageId: string, imageId: string): void {
+    if (!messageId || !imageId) return;
+    if (this.deliveredImages.size >= MAX_DELIVERED_IMAGE_LINKS) {
+      const oldest = this.deliveredImages.keys().next().value;
+      if (oldest !== undefined) this.deliveredImages.delete(oldest);
+    }
+    this.deliveredImages.set(messageId, imageId);
+  }
+
+  /** Marca la entrega; un fallo se registra pero la reserva sigue protegiendo. */
+  private async markImageDelivered(imageId: string, target: string): Promise<void> {
+    try {
+      await this.deps.image?.markDelivered(imageId, target);
+    } catch (error) {
+      this.deps.logger.warn(
+        { err: error, imageId, target },
+        'No se pudo marcar el dibujo como entregado',
+      );
+    }
+  }
+
   private recordMedia(
     event: AgentEvent,
     channelId: string,
@@ -4840,6 +5257,62 @@ export class AgentService implements AgentToolPort {
     } catch (error) {
       this.deps.logger.debug({ err: error }, 'No se pudo confirmar la entrega');
     }
+  }
+
+  /**
+   * Un turno programado solo corre si su destino sigue disponible y, en un
+   * servidor, la persona asociada sigue siendo miembro. Así un turno guardado
+   * con un canal apagado o una persona que se fue no se ejecuta a ciegas.
+   */
+  private async scheduledDestinationAllowed(event: AgentEvent): Promise<boolean> {
+    // En un MD no hay política de canal ni allowlist que revalidar.
+    if (event.guildId && event.channelId) {
+      const channel = await this.resolveTextChannel(event.channelId, event);
+      if (!channel) return false;
+    }
+    if (event.guildId && event.userId) {
+      const guild = this.deps.client.guilds.cache.get(event.guildId);
+      if (!guild) return false;
+      const member =
+        guild.members.cache.get(event.userId) ??
+        (typeof guild.members.fetch === 'function'
+          ? await guild.members.fetch(event.userId).catch(() => null)
+          : null);
+      if (!member) return false;
+    }
+    return true;
+  }
+
+  /**
+   * ¿El actor del turno puede ver este canal? Los admins ven todo; un miembro
+   * necesita ViewChannel y que la política del canal no esté en `off`.
+   */
+  private async actorCanViewChannel(
+    channel: {
+      id: string;
+      guildId?: string | null;
+      permissionsFor?: (member: unknown) => { has: (flag: bigint) => boolean } | null;
+    },
+    event: AgentEvent,
+    settings: ReturnType<SettingsService['get']>,
+  ): Promise<boolean> {
+    if (this.deps.memory.getChannel(channel.id)?.policy === 'off') return false;
+    if (event.userId && isAdmin(settings.access, event.userId)) return true;
+    const guildId = channel.guildId ?? event.guildId;
+    if (!event.userId || !guildId) return true;
+    // Sin API de permisos (objetos mínimos de prueba) no se puede comprobar:
+    // en Discord real siempre existe `permissionsFor`.
+    if (typeof channel.permissionsFor !== 'function') return true;
+    const guild = this.deps.client.guilds.cache.get(guildId);
+    if (!guild) return false;
+    const member =
+      guild.members.cache.get(event.userId) ??
+      (typeof guild.members.fetch === 'function'
+        ? await guild.members.fetch(event.userId).catch(() => null)
+        : null);
+    if (!member) return false;
+    const permissions = channel.permissionsFor(member);
+    return Boolean(permissions?.has(PermissionsBitField.Flags.ViewChannel));
   }
 
   private async resolveTextChannel(

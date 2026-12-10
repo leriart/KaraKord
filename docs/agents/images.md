@@ -97,7 +97,10 @@ proveedor remoto.
    pulso programado. Si no, devuelve error.
 3. `startJob()` normaliza el prompt (máx. 1.200 caracteres), busca un trabajo
    parecido reciente en el mismo canal (ventana 20 min, similitud >= 0.35) y
-   reutiliza el existente si no se pidió “otra”.
+   reutiliza el existente si no se pidió “otra”. Además recibe un `requestKey`
+   (`draw:<channelId>:<messageId>`) para que un mismo mensaje del usuario sea un
+   solo encargo aunque lo invoquen la respuesta y el turno `after_reply`; si el
+   mensaje pide varios dibujos, `variant` genera claves distintas.
 4. El trabajo se encola y se ejecuta en segundo plano. Se respeta la
    concurrencia local (`KARAKORD_IMAGE_LOCAL_CONCURRENCY`).
 5. Al terminar, se guarda el archivo, se actualiza `state.json` y se avisa al
@@ -108,11 +111,39 @@ proveedor remoto.
 1. El agente llama `send_image` con `imageId`, `channelId`/`recipientUserId` y
    `caption` opcional.
 2. Se valida que el registro exista y que el destino sea accesible.
-3. Se aplica el candado anti-duplicado: si ya se entregó al mismo destino en la
-   última hora, no se reenvía.
-4. Se envía como adjunto con `allowedMentions` controlado y se marca
-   `deliveredAt`/`deliveredTo`.
-5. `forward_files` puede reenviar archivos de un mensaje ya publicado.
+3. Antes de enviar se **reserva** la entrega (`claimDelivery`): si ya se entregó
+   a ese destino o hay otra entrega en curso, no se envía y el modelo recibe
+   `alreadyDelivered`. No hay ventana de una hora: una imagen no se entrega dos
+   veces al mismo destino.
+4. Si el envío falla se libera la reserva (`releaseDelivery`) y se devuelve el
+   error; si funciona se marca con `markDelivered` (registra el destino y libera
+   la reserva). Un fallo al marcar se registra con `log.warn` y la reserva en
+   memoria sigue protegiendo.
+5. Se envía como adjunto con `allowedMentions` controlado. El pie que se pidió
+   en `draw_image` se usa una vez y se descarta.
+6. `resend: true` solo se usa cuando la persona pide expresamente repetir una
+   entrega ya hecha a ese destino; salta la reserva.
+7. `forward_files` puede reenviar archivos de un mensaje ya publicado. Si el
+   mensaje es una imagen generada conocida y el destino no constaba, se registra
+   con `markDelivered` para que no vuelva a ofrecerse como pendiente.
+
+### Turnos de iniciativa
+
+Un chequeo de conversación, un pulso o un reintento no puede entregar «lo que
+encuentre». En `event.type === 'scheduled'` o `event.autonomous === true`,
+`send_image` solo acepta el dibujo del aviso «imagen lista»:
+
+- el id debe coincidir con `event.imageId` o con el `imageId=` del `goal`;
+- la imagen no puede constar entregada en ningún destino (`isDelivered` sin
+  destino);
+- el registro debe tener menos de 2 horas (los heredados sin marca se tratan
+  como no pendientes pasado ese plazo);
+- el destino debe ser el canal o el MD donde se pidió el dibujo.
+
+Si algo no se cumple, no se envía y el modelo recibe `notPending` para que use
+`no_action`. `resend` no salta esta regla en iniciativa. En el contexto,
+`recentImages` incluye `delivered` y `deliveredTo`; en iniciativa solo lista
+imágenes pendientes de las últimas 2 horas.
 
 ### Correcciones
 
@@ -169,7 +200,12 @@ y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
 
 - **Un `imageId` corresponde a un archivo real** en `outputDir`; si falta, la
   entrega falla.
-- **No se entrega dos veces al mismo destino en una hora.**
+- **Una imagen no se entrega dos veces al mismo destino.** Se reserva antes de
+  enviar y no hay ventana temporal: si ya consta, no se repite salvo `resend`
+  explícito en un turno que responde a una persona.
+- **La iniciativa no rescata dibujos viejos.** Un turno programado solo entrega
+  el dibujo de su aviso «imagen lista», sin entrega previa, reciente y en el
+  destino donde se pidió.
 - **El job se crea antes de generar** y se actualiza a `done`/`error`; el agente
   puede consultar su estado.
 - **La generación no bloquea la conversación.** `draw_image` devuelve un jobId.
@@ -202,7 +238,8 @@ salvo que configures un proveedor/ComfyUI.
 | Fuga de imágenes privadas | entrega por destinatario, galería autenticada |
 | Coste/GPU descontrolado | dedupe, concurrencia, timeout y límites de corrección |
 | Archivo borrado o corrupto | `findImage` valida el registro y el archivo; error claro |
-| Duplicados | dedupe por prompt y candado de entrega |
+| Duplicados | reserva de entrega por destino y regla dura en turnos de iniciativa |
+| Dibujo viejo reenviado por error | solo el aviso «imagen lista» puede entregar por iniciativa; `recentImages` filtra |
 | Referencias enormes | límite de referencias y bytes |
 | Worker local caído | error del job, sin bloquear el resto del bot |
 
