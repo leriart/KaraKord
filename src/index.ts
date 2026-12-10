@@ -245,6 +245,8 @@ async function main(): Promise<void> {
       baseUrl: connections.providers[provider.id]?.baseUrl || provider.baseUrl,
       ...(apiKey ? { apiKey } : {}),
       model: role.model,
+      // AI Horde encola: una imagen puede tardar varios minutos.
+      ...(provider.id === 'aihorde' ? { timeoutMs: 590_000 } : {}),
     };
   };
   let storedDiscordToken: string | undefined;

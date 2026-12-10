@@ -14,7 +14,7 @@ import { fetchPublicResource } from './links.js';
  * - El resultado debe ser una imagen real (firma PNG/JPEG/WEBP/GIF).
  */
 
-export type ImageApiStyle = 'openai-images' | 'gemini' | 'openrouter-chat';
+export type ImageApiStyle = 'openai-images' | 'gemini' | 'openrouter-chat' | 'aihorde';
 
 export interface CloudImageTarget {
   /** Id del catálogo: 'openai', 'google', 'xai', 'together', 'fireworks', 'openrouter', ... */
@@ -84,6 +84,7 @@ export function imageApiStyleFor(providerId: string, _model: string): ImageApiSt
   const provider = providerId.trim().toLowerCase();
   // Abacus (RouteLLM) también entrega las imágenes por chat.
   if (provider === 'openrouter' || provider === 'abacus') return 'openrouter-chat';
+  if (provider === 'aihorde') return 'aihorde';
   if (provider === 'google' || provider === 'gemini') return 'gemini';
   return 'openai-images';
 }
@@ -114,6 +115,10 @@ export async function generateCloudImage(
     Math.max(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, target.timeoutMs ?? 0),
   );
   const signal = combineSignals(request.signal, AbortSignal.timeout(timeoutMs));
+
+  if (style === 'aihorde') {
+    return generateHordeImage(target, request, fetchImpl, timeoutMs, signal);
+  }
 
   try {
     const auth = target.resolveAuth ? await target.resolveAuth() : undefined;
@@ -178,6 +183,88 @@ export async function generateCloudImage(
   } catch (error) {
     throw normalizeError(error, target.apiKey);
   }
+}
+
+/**
+ * AI Horde: API asíncrona y comunitaria. Se crea el trabajo, se sondea hasta
+ * que termina y se descarga la imagen. La clave anónima es 0000000000.
+ */
+async function generateHordeImage(
+  target: CloudImageTarget,
+  request: CloudImageRequest,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<CloudImageResult> {
+  const base = target.baseUrl.replace(/\/+$/, '');
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    apikey: target.apiKey?.trim() || '0000000000',
+    'user-agent': 'KaraKord/0.3 (+https://github.com/leriart/KaraKord)',
+  };
+  const match = /^(\d+)x(\d+)$/.exec(request.size ?? '');
+  const width = align64(match ? Number(match[1]) : 1024);
+  const height = align64(match ? Number(match[2]) : 1024);
+  const nsfwModel = /nsfw|afterdark|pony|illustrious|noob|hentai|lewd/i.test(target.model);
+  const created = await fetchImpl(`${base}/generate/async`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      prompt: request.prompt,
+      params: {
+        width,
+        height,
+        steps: 28,
+        cfg_scale: 7,
+        sampler_name: 'k_euler',
+        nsfw: nsfwModel,
+        censor_nsfw: !nsfwModel,
+      },
+      models: [target.model],
+      r2: false,
+    }),
+    signal,
+  });
+  if (!created.ok) {
+    throw new ImageProviderError(`HTTP ${created.status}`, {
+      status: created.status,
+      retryable: created.status === 429 || created.status >= 500,
+    });
+  }
+  const job = (await created.json()) as { id?: string };
+  if (!job.id) throw new ImageProviderError('AI Horde no devolvió id de trabajo');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (signal.aborted) throw new ImageProviderError('generación cancelada');
+    const statusResponse = await fetchImpl(`${base}/generate/status/${job.id}`, { headers, signal });
+    if (!statusResponse.ok) {
+      throw new ImageProviderError(`HTTP ${statusResponse.status} al consultar AI Horde`, {
+        status: statusResponse.status,
+      });
+    }
+    const status = (await statusResponse.json()) as {
+      done?: boolean;
+      faulted?: boolean;
+      message?: string;
+      generations?: Array<{ img?: string }>;
+    };
+    if (status.faulted) {
+      throw new ImageProviderError(status.message || 'el trabajo de AI Horde falló');
+    }
+    if (status.done) {
+      const img = status.generations?.[0]?.img;
+      if (!img) throw new ImageProviderError('AI Horde no devolvió imagen');
+      const image = await downloadImage(img, 60_000);
+      return { mime: image.mime, data: image.data, model: target.model };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+  }
+  throw new ImageProviderError('AI Horde agotó el tiempo de espera en la cola', { retryable: true });
+}
+
+function align64(value: number): number {
+  const clamped = Number.isFinite(value) && value > 0 ? value : 1024;
+  return Math.min(1024, Math.max(64, Math.round(clamped / 64) * 64));
 }
 
 interface PreparedRequest {
