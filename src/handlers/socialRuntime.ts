@@ -63,6 +63,16 @@ export function createSocialRuntime(deps: SocialRuntimeDeps): SocialRuntime {
         detail: { addsQuestion: event.addsQuestion, mentionsBot: event.mentionsBot },
       });
       if (event.authorIsBot) return;
+      // Si el turno original ya reclamó el mensaje (en curso o contestado), el
+      // reproceso moriría en `claimMessage`. Se evita antes de pasar por el
+      // juez para no gastar una llamada sin respuesta posible.
+      if (deps.memory.isMessageClaimed(event.messageId)) {
+        deps.logger.debug(
+          { messageId: event.messageId },
+          'Edición ignorada: el mensaje ya está reclamado por un turno',
+        );
+        return;
+      }
       if (
         (event.mentionsBot || event.addsQuestion) &&
         deps.onEditedMessage &&

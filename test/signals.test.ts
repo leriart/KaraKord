@@ -128,9 +128,27 @@ describe('señales sociales', () => {
     expect(extractConsentHints('Puedes tomar la iniciativa y hablarme tú.')).toEqual({
       proactiveConsent: true,
     });
-    expect(extractConsentHints('No guardes esto que te digo.')).toEqual({ memoryConsent: false });
-    expect(extractConsentHints('Recuerda que me gusta el café.')).toMatchObject({
+    expect(extractConsentHints('No guardes nada de mí.')).toEqual({ memoryConsent: false });
+    expect(extractConsentHints('Olvídame, borra mis datos.')).toEqual({ memoryConsent: false });
+    expect(extractConsentHints('No me recuerdes.')).toEqual({ memoryConsent: false });
+    expect(extractConsentHints('Puedes recordarme.')).toEqual({ memoryConsent: true });
+    expect(extractConsentHints('Puedes guardar lo que te digo.')).toEqual({
       memoryConsent: true,
     });
+    expect(extractConsentHints('Sí, recuérdame.')).toEqual({ memoryConsent: true });
+    expect(extractConsentHints('Guarda mis datos, porfa.')).toEqual({ memoryConsent: true });
+  });
+
+  it('no confunde hablar de sus cosas con dar permiso de memoria', () => {
+    for (const text of [
+      'Recuerda que mañana tengo examen.',
+      'Recuerda esto: el sábado hay partido.',
+      'Olvida eso, no importa.',
+      'No importa, olvídalo.',
+      'Puedes recordarme mañana a las 9 la cita.',
+      'No guardes esto que te digo.',
+    ]) {
+      expect(extractConsentHints(text), text).toEqual({});
+    }
   });
 });

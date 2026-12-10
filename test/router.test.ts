@@ -312,6 +312,53 @@ describe('AnthropicBrain', () => {
     expect(reply.usage.completionTokens).toBe(2);
   });
 
+  it('propaga la señal del llamador: un abort no espera al timeout ni reintenta', async () => {
+    let callCount = 0;
+    gateway = await startFakeGateway((_call, response) => {
+      callCount += 1;
+      // Deja la respuesta abierta: solo el abort del llamador puede cerrarla.
+      response.writeHead(200, { 'content-type': 'application/json' });
+    });
+    const brain = new AnthropicBrain({
+      baseUrl: gateway.url,
+      apiKey: 'anthropic-key',
+      model: 'claude-test',
+      maxRetries: 2,
+      timeoutMs: 10_000,
+    });
+    const controller = new AbortController();
+    const started = Date.now();
+    setTimeout(() => controller.abort(), 50);
+    await expect(brain.chat({ ...request, signal: controller.signal })).rejects.toThrow();
+    expect(callCount).toBe(1);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('un abort a mitad de stream no devuelve el texto parcial', async () => {
+    gateway = await startFakeGateway((_call, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write(
+        `data: ${JSON.stringify({
+          type: 'content_block_delta',
+          delta: { type: 'text_delta', text: 'a medias' },
+        })}\n\n`,
+      );
+    });
+    const brain = new AnthropicBrain({
+      baseUrl: gateway.url,
+      apiKey: 'anthropic-key',
+      model: 'claude-test',
+      maxRetries: 2,
+      streamEnabled: true,
+      timeoutMs: 10_000,
+    });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 80);
+    await expect(
+      brain.stream({ ...request, signal: controller.signal }, () => undefined),
+    ).rejects.toThrow();
+  });
+
   it('manda herramientas, parsea tool_use y serializa tool_result', async () => {
     let callCount = 0;
     gateway = await startFakeGateway((call, response) => {

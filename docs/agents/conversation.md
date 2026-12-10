@@ -67,6 +67,14 @@ imágenes. El historial es corto (`historyWindow`, por defecto 12) y se formatea
 con autor, rol, edad y texto truncado. El contexto de voz se agrega cuando el
 autor está en llamada, pero el contenido de MD no se lee en voz alta.
 
+`buildPersonalContext()` recibe dos permisos explícitos, ambos **apagados por
+defecto**: `includeDms` (conversación privada del autor) e
+`includeOtherGuilds` (mensajes en otros servidores). El respondedor los activa
+solo cuando el turno ya ocurre por MD, así que un canal público nunca recibe en
+su prompt lo que la persona habló en privado ni en otro servidor. El bloque
+`privateContext` (transcripción reciente de MD) sigue la misma regla: solo se
+inyecta en MD.
+
 ## Flujos
 
 1. **Armado:** se recupera recall, perfil, relación, compromisos, guild, estilo,
@@ -187,6 +195,9 @@ proveedor no soporta herramientas. El sistema:
   publica un MD ni un audio “en el canal” para simular éxito.
 - **La memoria no se usa si el perfil no consintió** (`memoryConsent`).
 - **El historial de MD no se mezcla con guild** y no se revela en canales.
+  `buildPersonalContext()` excluye MD y otros servidores por defecto
+  (`includeDms: false`, `includeOtherGuilds: false`); solo el turno por MD los
+  habilita. El bloque `privateContext` también es exclusivo de MD.
 
 ## Comandos de verificación
 

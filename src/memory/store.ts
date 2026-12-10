@@ -196,7 +196,12 @@ export interface DmConversation {
   lastPreview: string;
 }
 
-export type DmApprovalStatus = 'pending' | 'sent' | 'denied' | 'failed';
+/**
+ * `sending` es el estado intermedio del compare-and-set: una sola aprobación
+ * puede reclamar la solicitud y enviar el MD. Si el proceso muere en medio, la
+ * reserva caduca y otra aprobación puede reintentarlo.
+ */
+export type DmApprovalStatus = 'pending' | 'sending' | 'sent' | 'denied' | 'failed';
 
 export interface DmApproval {
   id: string;
@@ -289,6 +294,17 @@ export interface MemoryStoreOptions {
   timezone?: string;
 }
 
+export interface UserDataDeletionScope {
+  /**
+   * Si se indica, el borrado se limita a ese servidor: mensajes del guild,
+   * hechos de sus canales (y los globales aprendidos allí), perfil, relación,
+   * compromisos, bromas, feedback, iniciativa, estado humano y resúmenes de los
+   * canales donde participó. Sin `guildId` el borrado es global (todas partes,
+   * incluidos MD), como usa el dashboard.
+   */
+  guildId?: string;
+}
+
 export interface UserDataDeletionResult {
   messages: number;
   facts: number;
@@ -303,6 +319,7 @@ export interface UserDataDeletionResult {
   dmApprovals: number;
   socialEvents: number;
   jobs: number;
+  episodes: number;
 }
 
 export class MemoryStore {
@@ -697,9 +714,11 @@ export class MemoryStore {
 
   /** Elimina un mensaje de la memoria (por ejemplo, si el autor lo borró). */
   deleteMessage(id: string): boolean {
-    const result = this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
-    this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'message' AND owner_id = ?").run(id);
-    return result.changes > 0;
+    return this.db.transaction(() => {
+      const result = this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+      this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'message' AND owner_id = ?").run(id);
+      return result.changes > 0;
+    });
   }
 
   recentMessages(channelId: string, limit = 12): MessageRecord[] {
@@ -863,9 +882,42 @@ export class MemoryStore {
       .run(messageId, id);
   }
 
+  /**
+   * Compare-and-set: mueve la solicitud de `pending` a `sending` para que solo
+   * una aprobación (texto o botón) envíe el MD. Devuelve `false` si otra ya la
+   * reclamó o si ya estaba resuelta. La reserva caduca para permitir reintentar
+   * si el proceso murió entre el claim y el envío.
+   */
+  claimDmApproval(id: string, leaseMs = 120_000): boolean {
+    const now = Date.now();
+    const result = this.db
+      .prepare(
+        `UPDATE dm_approvals SET status = 'sending', resolved_at = ?
+         WHERE id = ?
+           AND (status = 'pending' OR (status = 'sending' AND ifnull(resolved_at, 0) < ?))`,
+      )
+      .run(now, id, now - Math.max(1_000, leaseMs));
+    return result.changes > 0;
+  }
+
+  /** Cierra una solicitud reclamada (`sending` → `sent`/`failed`). */
+  finalizeDmApproval(
+    id: string,
+    status: 'sent' | 'failed',
+    resolvedBy: string,
+    error?: string,
+  ): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE dm_approvals SET status = ?, resolved_at = ?, resolved_by = ?, error = ? WHERE id = ? AND status = 'sending'",
+      )
+      .run(status, Date.now(), resolvedBy, error ?? null, id);
+    return result.changes > 0;
+  }
+
   resolveDmApproval(
     id: string,
-    status: Exclude<DmApprovalStatus, 'pending'>,
+    status: Exclude<DmApprovalStatus, 'pending' | 'sending'>,
     resolvedBy: string,
     error?: string,
   ): boolean {
@@ -1090,6 +1142,17 @@ export class MemoryStore {
     return result.changes > 0;
   }
 
+  /**
+   * ¿El mensaje ya fue reclamado por un turno (en curso o terminado)? Sirve
+   * para no volver a pasar una edición por el juez si el turno original ya
+   * tomó el claim: el trabajo se perdería en `claimMessage` y solo gastaría.
+   */
+  isMessageClaimed(messageId: string): boolean {
+    return Boolean(
+      this.db.prepare('SELECT 1 FROM processed_messages WHERE message_id = ? LIMIT 1').get(messageId),
+    );
+  }
+
   // ------------------------------------------------------------------ facts
 
   async saveFacts(
@@ -1305,99 +1368,177 @@ export class MemoryStore {
       const fact = this.getFact(id);
       if (!fact || fact.subjectId !== actorUserId) return false;
     }
-    const result = this.db.prepare('DELETE FROM facts WHERE id = ?').run(id);
-    this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?").run(id);
-    return result.changes > 0;
+    return this.db.transaction(() => {
+      const result = this.db.prepare('DELETE FROM facts WHERE id = ?').run(id);
+      this.db.prepare("DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?").run(id);
+      return result.changes > 0;
+    });
   }
 
-  deleteUserData(userId: string): UserDataDeletionResult {
+  /**
+   * Borra los datos de una persona en una transacción única. Por defecto el
+   * ámbito es global (todas partes, incluidos MD), que es lo que usa el
+   * dashboard. Con `scope.guildId` solo se borra lo de ese servidor.
+   *
+   * Qué NO borra en ámbito de servidor: `users` (identidad compartida),
+   * `users.notes` (notas globales), `relations` (grafo global sin guild),
+   * hechos globales aprendidos fuera del servidor y `self_statements` (frases
+   * del bot por guild). Esas piezas solo caen en el borrado global.
+   */
+  deleteUserData(
+    userId: string,
+    scope: UserDataDeletionScope = {},
+  ): UserDataDeletionResult {
+    const guildId = scope.guildId;
+    const scoped = Boolean(guildId);
+    const messageWhere = scoped ? 'user_id = ? AND guild_id = ?' : 'user_id = ?';
+    const messageParams: unknown[] = scoped ? [userId, guildId] : [userId];
     const count = (sql: string, ...params: unknown[]): number =>
       (this.db.prepare(sql).get(...params) as { count: number } | undefined)?.count ?? 0;
+    const guildScoped = (column: string): { sql: string; params: unknown[] } =>
+      scoped
+        ? { sql: `${column} = ?`, params: [guildId] }
+        : { sql: '1 = 1', params: [] };
+    const guildFilter = (column: string): { sql: string; params: unknown[] } =>
+      scoped
+        ? { sql: `ifnull(${column}, '') = ?`, params: [guildId] }
+        : { sql: '1 = 1', params: [] };
+
     return this.db.transaction(() => {
       const messageIds = (
-        this.db.prepare('SELECT id FROM messages WHERE user_id = ?').all(userId) as Array<{
-          id: string;
-        }>
-      ).map((row) => row.id);
+        this.db
+          .prepare(`SELECT id, channel_id FROM messages WHERE ${messageWhere}`)
+          .all(...messageParams) as Array<{ id: string; channel_id: string }>
+      );
+      const messageIdList = messageIds.map((row) => row.id);
+      const channelIds = [...new Set(messageIds.map((row) => row.channel_id))];
+      // En un servidor también caen los hechos globales aprendidos allí (por el
+      // mensaje de origen); los aprendidos en otro servidor o por MD se quedan.
+      const factWhere = scoped
+        ? `subject_id = ? AND (
+             channel_id IN (SELECT id FROM channels WHERE guild_id = ?)
+             OR origin_message_id IN (
+               SELECT id FROM messages WHERE guild_id = ?
+             )
+           )`
+        : 'subject_id = ?';
+      const factParams: unknown[] = scoped ? [userId, guildId, guildId] : [userId];
       const factIds = (
-        this.db.prepare('SELECT id FROM facts WHERE subject_id = ?').all(userId) as Array<{
+        this.db.prepare(`SELECT id FROM facts WHERE ${factWhere}`).all(...factParams) as Array<{
           id: string;
         }>
       ).map((row) => row.id);
+      const episodeIds = channelIds.length
+        ? (
+            this.db
+              .prepare(
+                `SELECT id FROM episodes WHERE channel_id IN (${channelIds.map(() => '?').join(',')})`,
+              )
+              .all(...channelIds) as Array<{ id: string }>
+          ).map((row) => row.id)
+        : [];
 
       // Referencias indirectas: otras personas pueden responder a un mensaje o
       // citarlo en un hecho. Se limpian antes de borrar el mensaje original.
       this.db
         .prepare(
           `UPDATE messages SET reply_to_id = NULL
-           WHERE reply_to_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+           WHERE reply_to_id IN (SELECT id FROM messages WHERE ${messageWhere})`,
         )
-        .run(userId);
+        .run(...messageParams);
       this.db
         .prepare(
           `UPDATE facts SET origin_message_id = NULL
-           WHERE origin_message_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+           WHERE origin_message_id IN (SELECT id FROM messages WHERE ${messageWhere})`,
         )
-        .run(userId);
+        .run(...messageParams);
       this.db
         .prepare(
           `UPDATE commitments SET source_message_id = NULL
-           WHERE source_message_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+           WHERE source_message_id IN (SELECT id FROM messages WHERE ${messageWhere})`,
         )
-        .run(userId);
+        .run(...messageParams);
       this.db
         .prepare(
           `UPDATE inside_jokes SET origin_message_id = NULL
-           WHERE origin_message_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+           WHERE origin_message_id IN (SELECT id FROM messages WHERE ${messageWhere})`,
         )
-        .run(userId);
+        .run(...messageParams);
+      this.db
+        .prepare(
+          `UPDATE self_statements SET source_message_id = NULL
+           WHERE source_message_id IN (SELECT id FROM messages WHERE ${messageWhere})`,
+        )
+        .run(...messageParams);
       this.db
         .prepare(
           `UPDATE interaction_feedback SET message_id = NULL
-           WHERE message_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+           WHERE message_id IN (SELECT id FROM messages WHERE ${messageWhere})`,
         )
-        .run(userId);
+        .run(...messageParams);
       this.db
         .prepare(
           `UPDATE interaction_feedback SET reply_id = NULL
-           WHERE reply_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+           WHERE reply_id IN (SELECT id FROM messages WHERE ${messageWhere})`,
         )
-        .run(userId);
+        .run(...messageParams);
       this.db
         .prepare(
           `UPDATE channel_attention SET pending_reply_id = NULL
-           WHERE pending_reply_id IN (SELECT id FROM messages WHERE user_id = ?)`,
+           WHERE pending_reply_id IN (SELECT id FROM messages WHERE ${messageWhere})`,
         )
-        .run(userId);
+        .run(...messageParams);
 
       const result: UserDataDeletionResult = {
-        messages: 0,
-        facts: 0,
+        messages: messageIdList.length,
+        facts: factIds.length,
         relations: 0,
-        profiles: count('SELECT COUNT(*) AS count FROM user_profiles WHERE user_id = ?', userId),
-        commitments: count('SELECT COUNT(*) AS count FROM commitments WHERE user_id = ?', userId),
-        feedback: count(
-          'SELECT COUNT(*) AS count FROM interaction_feedback WHERE user_id = ?',
+        profiles: count(
+          `SELECT COUNT(*) AS count FROM user_profiles WHERE user_id = ? AND ${guildScoped('guild_id').sql}`,
           userId,
+          ...guildScoped('guild_id').params,
         ),
-        jokes: count('SELECT COUNT(*) AS count FROM inside_jokes WHERE user_id = ?', userId),
-        humanMemories: count(
-          'SELECT COUNT(*) AS count FROM human_memories WHERE user_id = ?',
+        commitments: count(
+          `SELECT COUNT(*) AS count FROM commitments WHERE user_id = ? AND ${guildFilter('guild_id').sql}`,
           userId,
+          ...guildFilter('guild_id').params,
+        ),
+        feedback: count(
+          `SELECT COUNT(*) AS count FROM interaction_feedback WHERE user_id = ? AND ${guildFilter('guild_id').sql}`,
+          userId,
+          ...guildFilter('guild_id').params,
+        ),
+        jokes: count(
+          `SELECT COUNT(*) AS count FROM inside_jokes WHERE user_id = ? AND ${guildScoped('guild_id').sql}`,
+          userId,
+          ...guildScoped('guild_id').params,
+        ),
+        humanMemories: count(
+          `SELECT COUNT(*) AS count FROM human_memories WHERE user_id = ? AND ${guildFilter('guild_id').sql}`,
+          userId,
+          ...guildFilter('guild_id').params,
         ),
         humanThoughts: count(
-          'SELECT COUNT(*) AS count FROM human_thoughts WHERE user_id = ?',
+          `SELECT COUNT(*) AS count FROM human_thoughts WHERE user_id = ? AND ${guildFilter('guild_id').sql}`,
           userId,
+          ...guildFilter('guild_id').params,
         ),
-        initiative: count('SELECT COUNT(*) AS count FROM initiative_log WHERE user_id = ?', userId),
-        dmApprovals: count(
-          'SELECT COUNT(*) AS count FROM dm_approvals WHERE target_user_id = ?',
+        initiative: count(
+          `SELECT COUNT(*) AS count FROM initiative_log WHERE user_id = ? AND ${guildFilter('guild_id').sql}`,
           userId,
+          ...guildFilter('guild_id').params,
+        ),
+        dmApprovals: count(
+          `SELECT COUNT(*) AS count FROM dm_approvals WHERE target_user_id = ? AND ${guildFilter('source_guild_id').sql}`,
+          userId,
+          ...guildFilter('source_guild_id').params,
         ),
         socialEvents: count(
-          'SELECT COUNT(*) AS count FROM social_events WHERE actor_id = ? OR target_id = ?',
+          `SELECT COUNT(*) AS count FROM social_events
+           WHERE (actor_id = ? OR target_id = ?) AND ${guildFilter('guild_id').sql}`,
           userId,
           userId,
+          ...guildFilter('guild_id').params,
         ),
         jobs: count(
           `SELECT COUNT(*) AS count FROM jobs WHERE json_valid(payload) AND (
@@ -1409,18 +1550,43 @@ export class MemoryStore {
           userId,
           userId,
         ),
+        episodes: episodeIds.length,
       };
 
       // Perfiles sociales, relaciones, compromisos, feedback, bromas,
       // eventos, iniciativa, aprobaciones DM y estado humano.
-      this.social.deleteProfile(userId);
+      this.social.deleteProfile(userId, scoped ? guildId : undefined);
 
-      result.facts = this.db.prepare('DELETE FROM facts WHERE subject_id = ?').run(userId).changes;
-      result.messages = this.db.prepare('DELETE FROM messages WHERE user_id = ?').run(userId).changes;
-      result.relations = this.db
-        .prepare('DELETE FROM relations WHERE from_user_id = ? OR to_user_id = ?')
-        .run(userId, userId).changes;
-      this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+      this.db
+        .prepare(
+          `DELETE FROM facts WHERE id IN (${factIds.length ? factIds.map(() => '?').join(',') : "''"})`,
+        )
+        .run(...factIds);
+      this.db
+        .prepare(
+          `DELETE FROM processed_messages WHERE message_id IN (
+             SELECT id FROM messages WHERE ${messageWhere}
+           )`,
+        )
+        .run(...messageParams);
+      this.db.prepare(`DELETE FROM messages WHERE ${messageWhere}`).run(...messageParams);
+      if (!scoped) {
+        result.relations = this.db
+          .prepare('DELETE FROM relations WHERE from_user_id = ? OR to_user_id = ?')
+          .run(userId, userId).changes;
+        this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+      }
+      // La actividad no se borra (puede ser de todo el canal), pero deja de
+      // estar atribuida a la persona.
+      if (scoped) {
+        this.db
+          .prepare('UPDATE community_activities SET started_by = NULL WHERE started_by = ? AND guild_id = ?')
+          .run(userId, guildId as string);
+      } else {
+        this.db
+          .prepare('UPDATE community_activities SET started_by = NULL WHERE started_by = ?')
+          .run(userId);
+      }
       this.db
         .prepare(
           `DELETE FROM jobs WHERE json_valid(payload) AND (
@@ -1430,14 +1596,29 @@ export class MemoryStore {
            )`,
         )
         .run(userId, userId, userId);
+      if (episodeIds.length > 0) {
+        this.db
+          .prepare(`DELETE FROM episodes WHERE id IN (${episodeIds.map(() => '?').join(',')})`)
+          .run(...episodeIds);
+      }
+      // El borrado global se lleva además las frases del bot dichas en el MD
+      // de esta persona (`scope = 'dm:<userId>'`), que llevan su contexto.
+      if (!scoped) {
+        this.db.prepare('DELETE FROM self_statements WHERE scope = ?').run(`dm:${userId}`);
+      }
       for (const id of factIds) {
         this.db
           .prepare("DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?")
           .run(id);
       }
-      for (const id of messageIds) {
+      for (const id of messageIdList) {
         this.db
           .prepare("DELETE FROM embeddings WHERE owner_type = 'message' AND owner_id = ?")
+          .run(id);
+      }
+      for (const id of episodeIds) {
+        this.db
+          .prepare("DELETE FROM embeddings WHERE owner_type = 'episode' AND owner_id = ?")
           .run(id);
       }
       // audit_log se conserva a propósito: es el rastro de seguridad global del
@@ -1575,29 +1756,41 @@ export class MemoryStore {
   // ----------------------------------------------------------------- recall
 
   /**
-   * Filtro de privacidad por ambito. En DM nunca se exponen hechos de guild:
-   * solo los del propio canal DM (o sin canal) para no filtrar datos de otros
-   * servidores. En guild se mantiene el comportamiento historico.
+   * Condición SQL de privacidad por ámbito. Se aplica ANTES del LIMIT para que
+   * las filas de otros servidores no agoten el cupo y dejen sin recuerdos al
+   * servidor actual.
+   *
+   * - DM: hechos `dm` del canal (o sin canal) y los globales `user` del autor.
+   * - Guild: hechos `guild` de canales de ese servidor y los globales `user`
+   *   del autor. Los globales de terceros nunca se exponen.
+   * - all: sin filtro (herramientas internas/dashboard).
    */
-  private factInScope(
-    row: Pick<FactRow, 'scope' | 'channel_id' | 'subject_id'>,
-    options: RecallOptions,
-    guildChannelIds: Set<string> | null,
-  ): boolean {
-    if (options.scope === 'all') return true;
-    // Los hechos globales ('user') son estables y solo se exponen cuando son
-    // del propio autor del turno, nunca los de terceros.
-    if (row.scope === 'user') {
-      return Boolean(options.userId && row.subject_id === options.userId);
-    }
+  private factScopeFilter(options: RecallOptions): { sql: string; params: unknown[] } {
+    if (options.scope === 'all') return { sql: '', params: [] };
+    const parts: string[] = [];
+    const params: unknown[] = [];
     if (options.scope === 'dm') {
-      if (row.scope !== 'dm') return false;
-      if (row.channel_id && options.channelId && row.channel_id !== options.channelId) return false;
-      return true;
+      if (options.channelId) {
+        parts.push("(f.scope = 'dm' AND (f.channel_id IS NULL OR f.channel_id = ?))");
+        params.push(options.channelId);
+      } else {
+        parts.push("f.scope = 'dm'");
+      }
+    } else if (options.guildId) {
+      parts.push(
+        "(f.scope = 'guild' AND f.channel_id IN (SELECT id FROM channels WHERE guild_id = ?))",
+      );
+      params.push(options.guildId);
+    } else {
+      // Compatibilidad: llamadas de guild sin guildId (pruebas/herramientas)
+      // no pueden filtrar por canal y aceptan cualquier hecho de guild.
+      parts.push("f.scope = 'guild'");
     }
-    if (row.scope !== 'guild') return false;
-    if (guildChannelIds && (!row.channel_id || !guildChannelIds.has(row.channel_id))) return false;
-    return true;
+    if (options.userId) {
+      parts.push("(f.scope = 'user' AND f.subject_id = ?)");
+      params.push(options.userId);
+    }
+    return { sql: ` AND (${parts.join(' OR ')})`, params };
   }
 
   async recall(options: RecallOptions): Promise<RecallResult> {
@@ -1614,6 +1807,7 @@ export class MemoryStore {
     const guildChannelIds = options.guildId
       ? new Set(this.listChannels(10_000, options.guildId).map((channel) => channel.id))
       : null;
+    const factScope = this.factScopeFilter(options);
 
     const addHit = (hit: RecallHit): void => {
       const key = `${hit.kind}:${hit.id}`;
@@ -1621,7 +1815,7 @@ export class MemoryStore {
       if (!existing || existing.score < hit.score) hits.set(key, hit);
     };
 
-    // 1. Hechos por FTS.
+    // 1. Hechos por FTS. El filtro de ámbito va en SQL, antes del LIMIT.
     if (ftsQuery) {
       const rows = this.db
         .prepare(
@@ -1629,12 +1823,13 @@ export class MemoryStore {
            FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
            WHERE facts_fts MATCH ?
              AND (f.expires_at IS NULL OR f.expires_at > ?)
-             AND f.confidence >= ?
+             AND f.confidence >= ?${factScope.sql}
            ORDER BY rank LIMIT 40`,
         )
-        .all(ftsQuery, now, minConfidence) as Array<FactRow & { rank: number }>;
+        .all(ftsQuery, now, minConfidence, ...factScope.params) as Array<
+        FactRow & { rank: number }
+      >;
       for (const row of rows) {
-        if (!this.factInScope(row, options, guildChannelIds)) continue;
         addHit({
           kind: 'fact',
           id: row.id,
@@ -1649,7 +1844,7 @@ export class MemoryStore {
       }
     }
 
-    // 2. Vectores de hechos.
+    // 2. Vectores de hechos. Igual: el ámbito filtra antes del tope de 3000.
     if (queryVector) {
       const vectors = this.db
         .prepare(
@@ -1657,12 +1852,13 @@ export class MemoryStore {
            FROM embeddings e JOIN facts f ON f.id = e.owner_id
            WHERE e.owner_type = 'fact'
              AND (f.expires_at IS NULL OR f.expires_at > ?)
-             AND f.confidence >= ?
+             AND f.confidence >= ?${factScope.sql}
              LIMIT 3000`,
         )
-        .all(now, minConfidence) as Array<FactRow & { owner_id: string; vector: Buffer; dim: number }>;
+        .all(now, minConfidence, ...factScope.params) as Array<
+        FactRow & { owner_id: string; vector: Buffer; dim: number }
+      >;
       for (const row of vectors) {
-        if (!this.factInScope(row, options, guildChannelIds)) continue;
         const similarity = cosine(queryVector, blobToVector(row.vector, row.dim));
         if (similarity < 0.15) continue;
         addHit({
@@ -1709,19 +1905,31 @@ export class MemoryStore {
       }
     }
 
-    // 4. Episodios por FTS.
+    // 4. Episodios por FTS. El filtro de guild/canal también va antes del LIMIT.
     if (ftsQuery) {
+      const episodeFilter: string[] = [];
+      const episodeParams: unknown[] = [];
+      if (options.scope === 'dm') {
+        episodeFilter.push('e.guild_id IS NULL');
+        if (options.channelId) {
+          episodeFilter.push('e.channel_id = ?');
+          episodeParams.push(options.channelId);
+        }
+      } else if (options.guildId) {
+        episodeFilter.push('e.guild_id = ?');
+        episodeParams.push(options.guildId);
+      }
+      const episodeWhere =
+        episodeFilter.length > 0 ? ` AND ${episodeFilter.join(' AND ')}` : '';
       const rows = this.db
         .prepare(
           `SELECT e.*, bm25(episodes_fts) AS rank
            FROM episodes_fts JOIN episodes e ON e.rowid = episodes_fts.rowid
-           WHERE episodes_fts MATCH ?
+           WHERE episodes_fts MATCH ?${episodeWhere}
            ORDER BY rank LIMIT 15`,
         )
-        .all(ftsQuery) as Array<EpisodeRow & { rank: number }>;
+        .all(ftsQuery, ...episodeParams) as Array<EpisodeRow & { rank: number }>;
       for (const row of rows) {
-        if (options.guildId && row.guild_id !== options.guildId) continue;
-        if (options.scope === 'dm' && row.guild_id) continue;
         addHit({
           kind: 'episode',
           id: row.id,
@@ -1993,7 +2201,10 @@ function mapDmApproval(row: Record<string, unknown>): DmApproval {
     sourceChannelId: row.source_channel_id ? String(row.source_channel_id) : undefined,
     sourceGuildId: row.source_guild_id ? String(row.source_guild_id) : undefined,
     requestMessageId: row.request_message_id ? String(row.request_message_id) : undefined,
-    status: (row.status === 'sent' || row.status === 'denied' || row.status === 'failed'
+    status: (row.status === 'sending' ||
+    row.status === 'sent' ||
+    row.status === 'denied' ||
+    row.status === 'failed'
       ? row.status
       : 'pending') as DmApprovalStatus,
     createdAt: Number(row.created_at),

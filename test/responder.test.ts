@@ -1017,6 +1017,126 @@ describe('ResponseService', () => {
       ),
     ).toEqual({ doubleText: true, selfCorrect: false });
   });
+
+  it('no mezcla los MD del autor en el prompt de un canal público', async () => {
+    const { responder, brain } = build('Hola.');
+    env.memory.ensureChannel('dm-1', undefined, undefined);
+    env.memory.recordMessage({
+      id: 'dm-secret',
+      channelId: 'dm-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'Te cuento en privado que me mudé a Córdoba',
+      isDm: true,
+      createdAt: Date.now() - 60_000,
+    });
+
+    await responder.respond(createFakeMessage({ mentioned: true }).message, 'reply', {
+      isMentioned: true,
+    });
+    const guildSystem = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
+    expect(guildSystem?.content).not.toContain('me mudé a Córdoba');
+    expect(guildSystem?.content).not.toContain('Contexto privado de MD');
+
+    await responder.respond(createFakeMessage({ isDM: true, id: 'm-dm' }).message, 'reply', {});
+    const dmSystem = brain.calls[1]?.messages.find((entry) => entry.role === 'system');
+    expect(dmSystem?.content).toContain('me mudé a Córdoba');
+  });
+
+  it('un turno abortado no envía texto parcial ni se marca como enviado', async () => {
+    const brain = new FakeBrain('');
+    const controller = new AbortController();
+    vi.spyOn(brain, 'stream').mockImplementation(async () => {
+      controller.abort();
+      return {
+        text: 'Texto que llegó a medias',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: true,
+      };
+    });
+    const { responder } = build('', { brain });
+    env.settings.update({ behavior: { streamReplies: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      abortSignal: controller.signal,
+    });
+    expect(outcome.sent).toBe(false);
+    expect(outcome.held).toBe(true);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('tras abortar no ejecuta herramientas pendientes', async () => {
+    const brain = new FakeBrain('');
+    const controller = new AbortController();
+    const executeTool = vi.fn(async () => ({
+      kind: 'write' as const,
+      sent: false,
+      ok: true,
+    }));
+    const tools: AgentToolPort = {
+      replyTools: () => [toolSpec('remember')],
+      executeTool,
+    };
+    vi.spyOn(brain, 'chat').mockImplementation(async () => {
+      controller.abort();
+      return {
+        text: '',
+        toolCalls: [{ id: 'call-1', name: 'remember', arguments: '{}' }],
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      };
+    });
+    const { responder } = build('', { brain, tools });
+    env.settings.update({ agent: { enabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', {
+      isMentioned: true,
+      abortSignal: controller.signal,
+    });
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(outcome.sent).toBe(false);
+    expect(outcome.held).toBe(true);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('marca acted cuando una herramienta de escritura ya se ejecutó sin texto', async () => {
+    const brain = new FakeBrain('');
+    brain.replies = [
+      {
+        text: '',
+        toolCalls: [{ id: 'call-1', name: 'remember', arguments: '{}' }],
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+      {
+        text: '',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        latencyMs: 1,
+        model: 'fake',
+        streamed: false,
+      },
+    ];
+    const tools: AgentToolPort = {
+      replyTools: () => [toolSpec('remember')],
+      executeTool: async () => ({ kind: 'write', sent: false, ok: true }),
+    };
+    const { responder } = build('', { brain, tools });
+    env.settings.update({ agent: { enabled: true } });
+    const fake = createFakeMessage({ mentioned: true });
+    const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(outcome.sent).toBe(false);
+    expect(outcome.acted).toBe(true);
+    expect(outcome.toolsUsed).toContain('remember');
+    expect(fake.sent).toHaveLength(0);
+  });
 });
 
 function toolSpec(name: string): ChatTool {

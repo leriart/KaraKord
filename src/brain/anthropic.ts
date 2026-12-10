@@ -1,5 +1,5 @@
 import { logger } from '../logger.js';
-import { KeyedQueue, Semaphore, retry, withTimeout } from '../util/async.js';
+import { AbortError, KeyedQueue, Semaphore, retry, withTimeout } from '../util/async.js';
 import { truncate } from '../util/text.js';
 import {
   BrainError,
@@ -141,22 +141,29 @@ export class AnthropicBrain implements Brain {
 
     return retry(
       async () => {
+        // La señal del llamador cancela el turno cuando el autor vuelve a
+        // escribir; no debe quedar tapada por el timeout propio.
+        const signal = request.signal
+          ? AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs);
         const response = await withTimeout(
           this.fetchImpl(this.baseUrl + this.versionPath('/messages'), {
             method: 'POST',
             headers: this.headers(),
             body: JSON.stringify(body),
-            signal: AbortSignal.timeout(timeoutMs),
+            signal,
           }),
           timeoutMs + 1_000,
           'anthropic',
+          request.signal ? { signal: request.signal } : {},
         );
+        if (request.signal?.aborted) throw new AbortError('anthropic');
         if (!response.ok) {
           const detail = truncate(await response.text().catch(() => ''), 500);
           const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
           throw new BrainError(`Anthropic ${response.status}: ${detail}`, response.status, { retryable });
         }
-        if (stream) return this.parseStream(response, started, onToken);
+        if (stream) return this.parseStream(response, started, onToken, request.signal);
         const data = (await response.json()) as AnthropicResponse;
         const text = extractText(data.content);
         const toolCalls = extractToolCalls(data.content);
@@ -210,6 +217,7 @@ export class AnthropicBrain implements Brain {
     response: Response,
     started: number,
     onToken?: (token: string) => void,
+    signal?: AbortSignal,
   ): Promise<BrainReply> {
     if (!response.body) throw new BrainError('Anthropic no devolvio body de streaming');
     const reader = response.body.getReader();
@@ -255,6 +263,9 @@ export class AnthropicBrain implements Brain {
         }
       }
     } catch (error) {
+      // Un abort del llamador no es una respuesta parcial: el turno se canceló
+      // y el texto a medias no debe enviarse.
+      if (signal?.aborted) throw new AbortError('anthropic');
       if (text.trim()) {
         logger.warn({ err: error }, 'Stream de Anthropic interrumpido con texto parcial');
         return { text: text.trim(), usage, latencyMs: Date.now() - started, model, streamed: true };

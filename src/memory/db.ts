@@ -748,6 +748,25 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 18,
+    name: 'indices_de_ambito_y_borrado',
+    up: (db) => {
+      // recall() y el dossier del guild filtran episodios por guild antes del
+      // LIMIT; sin este índice SQLite recorre la tabla entera.
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_episodes_guild_day
+          ON episodes(guild_id, day DESC);
+        -- Borrado por ámbito y listado de hechos globales del autor.
+        CREATE INDEX IF NOT EXISTS idx_facts_subject_scope
+          ON facts(subject_id, scope, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_messages_guild_user
+          ON messages(guild_id, user_id);
+        CREATE INDEX IF NOT EXISTS idx_channels_guild
+          ON channels(guild_id);
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {

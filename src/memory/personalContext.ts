@@ -11,6 +11,16 @@ export interface PersonalContextOptions {
   allowedGuildIds?: ReadonlySet<string>;
   /** Nombre visible del bot, para firmar sus mensajes en el historial. */
   botName?: string;
+  /**
+   * Incluir la conversación privada (MD) del autor. Por defecto `false`: en un
+   * canal público el modelo no debe ver ni citar lo hablado en privado.
+   */
+  includeDms?: boolean;
+  /**
+   * Incluir mensajes del autor en otros servidores. Por defecto `false`: la
+   * charla de otro guild no se mezcla con el canal actual.
+   */
+  includeOtherGuilds?: boolean;
   now?: number;
 }
 
@@ -77,6 +87,25 @@ export function buildPersonalContext(
     const guildId = memory.getChannel(fact.channelId)?.guildId;
     return !guildId || options.allowedGuildIds.has(guildId);
   };
+  const includeDms = options.includeDms === true;
+  const includeOtherGuilds = options.includeOtherGuilds === true;
+  const currentGuildId = options.currentChannelId
+    ? memory.getChannel(options.currentChannelId)?.guildId
+    : undefined;
+  // Cada superficie privada (MD, otros servidores) solo entra al prompt cuando
+  // el turno ocurre en esa misma superficie y el llamador lo autoriza.
+  const surfaceAllowed = (message: MessageRecord): boolean => {
+    if (message.isDm) return includeDms;
+    if (
+      !includeOtherGuilds &&
+      currentGuildId &&
+      message.guildId &&
+      message.guildId !== currentGuildId
+    ) {
+      return false;
+    }
+    return true;
+  };
   const facts = memory
     .listFacts({ userId, limit: 60, includeExpired: false })
     .filter((fact) => fact.predicate !== 'note')
@@ -114,7 +143,7 @@ export function buildPersonalContext(
   }
 
   const botName = options.botName?.trim() || 'Asistente';
-  const dms = memory.recentDmMessages(userId, 40);
+  const dms = includeDms ? memory.recentDmMessages(userId, 40) : [];
   if (dms.length > 0) {
     add(`MD recientes con ${name}:`);
     for (const message of dms.slice(-15)) add(messageLine(memory, message, 190, botName));
@@ -125,6 +154,7 @@ export function buildPersonalContext(
       ...(options.currentChannelId ? { excludeChannelId: options.currentChannelId } : { includeDms: false }),
     })
     .filter((message) => !message.isDm)
+    .filter(surfaceAllowed)
     .filter((message) => {
       if (!options.allowedGuildIds) return true;
       return Boolean(message.guildId && options.allowedGuildIds.has(message.guildId));
@@ -140,6 +170,7 @@ export function buildPersonalContext(
       const seen = new Set([...dms, ...cross].map((message) => message.id));
       const fresh = relevant
         .filter((message) => !seen.has(message.id))
+        .filter(surfaceAllowed)
         .filter((message) => {
           if (!options.allowedGuildIds || message.isDm) return true;
           return Boolean(message.guildId && options.allowedGuildIds.has(message.guildId));

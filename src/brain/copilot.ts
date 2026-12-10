@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '../logger.js';
-import { KeyedQueue, Semaphore, retry, withTimeout } from '../util/async.js';
+import { AbortError, KeyedQueue, Semaphore, retry, withTimeout } from '../util/async.js';
 import { extractToolCalls, serializeMessages } from './openclaw.js';
 import {
   BrainError,
@@ -451,7 +451,7 @@ export class CopilotBrain implements Brain {
           );
           if (!response.ok) throw this.httpError(response.status);
           const reply = stream
-            ? await this.parseStream(response, started, onToken)
+            ? await this.parseStream(response, started, onToken, request.signal)
             : await this.parseJson(response, started);
           logger.debug(
             {
@@ -566,6 +566,7 @@ export class CopilotBrain implements Brain {
     response: Response,
     started: number,
     onToken: ((token: string) => void) | undefined,
+    signal?: AbortSignal,
   ): Promise<BrainReply> {
     const contentType = response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream') || !response.body) {
@@ -624,6 +625,7 @@ export class CopilotBrain implements Brain {
         }
       }
     } catch {
+      if (signal?.aborted) throw new AbortError('copilot');
       if (text.trim()) {
         return {
           text: text.trim(),

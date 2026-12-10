@@ -128,6 +128,7 @@ describe('handleSelfService', () => {
 
   it('forget borra los hechos del usuario', async () => {
     const { env: testEnv, deps } = buildDeps();
+    testEnv.memory.ensureChannel('channel-1', 'guild-1', 'general');
     await testEnv.memory.saveFacts('user-1', extractFacts('me gustan los gatos'), {
       scope: 'guild',
       channelId: 'channel-1',
@@ -144,6 +145,157 @@ describe('handleSelfService', () => {
     await handleSelfService(fake.message, deps, testEnv.settings.get(), 'forget');
     expect(testEnv.memory.listFacts({ userId: 'user-1' })).toHaveLength(0);
     expect(fake.sent[0]?.content).toMatch(/borré/i);
+  });
+
+  it('olvidar en un servidor borra todo ese servidor y no toca los demás', async () => {
+    const { env: testEnv, deps } = buildDeps();
+    testEnv.memory.ensureChannel('c1', 'guild-1', 'general');
+    testEnv.memory.ensureChannel('c1b', 'guild-1', 'otros');
+    testEnv.memory.ensureChannel('c2', 'guild-2', 'general');
+    testEnv.memory.recordMessage({
+      id: 'm-c1',
+      channelId: 'c1',
+      guildId: 'guild-1',
+      userId: 'user-1',
+      role: 'user',
+      content: 'me gustan los gatos',
+    });
+    for (let index = 0; index < 250; index += 1) {
+      testEnv.memory.recordMessage({
+        id: `m-c1b-${index}`,
+        channelId: 'c1b',
+        guildId: 'guild-1',
+        userId: 'user-1',
+        role: 'user',
+        content: `mensaje ${index}`,
+      });
+    }
+    testEnv.memory.recordMessage({
+      id: 'm-c2',
+      channelId: 'c2',
+      guildId: 'guild-2',
+      userId: 'user-1',
+      role: 'user',
+      content: 'me gusta el anime',
+    });
+    await testEnv.memory.saveFacts('user-1', extractFacts('me gustan los gatos'), {
+      scope: 'guild',
+      channelId: 'c1',
+      subjectName: 'Alex',
+    });
+    await testEnv.memory.saveFacts('user-1', extractFacts('me gusta el anime'), {
+      scope: 'guild',
+      channelId: 'c2',
+      subjectName: 'Alex',
+    });
+    await testEnv.memory.saveFacts('user-1', extractFacts('me llamo Alex'), {
+      scope: 'user',
+      messageId: 'm-c1',
+      subjectName: 'Alex',
+    });
+    await testEnv.memory.saveFacts('user-1', extractFacts('vivo en Madrid'), {
+      scope: 'dm',
+      channelId: 'dm-1',
+      subjectName: 'Alex',
+    });
+    testEnv.memory.saveEpisode({
+      channelId: 'c1',
+      guildId: 'guild-1',
+      day: '2026-12-01',
+      summary: 'Se habló de Alex y de gatos.',
+      topics: ['gatos'],
+      messageCount: 10,
+    });
+    testEnv.memory.saveEpisode({
+      channelId: 'c2',
+      guildId: 'guild-2',
+      day: '2026-12-01',
+      summary: 'Se habló de anime.',
+      topics: ['anime'],
+      messageCount: 10,
+    });
+    testEnv.social.upsertProfile({ userId: 'user-1', guildId: 'guild-1' });
+    testEnv.social.upsertProfile({ userId: 'user-1', guildId: 'guild-2' });
+
+    const fake = createFakeMessage({
+      id: 'm-forget-guild',
+      content: 'olvídame',
+      authorId: 'user-1',
+      authorName: 'Alex',
+      channelId: 'c1',
+      guildId: 'guild-1',
+    });
+    await handleSelfService(fake.message, deps, testEnv.settings.get(), 'forget');
+
+    expect(testEnv.memory.recentMessages('c1')).toHaveLength(0);
+    expect(testEnv.memory.recentMessages('c1b')).toHaveLength(0);
+    expect(testEnv.memory.recentMessages('c2')).toHaveLength(1);
+    expect(testEnv.memory.listFacts({ guildId: 'guild-1' })).toHaveLength(0);
+    expect(testEnv.memory.listFacts({ guildId: 'guild-2' })).toHaveLength(1);
+    expect(testEnv.memory.listFacts({ userId: 'user-1' }).map((fact) => fact.scope).sort()).toEqual([
+      'dm',
+      'guild',
+    ]);
+    expect(testEnv.memory.listEpisodes({ channelId: 'c1' })).toHaveLength(0);
+    expect(testEnv.memory.listEpisodes({ channelId: 'c2' })).toHaveLength(1);
+    expect(testEnv.social.getProfile('user-1', 'guild-1')?.memoryConsent).toBe(false);
+    expect(testEnv.social.getProfile('user-1', 'guild-2')?.memoryConsent).toBe(true);
+    expect(fake.sent[0]?.content).toMatch(/en este servidor/i);
+  });
+
+  it('olvidar por MD borra todo, también lo de los servidores', async () => {
+    const { env: testEnv, deps } = buildDeps();
+    testEnv.memory.ensureChannel('c1', 'guild-1', 'general');
+    testEnv.memory.recordMessage({
+      id: 'm-guild',
+      channelId: 'c1',
+      guildId: 'guild-1',
+      userId: 'user-1',
+      role: 'user',
+      content: 'me gustan los gatos',
+    });
+    testEnv.memory.recordMessage({
+      id: 'm-dm',
+      channelId: 'dm-1',
+      userId: 'user-1',
+      role: 'user',
+      content: 'me gusta el anime',
+      isDm: true,
+    });
+    await testEnv.memory.saveFacts('user-1', extractFacts('me gustan los gatos'), {
+      scope: 'guild',
+      channelId: 'c1',
+      subjectName: 'Alex',
+    });
+    await testEnv.memory.saveFacts('user-1', extractFacts('me gusta el anime'), {
+      scope: 'dm',
+      channelId: 'dm-1',
+      subjectName: 'Alex',
+    });
+    testEnv.memory.saveEpisode({
+      channelId: 'c1',
+      guildId: 'guild-1',
+      day: '2026-12-01',
+      summary: 'Se habló de gatos.',
+      topics: ['gatos'],
+      messageCount: 10,
+    });
+
+    const fake = createFakeMessage({
+      id: 'm-forget-dm',
+      content: 'olvídame',
+      authorId: 'user-1',
+      authorName: 'Alex',
+      channelId: 'dm-1',
+      isDM: true,
+    });
+    await handleSelfService(fake.message, deps, testEnv.settings.get(), 'forget');
+
+    expect(testEnv.memory.recentMessages('c1')).toHaveLength(0);
+    expect(testEnv.memory.recentMessages('dm-1')).toHaveLength(0);
+    expect(testEnv.memory.listFacts({ userId: 'user-1' })).toHaveLength(0);
+    expect(testEnv.memory.listEpisodes({ channelId: 'c1' })).toHaveLength(0);
+    expect(fake.sent[0]?.content).toMatch(/todos los servidores/i);
   });
 
   it('optout deja el consentimiento de DM desactivado', async () => {

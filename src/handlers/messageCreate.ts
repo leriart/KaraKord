@@ -9,6 +9,7 @@ import {
 } from '../filter/participation.js';
 import { formatParticipationHistory, summarizeChannelActivity } from '../filter/conversation.js';
 import { analyzeConversationDynamics } from '../filter/dynamics.js';
+import { memoryRevocationRequested } from '../memory/consent.js';
 import { enrichMessage } from '../actions/attachments.js';
 import { describeMentions, mentionAudience } from '../actions/mentions.js';
 import { referenceContext } from '../actions/reference.js';
@@ -68,7 +69,7 @@ import {
 import type { AgentService } from '../agent/service.js';
 import type { ReminderService } from '../scheduler/reminders.js';
 import { inspectMessage } from '../actions/moderation.js';
-import { checkAccess } from '../security/access.js';
+import { checkAccess, isAdmin } from '../security/access.js';
 import type { Brain } from '../brain/types.js';
 import type { AppConfig } from '../config.js';
 
@@ -202,23 +203,19 @@ function channelPolicy(record: { policy: ChannelPolicy }): ChannelPolicy {
   return record.policy;
 }
 
+
 /**
- * Petición explícita de dejar de recordar. Se comprueba antes de escribir
- * cualquier cosa en SQLite: el mensaje que pide el olvido tampoco se guarda.
+ * Solo las peticiones dirigidas al bot cambian consentimiento o borran datos.
+ * Un «recuerda que…» o un «olvídate» suelto en el canal no es una orden.
  */
-function memoryRevocationRequested(text: string): boolean {
-  if (!text) return false;
-  if (/\bno\s+(?:me\s+)?(?:guardes|recuerdes|memorices)\b/iu.test(text)) return true;
-  if (
-    /\bno\s+(?:quiero|hace\s+falta)\s+que\s+(?:me\s+)?(?:guardes|recuerdes|memorices)\b/iu.test(
-      text,
-    )
-  ) {
-    return true;
-  }
-  return /\b(?:olvid[aá](?:te|lo|la|los|las|me)?|olvída(?:te|lo|la|los|las|me)?|forget)\b|\bborra(?:r)?\s+(?:mis|tus|los|las|eso|esto|lo)\b/iu.test(
-    text,
-  );
+function isDirectedToBot(
+  message: Message,
+  deps: HandlerDeps,
+  personaName: string,
+  replyToBot: boolean,
+): boolean {
+  if (!message.inGuild()) return true;
+  return replyToBot || isMentioned(message, deps.client, personaName);
 }
 
 function sanitizeHistoryEntries<T extends { content: string }>(entries: T[]): T[] {
@@ -261,6 +258,28 @@ function actionPolicyFor(
   });
 }
 
+/**
+ * Un «reenvía …» imperativo y sin negación. En caso de duda (pregunta, deseo,
+ * charla sobre reenviar) se deja pasar al flujo normal de conversación.
+ */
+function isImperativeForward(content: string): boolean {
+  const text = content.trim();
+  if (!text) return false;
+  if (/\b(?:no|nunca|jam[aá]s|ni)\b[^.!?\n]{0,25}\b(?:reenv\w*|forward)\b/i.test(text)) {
+    return false;
+  }
+  return /^(?:<@!?\d+>\s*)?(?:k+ar+a?k+o?r?d?[,\s:]+)?(?:por\s+favor[,\s]+)?(?:reenv[ií]a|reenv[ií]ame|reenv[ií]alo|reenv[ií]ala|reenviar|forward)\b/i.test(
+    text,
+  );
+}
+
+function hasNegatedRequest(content: string, verbs: string): boolean {
+  return new RegExp(
+    `\\b(?:no|nunca|jam[aá]s|ni)\\b[^.!?\\n]{0,25}\\b(?:${verbs})\\b`,
+    'i',
+  ).test(content);
+}
+
 async function handleSocialAction(
   message: Message,
   deps: HandlerDeps,
@@ -290,7 +309,9 @@ async function handleSocialAction(
     return true;
   };
 
-  if (settings.humanity.actions.forwards && /\b(?:reenv[ií]a|reenviar|forward)\b/i.test(content)) {
+  // Solo se intercepta un reenvío pedido de forma imperativa y sin negación:
+  // «no quiero reenviar esto» es charla normal, no una orden.
+  if (settings.humanity.actions.forwards && isImperativeForward(content)) {
     const decision = actionPolicyFor(deps, message, settings, 'publish');
     if (!decision.allowed) {
       return reject('Eso lo puede pedir alguien con permisos de moderación.', 'publish', decision);
@@ -368,7 +389,8 @@ async function handleSocialAction(
   if (
     settings.humanity.actions.invites &&
     /\b(?:invitaci[oó]n|invite)\b/i.test(content) &&
-    /\b(?:crea|crear|genera|generar|dame|p[aá]same|pasame|manda|env[ií]a)\b/i.test(content)
+    /\b(?:crea|crear|genera|generar|dame|p[aá]same|pasame|manda|env[ií]a)\b/i.test(content) &&
+    !hasNegatedRequest(content, 'crea|crear|genera|generar|dame|pasa|manda|env[ií]a')
   ) {
     const decision = actionPolicyFor(deps, message, settings, 'invite');
     if (!decision.allowed) {
@@ -409,7 +431,11 @@ async function handleSocialAction(
     return true;
   }
 
-  if (settings.humanity.actions.pins && /\b(?:desfija|desfijar|unpin|quita el pin)\b/i.test(content)) {
+  if (
+    settings.humanity.actions.pins &&
+    /\b(?:desfija|desfijar|unpin|quita el pin)\b/i.test(content) &&
+    !hasNegatedRequest(content, 'desfija|desfijar|unpin|quita')
+  ) {
     const decision = actionPolicyFor(deps, message, settings, 'publish');
     if (!decision.allowed) {
       return reject('No puedo quitar pines aquí; necesitas permisos de moderación.', 'publish', decision);
@@ -435,7 +461,8 @@ async function handleSocialAction(
   if (
     settings.humanity.actions.pins &&
     /\b(?:fija|fijar|ancla|anclar|pin)\b/i.test(content) &&
-    /\b(?:este|mi|el)\s+mensaje\b/i.test(content)
+    /\b(?:este|mi|el)\s+mensaje\b/i.test(content) &&
+    !hasNegatedRequest(content, 'fija|fijar|ancla|anclar|pin')
   ) {
     const decision = actionPolicyFor(deps, message, settings, 'publish');
     if (!decision.allowed) {
@@ -460,7 +487,7 @@ async function handleSocialAction(
     return true;
   }
 
-  if (settings.humanity.actions.polls) {
+  if (settings.humanity.actions.polls && !/\bno\b[^.!?\n]{0,30}\bencuesta\b/i.test(content)) {
     const pollBody = /(?:haz|crea|pon|lanza|una)?\s*encuesta\s*(?:sobre|de|:)?\s*(.+)/i.exec(content)?.[1];
     const parts = pollBody
       ?.split('|')
@@ -569,9 +596,28 @@ async function handleReminderRequest(
   return true;
 }
 
+/**
+ * Música y soundboard por texto: solo administración o alguien que esté en el
+ * mismo canal de voz que el bot. Cualquier otro miembro no debe poder cambiar
+ * lo que escucha el canal.
+ */
+function canControlVoiceAudio(
+  message: Message,
+  deps: HandlerDeps,
+  settings: ReturnType<HandlerDeps['settings']['get']>,
+): boolean {
+  if (isAdmin(settings.access, message.author.id)) return true;
+  const guildId = message.guildId;
+  if (!guildId || !deps.voice) return false;
+  const session = deps.voice.status(guildId);
+  if (!session) return false;
+  return message.member?.voice?.channelId === session.channelId;
+}
+
 async function handleVoiceCommand(
   message: Message,
   deps: HandlerDeps,
+  settings: ReturnType<HandlerDeps['settings']['get']>,
 ): Promise<boolean> {
   if (!message.inGuild() || !message.guild) return false;
   const content = message.content;
@@ -582,6 +628,13 @@ async function handleVoiceCommand(
     content,
   );
   if (!wantsSound && !wantsMusic) return false;
+  if (!canControlVoiceAudio(message, deps, settings)) {
+    await message.reply({
+      content: 'Para cambiar la música tienes que estar en mi canal de voz o ser moderador.',
+      allowedMentions: { parse: [] },
+    });
+    return true;
+  }
 
   if (wantsMusic) {
     if (!deps.voice || !deps.voice.isConnected(message.guild.id)) {
@@ -746,11 +799,26 @@ export async function handleMessageCreate(
   const channelName = 'name' in message.channel ? message.channel.name ?? undefined : undefined;
 
   // El consentimiento se lee antes de tocar SQLite: el mensaje que pide el
-  // olvido no debe quedar guardado ni generar hechos, perfil o relación.
+  // olvido no debe quedar guardado ni generar hechos, perfil o relación. Solo
+  // cuenta el texto que escribió la persona: un embed, un reenviado, una
+  // descripción de enlace o una transcripción son contenido de terceros.
   const consentGuildKey = guildId ?? '';
-  const earlyConsent = extractConsentHints(message.content);
-  let memoryRevoked =
-    memoryRevocationRequested(message.content) || earlyConsent.memoryConsent === false;
+  const rawConsent = extractConsentHints(message.content ?? '');
+  const revocationRequested =
+    memoryRevocationRequested(message.content ?? '') || rawConsent.memoryConsent === false;
+  const consentPersonaName = guildId
+    ? deps.memory.getGuildPersona(guildId)?.name ?? settings.identity.name
+    : settings.identity.name;
+  const consentDirected =
+    revocationRequested || Object.keys(rawConsent).length > 0
+      ? isDirectedToBot(
+          message,
+          deps,
+          consentPersonaName,
+          await isReplyToBot(message, deps.client),
+        )
+      : false;
+  let memoryRevoked = revocationRequested && consentDirected;
   if (memoryRevoked) {
     purgeUserMemory(deps, {
       userId: message.author.id,
@@ -758,15 +826,26 @@ export async function handleMessageCreate(
       isDM,
       channelId: message.channelId,
     });
+    deps.memory.audit({
+      actor: settings.identity.name,
+      action: 'privacy.memory_purge',
+      target: message.author.id,
+      detail: {
+        channelId: message.channelId,
+        guildId,
+        isDM,
+        source: 'inline-explicit',
+      },
+    });
     deps.logger.info(
       { userId: message.author.id, channelId: message.channelId, isDM },
       'Consentimiento de memoria revocado; se borraron datos previos del ámbito',
     );
-  } else if (deps.social && Object.keys(earlyConsent).length > 0) {
+  } else if (consentDirected && deps.social && Object.keys(rawConsent).length > 0) {
     deps.social.upsertProfile({
       userId: message.author.id,
       guildId: consentGuildKey,
-      ...earlyConsent,
+      ...rawConsent,
     });
   }
   const canRememberEarly =
@@ -895,7 +974,7 @@ export async function handleMessageCreate(
   }
   if (!pausedHere) {
     if (await handleReminderRequest(message, deps, settings)) return;
-    if (await handleVoiceCommand(message, deps)) return;
+    if (await handleVoiceCommand(message, deps, settings)) return;
   }
 
   // Memoria barata de todos los mensajes: hechos explícitos y texto indexado.
@@ -1072,9 +1151,11 @@ export async function handleMessageCreate(
   const guildKey = guildId ?? '';
   const social = deps.social;
   if (social && !memoryRevoked) {
-    const consent = extractConsentHints(enriched.text || message.content);
-    if (consent.memoryConsent === false) {
-      // La transcripción o el texto enriquecido también puede pedir el olvido.
+    // Mismo criterio que arriba: solo texto escrito por el autor y solo si va
+    // dirigido al bot. El enriquecido (embeds, enlaces, reenvíos) no decide
+    // consentimiento.
+    const consent = rawConsent;
+    if (consent.memoryConsent === false && consentDirected) {
       memoryRevoked = true;
       purgeUserMemory(deps, {
         userId: message.author.id,
@@ -1082,7 +1163,18 @@ export async function handleMessageCreate(
         isDM,
         channelId: message.channelId,
       });
-    } else if (Object.keys(consent).length > 0) {
+      deps.memory.audit({
+        actor: settings.identity.name,
+        action: 'privacy.memory_purge',
+        target: message.author.id,
+        detail: {
+          channelId: message.channelId,
+          guildId,
+          isDM,
+          source: 'inline-explicit',
+        },
+      });
+    } else if (consentDirected && Object.keys(consent).length > 0) {
       social.upsertProfile({ userId: message.author.id, guildId: guildKey, ...consent });
     }
   }
@@ -1820,69 +1912,54 @@ export async function handleMessageCreate(
   };
 
   const finishInflight = beginInflight();
+  const responseOptions: ResponseOptions = {
+    isMentioned: mentioned,
+    replyToBot,
+    mentionAuthor: decision.mentionAuthor,
+    useVoice: decision.useVoice,
+    stickerId,
+    gifUrl,
+    memeUrl,
+    mediaFile,
+    mediaOnly: decision.mediaOnly === true,
+    availableEmojis,
+    // Citar o no es decisión del juez, no una regla fija: él ve el hilo
+    // completo y sabe si la cita aclara o solo ensucia.
+    quote: decision.quote === true,
+    thread: decision.thread === true,
+    contentOverride: enriched.text,
+    mergedMessageIds: turns.map((turn) => turn.id),
+    partsOverride: enriched.parts,
+    pendingQuestions,
+    shouldHold: deps.bursts
+      ? () => deps.bursts!.hasNewerSince(burstKey, turnStartedAt)
+      : undefined,
+    beforeSend,
+    abortSignal: turnAbort.signal,
+    inVoice: Boolean(guildId && deps.voice?.status(guildId)),
+    dynamics: {
+      pressure: dynamics.pressure,
+      engagement: dynamics.engagement,
+      humans: dynamics.humans,
+    },
+  };
   try {
-    let outcome = await deps.responder.respond(lastTurn, 'reply', {
-      isMentioned: mentioned,
-      replyToBot,
-      mentionAuthor: decision.mentionAuthor,
-      useVoice: decision.useVoice,
-      stickerId,
-      gifUrl,
-      memeUrl,
-      mediaFile,
-      mediaOnly: decision.mediaOnly === true,
-      availableEmojis,
-      // Citar o no es decisión del juez, no una regla fija: él ve el hilo
-      // completo y sabe si la cita aclara o solo ensucia.
-      quote: decision.quote === true,
-      thread: decision.thread === true,
-      contentOverride: enriched.text,
-      mergedMessageIds: turns.map((turn) => turn.id),
-      partsOverride: enriched.parts,
-      pendingQuestions,
-      shouldHold: deps.bursts
-        ? () => deps.bursts!.hasNewerSince(burstKey, turnStartedAt)
-        : undefined,
-      beforeSend,
-      abortSignal: turnAbort.signal,
-      inVoice: Boolean(guildId && deps.voice?.status(guildId)),
-      dynamics: {
-        pressure: dynamics.pressure,
-        engagement: dynamics.engagement,
-        humans: dynamics.humans,
-      },
-    });
+    let outcome = await deps.responder.respond(lastTurn, 'reply', responseOptions);
     // Garantía mínima: si la decisión fue responder y no salió ningún mensaje,
-    // se reintenta una vez. No se reintenta si el turno se abortó o si el
-    // autor seguía escribiendo (ahí el silencio es intencional).
-    if (!outcome.sent && !turnAbort.signal.aborted && outcome.messageIds.length === 0) {
+    // se reintenta una vez. Nunca se reintenta si el turno se abortó, si fue
+    // retenido a propósito (typing, ráfaga) o si ya ejecutó herramientas con
+    // efecto: repetir el turno duplicaría recuerdos, notas o envíos. El
+    // reintento conserva los mismos callbacks de retención.
+    if (
+      !outcome.sent &&
+      !turnAbort.signal.aborted &&
+      !outcome.held &&
+      !outcome.acted &&
+      outcome.messageIds.length === 0
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 400));
       try {
-        outcome = await deps.responder.respond(lastTurn, 'reply', {
-          isMentioned: mentioned,
-          replyToBot,
-          mentionAuthor: decision.mentionAuthor,
-          useVoice: decision.useVoice,
-          stickerId,
-          gifUrl,
-          memeUrl,
-          mediaFile,
-          mediaOnly: decision.mediaOnly === true,
-          availableEmojis,
-          quote: decision.quote === true,
-          thread: decision.thread === true,
-          contentOverride: enriched.text,
-          mergedMessageIds: turns.map((turn) => turn.id),
-          partsOverride: enriched.parts,
-          pendingQuestions,
-          abortSignal: turnAbort.signal,
-          inVoice: Boolean(guildId && deps.voice?.status(guildId)),
-          dynamics: {
-            pressure: dynamics.pressure,
-            engagement: dynamics.engagement,
-            humans: dynamics.humans,
-          },
-        });
+        outcome = await deps.responder.respond(lastTurn, 'reply', responseOptions);
       } catch (error) {
         deps.logger.error({ err: error, messageId: message.id }, 'Fallo al reintentar la respuesta');
       }

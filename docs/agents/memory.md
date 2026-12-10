@@ -55,6 +55,7 @@ Tablas principales (todas en `data/karakord.db` por defecto):
 | `users` | Personas vistas, username, display name, primera/última vez |
 | `channels` | Canales, guild, política (`social`, `on-topic`, `off`) |
 | `messages` | Mensajes de texto, voz y DM, con rol, autor, canal y superficie |
+| `processed_messages` | Claim por mensaje ya atendido; `prune()` borra los de más de 7 días |
 | `facts` | Hechos con sujeto, predicado, objeto, confianza, scope y caducidad |
 | `relations` | Grafo simple entre personas (si se usa) |
 | `episodes` | Resúmenes diarios por canal y resúmenes de llamadas |
@@ -113,11 +114,20 @@ Los mensajes recuperados llevan su fecha en el contexto.
 Cada hit tiene `kind`, `score`, `confidence`, `scope` y `subjectId`. El resultado
 se ordena y se recorta a `topK` (por defecto 6) y `minConfidence` (0.35).
 
+El filtro de ámbito se aplica **en SQL, antes del `LIMIT`**, en las tres fuentes
+(hechos por FTS, vectores de hechos y episodios). Si se filtrara después, las
+filas de otros servidores agotarían el cupo y el servidor actual se quedaría sin
+recuerdos relevantes. Los índices que sostienen esas consultas son
+`idx_facts_channel`, `idx_facts_subject_scope`, `idx_episodes_guild_day` y la
+clave de `embeddings(owner_type, owner_id)`.
+
 Reglas de privacidad:
 
 - En DM solo se exponen hechos `dm` del canal o globales del propio autor.
 - En guild se exponen hechos `guild` de canales del guild y globales del autor;
   los hechos de terceros no se mezclan.
+- Los episodios de guild solo se buscan en ese guild; en DM solo los del canal
+  privado actual (o sin guild).
 - Los mensajes de un canal no se buscan desde otro canal salvo que el rol lo
   permita (búsqueda de servidor para admins).
 - Los MD no se inyectan en el contexto de guild.
@@ -128,6 +138,8 @@ Reglas de privacidad:
 exige `summary.minMessages` y pide al cerebro 3-6 viñetas. Si el modelo falla,
 genera un resumen local determinista. Guarda un `episode` por canal/día y lo
 indexa para recall. El job diario recorre canales permitidos y omite `off`.
+Un «olvídame» borra los episodios de los canales donde participó la persona,
+porque el resumen no guarda qué usuario dijo cada frase.
 
 ### Higiene y retención
 
@@ -148,10 +160,22 @@ el perfil por su cuenta:
 - `canProactive(userId, guildId)` — por defecto `false`.
 - `canRememberGlobally(userId)` — el perfil global no debe estar en `false`.
 
-Frases como “no guardes”, “olvida esto”, “puedes recordar”, “no me escribas por
-privado”, “puedes escribirme” o “no tomes la iniciativa” actualizan estos flags
-en `user_profiles`. El consentimiento se evalúa antes de escribir memoria, antes
+Frases como “no guardes nada de mí”, “olvídame”, “puedes recordarme”, “no me
+escribas por privado”, “puedes escribirme” o “no tomes la iniciativa” actualizan
+estos flags en `user_profiles`. El consentimiento se evalúa antes de escribir memoria, antes
 de un DM proactivo y antes de una iniciativa.
+
+Patrones de `extractConsentHints` (`src/human/signals.ts`):
+
+- **Opt-in de memoria** solo con fórmulas sobre la memoria del bot: “puedes
+  recordarme”, “puedes guardar lo que te digo”, “sí, recuérdame”, “guarda mis
+  datos”, “vuelve a recordar lo mío”. “Recuerda que mañana tengo examen” o
+  “recuerda esto” hablan de un dato concreto y **no** cambian el consentimiento.
+- **Opt-out de memoria**: “no me guardes/recuerdes/memorices”, “no guardes nada
+  de mí”, “olvídame”, “olvida lo que sabes de mí”, “borra mis datos”. “Olvídalo”,
+  “olvida eso” o “no importa, olvídalo” no revocan: piden no guardar ese dato.
+- El opt-in y opt-out de DM/iniciativa exigen hablar del privado o de la
+  iniciativa, para no confundir “¿puedes escribirme un poema?”.
 
 ## Invariantes
 
@@ -162,11 +186,29 @@ de un DM proactivo y antes de una iniciativa.
   hechos nuevos; sin `dmConsent`, no hay DM proactivo.
 - **Idempotencia.** Mensajes, eventos sociales e iniciativas usan claves únicas.
 - **Caducidad.** Los hechos con `expires_at` vencido no se devuelven.
-- **Borrado de memoria.** `DELETE /api/memory/users/:id` usa
-  `deleteUserData()`: borra mensajes, hechos, embeddings, relaciones, perfiles
-  sociales, compromisos, feedback, bromas internas, `human_*`, iniciativa,
-  aprobaciones DM y referencias indirectas. `audit_log` se conserva como rastro
-  de seguridad y el borrado queda auditado.
+- **Borrado de memoria.** Hay dos caminos y los dos usan
+  `MemoryStore.deleteUserData(userId, scope?)` en una transacción única:
+  - **Pedido en un servidor** (`{ guildId }`): borra mensajes de la persona en
+    todos los canales de ese guild (sin tope), hechos de esos canales y hechos
+    globales aprendidos allí (por su mensaje de origen), perfil, relación,
+    compromisos, feedback, bromas internas, iniciativa, aprobaciones DM,
+    `human_memories`, `human_thoughts`, eventos sociales, jobs que la mencionan
+    y `episodes` de los canales donde participó. Deja intactos otros servidores,
+    los MD, `users`/`users.notes`, `relations` y los hechos globales aprendidos
+    fuera de ese guild.
+  - **Pedido por MD** (sin `scope`, igual que `DELETE /api/memory/users/:id`):
+    todo lo anterior en todas partes, más `relations`, `users`, notas globales y
+    los `self_statements` del MD de esa persona.
+  - En ambos casos el consentimiento de memoria queda en `false` para el ámbito
+    (al borrar el perfil, el valor por defecto volvería a permitirlo). Las
+    bromas y vínculos se purgan con `BondMemory.purgeUser` y se invalida la
+    caché de 5 minutos del dossier de guild (`clearGuildContextCache`), que
+    podría seguir citando a la persona.
+  - `episodes` se borran por canal: son resúmenes del canal completo y no se
+    puede saber con fiabilidad qué frases mencionan a la persona; se prefiere
+    perder ese resumen a conservar su contenido.
+  - `audit_log` se conserva a propósito como rastro de seguridad y el borrado
+    queda auditado.
 - **La memoria no es un log de secretos.** No guardes tokens, contraseñas ni
   contenido de canales privados ajenos.
 
@@ -191,7 +233,7 @@ precisión baja de 80%. Úsalo después de cambiar extracción, embeddings o rec
 | Crecimiento descontrolado | Retención, poda y límites de resultados |
 | Hechos basura o contradictorios | Confianza, consolidación y caducidad |
 | Embeddings lentos/caídos | Fallback local; la memoria sigue funcionando |
-| Borrado incompleto | `deleteUserData()` usa `SocialMemory.deleteProfile` y limpia referencias; `audit_log` se conserva a propósito |
+| Borrado incompleto | `deleteUserData(userId, scope?)` borra en una transacción y lista las tablas que cubre; `audit_log` se conserva a propósito |
 | Pérdida de datos | WAL, backups diarios y copia fuera de la máquina |
 
 ## Convenciones

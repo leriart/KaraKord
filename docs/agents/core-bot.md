@@ -68,6 +68,13 @@ resto se queda en silencio.
    el mismo `message.id`.
 4. **Señales y memoria temprana.** Se extraen hechos, consentimiento, perfil y
    compromisos. La memoria solo se escribe si el perfil lo permite.
+   El consentimiento (opt-in y opt-out) y la revocación se leen **solo del texto
+   escrito por la persona** (`message.content`), nunca del enriquecido (embeds,
+   enlaces, reenviados o transcripciones), y solo se aplican si el mensaje va
+   dirigido al bot (MD, mención, respuesta o lo nombra). «Olvídalo» u «olvida
+   eso» son charla: la purga exige una petición inequívoca sobre sus datos
+   («olvídate de mí», «borra mis datos», «no guardes nada de mí») y deja una
+   entrada de auditoría `privacy.memory_purge` con IDs, sin contenido privado.
    Aquí también se atiende el **autoservicio de privacidad**
    (`src/handlers/selfService.ts`): dirigiéndose al bot, una persona puede
    pedir «¿qué sabes de mí?», «exporta mis datos», «olvídame» o cambiar si se
@@ -91,6 +98,17 @@ resto se queda en silencio.
    anti-repetición, divide el texto y envía por `SendQueue`.
 10. **Cierre.** Se registran memoria, feedback, coste, latencia, métricas y
    auditoría. Los errores del proveedor dejan silencio, no una respuesta falsa.
+
+Si el primer intento no envió nada, el handler puede reintentar **una vez**. No
+lo hace cuando el turno se abortó, cuando fue retenido a propósito (typing,
+ráfaga o silencio explícito) o cuando ya se ejecutó una herramienta con efecto
+(`outcome.acted`): repetir el turno duplicaría recuerdos, notas, actividades o
+envíos. El reintento conserva los mismos callbacks `beforeSend`/`shouldHold`.
+
+Los comandos naturales de música y soundboard (`pon música`, `toca un sonido`)
+solo los ejecuta administración/owner o alguien presente en el mismo canal de
+voz que el bot; para el resto es una petición normal que sigue el flujo de
+conversación.
 
 ## Participación
 
@@ -129,6 +147,14 @@ resto se queda en silencio.
   se permite `@everyone`/`@here`.
 - **La cola de envío es por canal**: mínimo 700 ms entre mensajes, token bucket
   de capacidad 6 y recarga 1.2/s.
+- **Un reintento no repite efectos.** Si el primer intento ejecutó una
+  herramienta con efecto o fue retenido a propósito, no hay segundo intento.
+- **Un abort corta de verdad.** Tras cancelar el turno no se envía texto
+  parcial ni se ejecutan herramientas pendientes.
+- **Música y soundboard por texto exigen permiso.** Solo admin/owner o alguien
+  presente en el canal de voz del bot puede cambiar lo que suena.
+- **El consentimiento solo cambia si el mensaje va dirigido al bot** y usa el
+  texto escrito por la persona; el contenido de embeds o reenviados no cuenta.
 - **La ráfaga se cancela con `AbortController`** cuando el autor vuelve a
   escribir; la respuesta obsoleta no debe enviarse.
 

@@ -125,6 +125,10 @@ export interface ResponseOutcome {
   proposals: number;
   /** Herramientas de acción ejecutadas durante este turno. */
   toolsUsed?: string[];
+  /** Ya se ejecutó alguna escritura con efecto real en este turno. */
+  acted?: boolean;
+  /** El turno se retuvo a propósito (typing, ráfaga o abort): no reintentar. */
+  held?: boolean;
   /** Forma elegida para la respuesta (registro y tope de mensajes estéticos). */
   shape?: { register: string; maxMessages: number };
 }
@@ -294,10 +298,10 @@ export class ResponseService {
     const useQuote = options.quote === true && verdict !== 'chime';
     if (options.mediaOnly === true && hasMedia) {
       if (options.shouldHold?.()) {
-        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
       }
       if (options.beforeSend && !(await options.beforeSend())) {
-        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
       }
       return this.sendMediaOnly(message, { channelId, guildId, authorId, authorName, isDM, stickerId, mediaUrl, mediaFile, quote: useQuote, started });
     }
@@ -463,7 +467,7 @@ export class ResponseService {
       botMood.irritation > 0.6 ? 'irritada' : botMood.irritation > 0.35 ? 'algo molesta' : 'tranquila',
     ].join(', ');
     const privateContext = (() => {
-      if (isDM || (this.deps.social && !this.deps.social.canRemember(authorId, guildKey))) return '';
+      if (!isDM || (this.deps.social && !this.deps.social.canRemember(authorId, guildKey))) return '';
       const transcript = this.deps.memory
         .recentDmMessages(authorId, 10)
         .map(
@@ -490,6 +494,11 @@ export class ResponseService {
             allowedGuildIds,
             maxChars: 5_200,
             botName: this.deps.settings.get().identity.name,
+            // Lo privado (MD y otros servidores) solo entra al prompt cuando la
+            // conversación actual ya es privada; en un canal público el modelo
+            // no debe poder citar lo hablado en otra superficie.
+            includeDms: isDM,
+            includeOtherGuilds: isDM,
           })
         : undefined;
     const humanState = this.deps.humanState && personalMemoryAllowed
@@ -905,6 +914,12 @@ export class ResponseService {
     const toolsUsed: string[] = [];
     const toolErrors: string[] = [];
     let replyCostRecorded = false;
+    const throwIfAborted = (): void => {
+      if (!options.abortSignal?.aborted) return;
+      const error = new Error('turno cancelado');
+      error.name = 'AbortError';
+      throw error;
+    };
     try {
       const onToken = (): void => {
         if (firstTokenMs === undefined) firstTokenMs = Date.now() - started;
@@ -926,6 +941,7 @@ export class ResponseService {
             meta: { channelId, guildId: guildId ?? '', userId: authorId },
             signal: options.abortSignal,
           });
+          throwIfAborted();
           this.deps.cost.record({
             channelId,
             kind: 'reply.tools',
@@ -942,6 +958,7 @@ export class ResponseService {
             toolCalls: calls,
           });
           for (const call of calls) {
+            throwIfAborted();
             if (!availableNames.has(call.name)) {
               conversation.push({
                 role: 'tool',
@@ -1059,6 +1076,7 @@ export class ResponseService {
             meta: { channelId, guildId: guildId ?? '', userId: authorId },
             signal: options.abortSignal,
           });
+          throwIfAborted();
           this.deps.cost.record({
             channelId,
             kind: 'reply.tools.close',
@@ -1095,7 +1113,7 @@ export class ResponseService {
     } catch (error) {
       if (options.abortSignal?.aborted) {
         this.deps.logger.debug({ channelId }, 'Generacion cancelada: el autor sigue escribiendo');
-        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
       }
       this.deps.metrics.counter('karakord_brain_errors_total', {
         channel: isDM ? 'dm' : 'guild',
@@ -1105,6 +1123,11 @@ export class ResponseService {
         'Fallo el puente de IA; se mantiene el silencio',
       );
       return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+    }
+
+    if (options.abortSignal?.aborted) {
+      this.deps.logger.debug({ channelId }, 'Generacion cancelada antes de enviar');
+      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
     }
 
     if (!reply) {
@@ -1239,6 +1262,7 @@ export class ResponseService {
             messageIds: [],
             voiceNote: false,
             proposals: 0,
+            held: true,
           };
         }
       }
@@ -1259,6 +1283,7 @@ export class ResponseService {
           messageIds: [],
           voiceNote: false,
           proposals: 0,
+          held: true,
         };
       }
     }
@@ -1293,16 +1318,17 @@ export class ResponseService {
           messageIds: [],
           voiceNote: false,
           proposals: extracted.proposals.length,
+          ...(delivered === 0 ? { held: true } : {}),
         };
       }
-      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
     } else if (looksLikeRawEnvelope(text)) {
       // Nunca enviar el sobre JSON crudo: si no se pudo reparar, se descarta.
       const marker = text.search(/\{\s*"text"\s*:/);
       text = marker > 0 ? text.slice(0, marker).trim() : '';
       this.deps.logger.warn({ channelId }, 'Se descartó un sobre JSON crudo del modelo');
       if (!text.trim()) {
-        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0 };
+        return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: 0, held: true };
       }
     }
     const resolvedMentions = envelope ? await resolveMentionIds(message, envelope.mentions) : new Map<string, string>();
@@ -1324,7 +1350,7 @@ export class ResponseService {
     text = textual.text;
     if (textual.calls.length > 0 && this.deps.tools) {
       for (const call of textual.calls.slice(0, 2)) {
-        if (actionSent) break;
+        if (actionSent || options.abortSignal?.aborted) break;
         if (!TEXTUAL_DELIVERY_TOOLS.has(call.name)) continue;
         if (held() || (options.beforeSend && !(await options.beforeSend()))) {
           toolErrors.push(`${call.name}: respuesta retenida`);
@@ -1398,7 +1424,7 @@ export class ResponseService {
         (options.inVoice === true && settings.voice.ttsEnabled));
     text = stripReplyDirectives(voiceRequested.text);
     if (channelSends.sends.length > 0) {
-      if (held()) {
+      if (held() || options.abortSignal?.aborted) {
         return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
       }
       const delivered = await this.sendToChannels(message, channelSends.sends);
@@ -1410,6 +1436,7 @@ export class ResponseService {
           messageIds: [],
           voiceNote: false,
           proposals: extracted.proposals.length,
+          ...(delivered === 0 ? { held: true } : {}),
         };
       }
     }
@@ -1500,6 +1527,7 @@ export class ResponseService {
         voiceNote: actionVoice,
         proposals: extracted.proposals.length,
         toolsUsed,
+        acted: true,
         shape: { register: shape.register, maxMessages: shape.maxMessages },
       };
     }
@@ -1510,7 +1538,7 @@ export class ResponseService {
       !forwardDirective.target &&
       !inviteRequested
     ) {
-      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
+      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length, acted: toolsUsed.length > 0, toolsUsed };
     }
     const allowMention =
       envelope?.mention === true || resolvedMentions.has(message.author.id);
@@ -1690,7 +1718,7 @@ export class ResponseService {
     const allowed = allowedMentions(verdict, authorId, allowMention, [...resolvedMentions.keys()]);
     const channel = message.channel;
     if (!('send' in channel)) {
-      return { sent: false, text, latencyMs: Date.now() - started, messageIds, voiceNote: false, proposals: extracted.proposals.length };
+      return { sent: false, text, latencyMs: Date.now() - started, messageIds, voiceNote: false, proposals: extracted.proposals.length, acted: toolsUsed.length > 0, toolsUsed };
     }
 
     // La IA ya "leyó" durante la generación; solo se espera lo que falte para
@@ -1704,16 +1732,16 @@ export class ResponseService {
       await sleep(readWait + typingWait);
     }
 
-    if (held()) {
+    if (held() || options.abortSignal?.aborted) {
       this.deps.logger.debug({ channelId }, 'Respuesta retractada: el autor sigue escribiendo');
-      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
+      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length, held: true, acted: toolsUsed.length > 0, toolsUsed };
     }
     if (options.beforeSend && !(await options.beforeSend())) {
       this.deps.logger.debug(
         { channelId },
         'Respuesta retenida: hay mensajes nuevos o alguien escribiendo',
       );
-      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length };
+      return { sent: false, text: '', latencyMs: Date.now() - started, messageIds: [], voiceNote: false, proposals: extracted.proposals.length, held: true, acted: toolsUsed.length > 0, toolsUsed };
     }
 
     const wantsThread =
@@ -1875,6 +1903,7 @@ export class ResponseService {
         let pauseBeforeNext = firstSegment.pauseAfterMs;
         for (const segment of plannedSegments) {
           await sleep(pauseBeforeNext + segment.typingMs);
+          if (options.abortSignal?.aborted || held()) break;
           const extra = await this.sendQueue.send(target.id, () =>
             target.send({ content: segment.text, allowedMentions: { parse: [] } }),
           );
@@ -1968,6 +1997,7 @@ export class ResponseService {
         voiceNote,
         proposals: extracted.proposals.length,
         toolsUsed,
+        acted: true,
         shape: { register: shape.register, maxMessages: shape.maxMessages },
       };
     } catch (error) {
@@ -1981,6 +2011,7 @@ export class ResponseService {
         voiceNote,
         proposals: extracted.proposals.length,
         toolsUsed,
+        acted: toolsUsed.length > 0,
       };
     }
   }
@@ -2046,6 +2077,16 @@ export class ResponseService {
     const corrected = review.text.trim().replace(/^["'`]+|["'`]+$/g, '');
     if (!corrected || /^OK$/i.test(corrected) || corrected === original) return;
     if (corrected.length < 2 || corrected.length > original.length * 1.8) return;
+    // El mapa es por canal: sin poda crecería con cada canal visto para siempre.
+    if (this.corrections.size > 500) {
+      const cutoff = Date.now() - 60 * 60_000;
+      for (const [key, at] of this.corrections) if (at < cutoff) this.corrections.delete(key);
+      while (this.corrections.size > 500) {
+        const oldest = this.corrections.keys().next().value;
+        if (oldest === undefined) break;
+        this.corrections.delete(oldest);
+      }
+    }
     this.corrections.set(channelId, Date.now());
     await message.edit({ content: corrected, allowedMentions: { parse: [] } });
     this.deps.memory.updateMessageContent(message.id, corrected);
@@ -2111,6 +2152,7 @@ export class ResponseService {
         voiceNote: false,
         proposals: 0,
         toolsUsed: ['send_media'],
+        acted: true,
       };
     } catch (error) {
       this.deps.metrics.counter('karakord_send_errors_total', { verdict: 'reply' });

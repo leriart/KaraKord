@@ -147,17 +147,24 @@ const CONSENT_PATTERNS: Array<{ pattern: RegExp; key: keyof ConsentHints; value:
     value: false,
   },
   {
-    pattern: /\b(?:puedes|pod[eé]s) (?:tomar|tener) (?:la )?iniciativa\b|\b(?:háblame|hablame) tú\b/i,
+    pattern: /\b(?:puedes|pod[eé]s) (?:tomar|tener) (?:la )?iniciativa\b|\b(?:háblame|hablame) tú(?![a-záéíóúñ0-9_])/i,
     key: 'proactiveConsent',
     value: true,
   },
   {
-    pattern: /\bno (?:guardes|recuerdes|memorices)\b|\bolvida (?:esto|lo que)\b/i,
+    // Revocación explícita sobre la memoria que el bot guarda de la persona.
+    // «olvida esto» / «olvida lo que dije» no revocan el consentimiento: son
+    // peticiones sobre un dato concreto.
+    pattern:
+      /\bno\s+me\s+(?:guardes|recuerdes|memorices)\b|\bno\s+(?:quiero|hace\s+falta)\s+que\s+(?:me\s+)?(?:guardes|recuerdes|memorices)\b|\bno\s+(?:guardes|recuerdes|memorices)\s+(?:nada\s+)?(?:de|sobre)\s+m[ií](?![\p{L}\p{N}_])|\b(?:olv[ií]dame|forget\s+me)\b|\bolv[ií]da\s+(?:todo\s+)?(?:lo\s+que\s+(?:sabes|recuerdas)\s+de\s+m[ií](?![\p{L}\p{N}_])|lo\s+m[ií]o|mis\s+datos)(?![\p{L}\p{N}_])|\bborra(?:r)?\s+(?:todo\s+)?(?:lo\s+que\s+sabes\s+de\s+m[ií](?![\p{L}\p{N}_])|mis\s+datos)(?![\p{L}\p{N}_])/iu,
     key: 'memoryConsent',
     value: false,
   },
   {
-    pattern: /\b(?:puedes|pod[eé]s) (?:guardar|recordar|memorizar)\b|\brecuerda (?:esto|que)\b/i,
+    // Opt-in solo con fórmulas sobre la memoria del bot. «Recuerda que mañana
+    // tengo examen» es hablar de sus cosas, no dar permiso de memoria.
+    pattern:
+      /\b(?:puedes|pod[eé]s)\s+(?:volver\s+a\s+)?recordarme(?:\s+lo\s+que\s+(?:hablamos|te\s+cuento|te\s+digo))?\s*[.!]*$|\b(?:puedes|pod[eé]s)\s+(?:volver\s+a\s+)?recordar\s+lo\s+m[ií]o\b|\b(?:puedes|pod[eé]s)\s+guardar\s+(?:lo\s+que\s+te\s+digo|mis\s+datos|(?:cosas|datos)\s+(?:de|sobre)\s+m[ií])(?![a-záéíóúñ0-9_])|\bguarda\s+mis\s+datos\b|\bs[ií]\s*,?\s+(?:recuérdame|recuerdame)\b|\bvuelve\s+a\s+recordar\s+lo\s+m[ií]o\b/i,
     key: 'memoryConsent',
     value: true,
   },

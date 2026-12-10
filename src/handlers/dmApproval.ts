@@ -69,13 +69,18 @@ export async function handleDmApprovalReply(
     const pending = deps.memory.listDmApprovals('pending', 2);
     if (pending.length === 1) approval = pending[0] ?? null;
   }
-  if (!approval || approval.status !== 'pending') return false;
+  if (!approval || (approval.status !== 'pending' && approval.status !== 'sending')) return false;
   // Citar el embed no convierte cualquier "ok, gracias" en una aprobación.
   if (verdict === 'approve' && !code && !explicitApproval) return false;
 
   const name = approval.targetName ?? approval.targetUserId;
   if (verdict === 'deny') {
-    deps.memory.resolveDmApproval(approval.id, 'denied', message.author.id);
+    if (!deps.memory.resolveDmApproval(approval.id, 'denied', message.author.id)) {
+      await message
+        .reply({ content: 'Esa solicitud ya estaba resuelta.', allowedMentions: { parse: [] } })
+        .catch(() => undefined);
+      return true;
+    }
     await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'denied');
     await message
       .reply({ content: 'Ok, no le escribo.', allowedMentions: { parse: [] } })
@@ -85,9 +90,21 @@ export async function handleDmApprovalReply(
     return true;
   }
 
+  // Compare-and-set antes de enviar: si dos aprobaciones (texto + botón, doble
+  // clic) leen `pending`, solo una gana y las demás abortan sin mandar el MD.
+  if (!deps.memory.claimDmApproval(approval.id)) {
+    await message
+      .reply({
+        content: 'Esa solicitud ya está en marcha o resuelta; no la envío otra vez.',
+        allowedMentions: { parse: [] },
+      })
+      .catch(() => undefined);
+    return true;
+  }
+
   const target = await deps.client.users.fetch(approval.targetUserId).catch(() => null);
   if (!target) {
-    deps.memory.resolveDmApproval(approval.id, 'failed', message.author.id, 'usuario no encontrado');
+    deps.memory.finalizeDmApproval(approval.id, 'failed', message.author.id, 'usuario no encontrado');
     await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'failed');
     await message
       .reply({
@@ -113,7 +130,7 @@ export async function handleDmApprovalReply(
       content: approval.content,
       isDm: true,
     });
-    deps.memory.resolveDmApproval(approval.id, 'sent', message.author.id);
+    deps.memory.finalizeDmApproval(approval.id, 'sent', message.author.id);
     await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'sent');
     deps.memory.audit({
       actor: deps.client.user?.username ?? 'bot',
@@ -126,7 +143,7 @@ export async function handleDmApprovalReply(
       .catch(() => undefined);
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 300) : 'error de Discord';
-    deps.memory.resolveDmApproval(approval.id, 'failed', message.author.id, detail);
+    deps.memory.finalizeDmApproval(approval.id, 'failed', message.author.id, detail);
     await replaceWithResolved(message.channel, approval.requestMessageId, approval, 'failed');
     await message
       .reply({
@@ -197,7 +214,7 @@ export async function handleDmApprovalButton(
       .catch(() => undefined);
     return true;
   }
-  if (approval.status !== 'pending') {
+  if (approval.status !== 'pending' && approval.status !== 'sending') {
     await interaction
       .reply({ content: 'Esta solicitud ya fue resuelta.', flags: MessageFlags.Ephemeral })
       .catch(() => undefined);
@@ -205,7 +222,12 @@ export async function handleDmApprovalButton(
   }
 
   if (action === 'deny') {
-    deps.memory.resolveDmApproval(approval.id, 'denied', interaction.user.id);
+    if (!deps.memory.resolveDmApproval(approval.id, 'denied', interaction.user.id)) {
+      await interaction
+        .reply({ content: 'Esta solicitud ya fue resuelta.', flags: MessageFlags.Ephemeral })
+        .catch(() => undefined);
+      return true;
+    }
     await interaction
       .update({ embeds: [resolvedEmbed(approval, 'denied')], components: [] })
       .catch(async () => {
@@ -214,9 +236,20 @@ export async function handleDmApprovalButton(
     return true;
   }
 
+  // Igual que en la respuesta por texto: una sola aprobación envía el MD.
+  if (!deps.memory.claimDmApproval(approval.id)) {
+    await interaction
+      .reply({
+        content: 'Esta solicitud ya está en marcha o resuelta.',
+        flags: MessageFlags.Ephemeral,
+      })
+      .catch(() => undefined);
+    return true;
+  }
+
   const target = await deps.client.users.fetch(approval.targetUserId).catch(() => null);
   if (!target) {
-    deps.memory.resolveDmApproval(approval.id, 'failed', interaction.user.id, 'usuario no encontrado');
+    deps.memory.finalizeDmApproval(approval.id, 'failed', interaction.user.id, 'usuario no encontrado');
     await interaction
       .update({ embeds: [resolvedEmbed(approval, 'failed')], components: [] })
       .catch(async () => {
@@ -240,7 +273,7 @@ export async function handleDmApprovalButton(
       content: approval.content,
       isDm: true,
     });
-    deps.memory.resolveDmApproval(approval.id, 'sent', interaction.user.id);
+    deps.memory.finalizeDmApproval(approval.id, 'sent', interaction.user.id);
     deps.memory.audit({
       actor: deps.client.user?.username ?? 'bot',
       action: 'agent.send_dm',
@@ -259,7 +292,7 @@ export async function handleDmApprovalButton(
       });
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 300) : 'error de Discord';
-    deps.memory.resolveDmApproval(approval.id, 'failed', interaction.user.id, detail);
+    deps.memory.finalizeDmApproval(approval.id, 'failed', interaction.user.id, detail);
     await interaction
       .update({ embeds: [resolvedEmbed(approval, 'failed')], components: [] })
       .catch(async () => {

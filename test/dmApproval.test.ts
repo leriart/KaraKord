@@ -111,4 +111,42 @@ describe('aprobaciones de MD', () => {
     expect(sent).toHaveLength(0);
     expect(env.memory.getDmApproval(approval.id)?.status).toBe('pending');
   });
+
+  it('dos aprobaciones concurrentes envían un solo MD', async () => {
+    env = createTestEnv();
+    const approval = env.memory.createDmApproval({
+      targetUserId: 'u4',
+      targetName: 'Dani',
+      content: 'Hola Dani',
+    });
+    const { client, sent } = fakeClient();
+    const first = fakeMessage('sí');
+    const second = fakeMessage('sí');
+    const deps = { client: client as never, memory: env.memory, logger };
+    await Promise.all([
+      handleDmApprovalReply(first.message, deps, ['owner-1']),
+      handleDmApprovalReply(second.message, deps, ['owner-1']),
+    ]);
+    expect(sent).toHaveLength(1);
+    expect(env.memory.getDmApproval(approval.id)?.status).toBe('sent');
+  });
+
+  it('el compare-and-set de la solicitud solo lo gana una aprobación', () => {
+    env = createTestEnv();
+    const approval = env.memory.createDmApproval({
+      targetUserId: 'u5',
+      targetName: 'Eva',
+      content: 'Hola Eva',
+    });
+    expect(env.memory.claimDmApproval(approval.id)).toBe(true);
+    expect(env.memory.claimDmApproval(approval.id)).toBe(false);
+    expect(env.memory.getDmApproval(approval.id)?.status).toBe('sending');
+    // La reserva caduca: un proceso que murió a mitad puede reintentarse.
+    env.db
+      .prepare('UPDATE dm_approvals SET resolved_at = ? WHERE id = ?')
+      .run(Date.now() - 10 * 60_000, approval.id);
+    expect(env.memory.claimDmApproval(approval.id)).toBe(true);
+    expect(env.memory.finalizeDmApproval(approval.id, 'sent', 'owner-1')).toBe(true);
+    expect(env.memory.getDmApproval(approval.id)?.status).toBe('sent');
+  });
 });

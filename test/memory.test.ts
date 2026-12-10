@@ -381,6 +381,104 @@ describe('MemoryStore', () => {
     expect(env.memory.listFacts({ userId: 'u1' })).toHaveLength(0);
   });
 
+  it('deleteUserData con guildId solo borra lo de ese servidor', async () => {
+    env = createTestEnv();
+    env.memory.ensureUser('u1', 'Alex');
+    env.memory.ensureChannel('c1', 'g1', 'general');
+    env.memory.ensureChannel('c2', 'g2', 'general');
+    env.memory.recordMessage({
+      id: 'm1', channelId: 'c1', guildId: 'g1', userId: 'u1', role: 'user', content: 'hola',
+    });
+    env.memory.recordMessage({
+      id: 'm2', channelId: 'c2', guildId: 'g2', userId: 'u1', role: 'user', content: 'hola',
+    });
+    await env.memory.saveFacts('u1', extractFacts('me gustan los gatos'), {
+      scope: 'guild', channelId: 'c1',
+    });
+    await env.memory.saveFacts('u1', extractFacts('me gusta el anime'), {
+      scope: 'guild', channelId: 'c2',
+    });
+    await env.memory.saveFacts('u1', extractFacts('me llamo Alex'), {
+      scope: 'user', messageId: 'm1',
+    });
+    env.memory.saveEpisode({
+      channelId: 'c1', guildId: 'g1', day: '2026-12-01', summary: 'Se habló de gatos.',
+      topics: ['gatos'], messageCount: 3,
+    });
+    env.memory.saveEpisode({
+      channelId: 'c2', guildId: 'g2', day: '2026-12-01', summary: 'Se habló de anime.',
+      topics: ['anime'], messageCount: 3,
+    });
+    env.social.upsertProfile({ userId: 'u1', guildId: 'g1' });
+    env.social.upsertProfile({ userId: 'u1', guildId: 'g2' });
+
+    const result = env.memory.deleteUserData('u1', { guildId: 'g1' });
+    expect(result.messages).toBe(1);
+    expect(result.facts).toBe(2); // el de g1 y el global aprendido en g1
+    expect(result.episodes).toBe(1);
+    expect(env.memory.recentMessages('c1')).toHaveLength(0);
+    expect(env.memory.recentMessages('c2')).toHaveLength(1);
+    expect(env.memory.listFacts({ guildId: 'g2' })).toHaveLength(1);
+    expect(env.memory.listEpisodes({ channelId: 'c1' })).toHaveLength(0);
+    expect(env.memory.listEpisodes({ channelId: 'c2' })).toHaveLength(1);
+    expect(env.memory.getUser('u1')).not.toBeNull();
+  });
+
+  it('recall filtra por guild antes del LIMIT de hechos y episodios', async () => {
+    env = createTestEnv();
+    env.memory.ensureUser('u1', 'Alex');
+    env.memory.ensureUser('u2', 'Bea');
+    env.memory.ensureChannel('c1', 'g1', 'general');
+    env.memory.ensureChannel('c2', 'g2', 'general');
+    for (let index = 0; index < 45; index += 1) {
+      await env.memory.saveFacts('u2', extractFacts(`me gustan los dragones ${index}`), {
+        scope: 'guild',
+        channelId: 'c2',
+      });
+    }
+    await env.memory.saveFacts('u1', extractFacts('me gustan los dragones azules'), {
+      scope: 'guild',
+      channelId: 'c1',
+    });
+    for (let index = 0; index < 20; index += 1) {
+      env.memory.saveEpisode({
+        channelId: `c2-${index}`,
+        guildId: 'g2',
+        day: '2026-12-01',
+        summary: `Resumen ${index} sobre dragones.`,
+        topics: ['dragones'],
+        messageCount: 5,
+      });
+    }
+    env.memory.saveEpisode({
+      channelId: 'c1',
+      guildId: 'g1',
+      day: '2026-12-01',
+      summary: 'Resumen sobre dragones azules.',
+      topics: ['dragones'],
+      messageCount: 5,
+    });
+
+    const result = await env.memory.recall({
+      query: 'dragones',
+      topK: 20,
+      scope: 'guild',
+      guildId: 'g1',
+      channelId: 'c1',
+      userId: 'u1',
+      semantic: false,
+    });
+    const facts = result.hits.filter((hit) => hit.kind === 'fact');
+    expect(facts.some((hit) => hit.text.includes('azules'))).toBe(true);
+    expect(facts.every((hit) => hit.text.includes('azules'))).toBe(true);
+    expect(
+      result.hits.some((hit) => hit.kind === 'episode' && hit.text.includes('azules')),
+    ).toBe(true);
+    expect(
+      result.hits.every((hit) => hit.kind !== 'episode' || hit.text.includes('azules')),
+    ).toBe(true);
+  });
+
   it('crea backups y auditoria', async () => {
     env = createTestEnv();
     env.memory.audit({ actor: 'tester', action: 'test.action', target: 'x' });

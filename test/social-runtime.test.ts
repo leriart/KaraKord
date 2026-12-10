@@ -8,16 +8,21 @@ import { createTestEnv, type TestEnv } from './helpers/env.js';
 let env: TestEnv;
 afterEach(() => env?.cleanup());
 
-function build() {
+function build(options: {
+  client?: Client;
+  onEditedMessage?: (message: unknown, event: unknown) => Promise<void>;
+} = {}) {
   env = createTestEnv();
   const metrics = {
     counter: () => undefined,
   } as unknown as Metrics;
-  const client = {
-    user: { id: 'bot' },
-    channels: { fetch: async () => null },
-    guilds: { cache: new Map() },
-  } as unknown as Client;
+  const client =
+    options.client ??
+    ({
+      user: { id: 'bot' },
+      channels: { fetch: async () => null },
+      guilds: { cache: new Map() },
+    } as unknown as Client);
   const runtime = createSocialRuntime({
     client,
     memory: env.memory,
@@ -26,6 +31,9 @@ function build() {
     logger,
     metrics,
     botId: 'bot',
+    ...(options.onEditedMessage
+      ? { onEditedMessage: options.onEditedMessage as never }
+      : {}),
   });
   return runtime;
 }
@@ -67,6 +75,62 @@ describe('social runtime', () => {
       wasPartial: false,
     });
     expect(env.memory.recentMessages('channel-1')).toHaveLength(0);
+  });
+
+  it('no reprocesa una edición si el mensaje ya está reclamado', async () => {
+    const fetched: string[] = [];
+    let processed = 0;
+    const client = {
+      user: { id: 'bot' },
+      channels: {
+        fetch: async (id: string) => {
+          fetched.push(id);
+          return { messages: { fetch: async () => ({ id: 'm1' }) } };
+        },
+      },
+      guilds: { cache: new Map() },
+    } as unknown as Client;
+    const runtime = build({
+      client,
+      onEditedMessage: async () => {
+        processed += 1;
+      },
+    });
+    env.memory.claimMessage('m1', 'channel-1', 'reply');
+    await runtime.sink.onMessageEdited?.({
+      messageId: 'm1',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      authorId: 'user-1',
+      authorIsBot: false,
+      newContent: 'oye, ¿y el plan?',
+      editedAt: Date.now(),
+      wasPartial: false,
+      addsQuestion: true,
+      addsMention: false,
+      mentionsBot: true,
+      oldContentAvailable: true,
+    } as never);
+    expect(processed).toBe(0);
+    expect(fetched).toHaveLength(0);
+
+    env.memory.releaseClaim('m1');
+    await runtime.sink.onMessageEdited?.({
+      messageId: 'm1',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      authorId: 'user-1',
+      authorIsBot: false,
+      newContent: 'oye, ¿y el plan?',
+      editedAt: Date.now(),
+      wasPartial: false,
+      addsQuestion: true,
+      addsMention: false,
+      mentionsBot: true,
+      oldContentAvailable: true,
+    } as never);
+    expect(processed).toBe(1);
+    expect(fetched).toEqual(['channel-1']);
   });
 
   it('rastrea typing y emite la bienvenida', async () => {

@@ -1,6 +1,7 @@
 import { AttachmentBuilder, type Message } from 'discord.js';
 import type { HandlerDeps } from './messageCreate.js';
 import { PREDICATE_LABEL } from '../memory/facts.js';
+import { clearGuildContextCache } from '../memory/guildContext.js';
 import type { UserProfile } from '../memory/social.js';
 import { truncate } from '../util/text.js';
 
@@ -65,36 +66,42 @@ export function detectSelfServiceRequest(text: string): SelfServiceKind | null {
 }
 
 /**
- * Borra lo que ya estaba guardado de la persona en el ámbito actual usando
- * solo APIs existentes. Después deja el consentimiento explícito en `false`,
- * porque `deleteProfile` elimina el perfil y el valor por defecto volvería a
- * permitir memoria.
+ * Borra lo que ya estaba guardado de la persona con un ámbito coherente:
+ *
+ * - Pedido en un SERVIDOR (`isDM: false`): solo ese servidor. Mensajes de todos
+ *   sus canales (sin tope), hechos de esos canales y los globales aprendidos
+ *   allí, perfil, relación, compromisos, bromas, feedback, iniciativa, estado
+ *   humano y resúmenes de los canales donde participó. No toca otros servidores
+ *   ni los MD.
+ * - Pedido por MD (`isDM: true`): todo, en todas partes. Ese es el «olvídame»
+ *   global.
+ *
+ * Después deja el consentimiento explícito en `false`, porque el perfil se
+ * eliminó y el valor por defecto volvería a permitir memoria.
  */
 export function purgeUserMemory(
   deps: HandlerDeps,
   options: { userId: string; guildId?: string; isDM: boolean; channelId: string },
 ): void {
   const guildKey = options.isDM ? '' : (options.guildId ?? '');
+  const globalScope = options.isDM || !guildKey;
+  deps.memory.deleteUserData(
+    options.userId,
+    globalScope ? {} : { guildId: guildKey },
+  );
   if (deps.social) {
-    if (options.isDM) deps.social.deleteProfile(options.userId);
-    else deps.social.deleteProfile(options.userId, guildKey);
     deps.social.upsertProfile({
       userId: options.userId,
       guildId: guildKey,
       memoryConsent: false,
     });
   }
-  if (options.isDM) deps.bonds?.purgeUser(options.userId);
-  else deps.bonds?.purgeUser(options.userId, guildKey);
-  deps.memory.setUserNotes(options.userId, '');
-  for (const fact of deps.memory.listFacts({ userId: options.userId, limit: 1_000 })) {
-    deps.memory.deleteFact(fact.id, options.userId);
-  }
-  for (const entry of deps.memory.recentMessages(options.channelId, 200)) {
-    if (entry.userId === options.userId && entry.role === 'user') {
-      deps.memory.deleteMessage(entry.id);
-    }
-  }
+  deps.bonds?.purgeUser(options.userId, globalScope ? undefined : guildKey);
+  // Las notas (`users.notes`) son globales: un olvido de servidor no las toca.
+  if (globalScope) deps.memory.setUserNotes(options.userId, '');
+  // El dossier del guild se cachea 5 minutos y podría seguir citando a la
+  // persona; se invalida en todos los ámbitos para no servir datos borrados.
+  clearGuildContextCache();
 }
 
 function factLabel(fact: { predicate: string; object: string; text?: string }): string {
@@ -315,7 +322,9 @@ export async function handleSelfService(
         channelId: message.channelId,
       });
       await message.reply({
-        content: 'Listo, borré lo que tenía guardado sobre ti en este ámbito.',
+        content: isDM
+          ? 'Listo, borré todo lo que tenía guardado sobre ti: mensajes, hechos, perfil y resúmenes, aquí y en todos los servidores.'
+          : 'Listo, borré lo que tenía guardado sobre ti en este servidor: mensajes de todos sus canales, hechos, perfil y resúmenes. Tus conversaciones privadas y lo de otros servidores siguen intactos; si quieres borrarlo todo, pídemelo por MD.',
         allowedMentions: { parse: [] },
       });
       break;

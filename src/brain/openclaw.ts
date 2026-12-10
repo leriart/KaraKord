@@ -1,5 +1,5 @@
 import { logger } from '../logger.js';
-import { KeyedQueue, Semaphore, retry, withTimeout } from '../util/async.js';
+import { AbortError, KeyedQueue, Semaphore, retry, withTimeout } from '../util/async.js';
 import { truncate } from '../util/text.js';
 import {
   BrainError,
@@ -288,6 +288,9 @@ export class OpenClawBrain implements Brain {
           );
           return result;
         } catch (error) {
+          // Un abort del llamador cancela el turno: no es un fallo del
+          // proveedor ni se reintenta.
+          if (request.signal?.aborted) throw new AbortError('gateway');
           const normalized = this.normalizeError(error);
           logger.warn(
             {
@@ -424,6 +427,7 @@ export class OpenClawBrain implements Brain {
         }
       }
     } catch (error) {
+      if (request.signal?.aborted) throw new AbortError('gateway');
       if (text.trim().length > 0) {
         logger.warn({ err: error, sessionKey: request.sessionKey }, 'Stream interrumpido con contenido parcial');
         return {
@@ -513,7 +517,6 @@ export class OpenClawBrain implements Brain {
     if (error instanceof Error) {
       const retryable =
         error.name === 'TimeoutError' ||
-        error.name === 'AbortError' ||
         error.name === 'TypeError' ||
         /fetch failed|ECONNREFUSED|ENOTFOUND|socket/i.test(error.message);
       return new BrainError(error.message, undefined, { retryable });
