@@ -967,11 +967,9 @@ async function main(): Promise<void> {
               (entry) =>
                 entry.role === 'user' && Date.now() - entry.createdAt < 30 * 60_000,
             );
-          const caption = recentRequest
-            ? result.corrections > 0
-              ? 'Corregí el dibujo.'
-              : 'Te hice un dibujo.'
-            : await personaVoice.say({
+          // Siempre en su voz: el texto fijo delataba que no era ella.
+          void recentRequest;
+          const caption = await personaVoice.say({
                 situation:
                   result.corrections > 0
                     ? 'Acabas de terminar de corregir un dibujo y lo entregas.'
@@ -990,6 +988,11 @@ async function main(): Promise<void> {
             if (job.guildId) {
               const channel = await client.channels.fetch(job.channelId).catch(() => null);
               if (channel && 'send' in channel) {
+                // El aviso también se siente escrito: typing y una pausa.
+                if ('sendTyping' in channel) await channel.sendTyping().catch(() => {});
+                await new Promise((resolve) =>
+                  setTimeout(resolve, 500 + Math.min(1400, caption.length * 25)),
+                );
                 sent = await channel.send(payload).catch(() => null);
               }
             } else {
