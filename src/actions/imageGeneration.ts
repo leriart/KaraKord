@@ -203,7 +203,9 @@ export class ImageGenerationService {
       const seen = this.requestKeys.get(requestKey);
       if (seen) {
         const twin = this.jobs.get(seen.jobId);
-        if (twin) {
+        // Solo se reutiliza si el trabajo anterior sigue vivo; si ya terminó
+        // y vuelven a pedir lo mismo, quieren otra versión.
+        if (twin && (twin.status === 'queued' || twin.status === 'running')) {
           this.deps.logger.info(
             { jobId: twin.id, status: twin.status },
             'Encargo de dibujo duplicado: se reutiliza el existente',
@@ -224,8 +226,11 @@ export class ImageGenerationService {
       (item) => item.channelId === input.channelId && this.now() - item.createdAt < DEDUPE_WINDOW_MS,
     );
     // Una orden explícita del owner (comando advanced) nunca se deduplica.
+    // Una corrección o un pedido nuevo con clave propia nunca reutiliza:
+    // el usuario está pidiendo un cambio, no el mismo dibujo.
+    const isCorrection = Boolean(input.correctionOf) || Boolean(requestKey);
     const twin =
-      input.force || wantsAnother
+      input.force || wantsAnother || isCorrection
         ? undefined
         : recent.find(
             (item) => promptSimilarity(normalizePrompt(item.prompt), candidate) >= 0.35,
