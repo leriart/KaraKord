@@ -324,8 +324,8 @@ varía de forma defendible; se puede desactivar todo desde el dashboard.
 
 **Criterio de aceptación:** el bot puede decir "me quedé con que ibas a
 contarme lo de X, ¿cómo salió?" sin inventar; distingue amistad de conocido;
-respeta un "no me escribas por DM"; borrar el perfil elimina también sus
-compromisos y feedback.
+los consentimientos y el borrado se gestionan desde el dashboard; borrar el
+perfil elimina también sus compromisos y feedback.
 
 ### Fase 3 — Iniciativa y vida de comunidad (5-8 días)
 

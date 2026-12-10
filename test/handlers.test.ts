@@ -841,95 +841,6 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(env.social.getRelationship('user-1', 'guild-1')?.interactions).toBeGreaterThan(0);
   });
 
-  it('respeta el consentimiento de DM expresado en lenguaje natural', async () => {
-    const { deps } = await buildDeps(['no deberia'], {}, {
-      decision: { action: 'silent', reason: 'prueba', score: 0.1 },
-    });
-    env.settings.update({ humanity: { relationship: { extraction: true } } });
-    const fake = createFakeMessage({
-      id: 'm-consent',
-      content: 'No me escribas por DM, por favor.',
-    });
-    await handleMessageCreate(fake.message, deps);
-    expect(env.social.getProfile('user-1', 'guild-1')?.dmConsent).toBe(false);
-  });
-
-  it('no guarda el mensaje que revoca la memoria y borra los datos previos del ámbito', async () => {
-    const { deps } = await buildDeps(['no deberia'], {}, {
-      decision: { action: 'silent', reason: 'prueba', score: 0.1 },
-    });
-    env.settings.update({ humanity: { relationship: { extraction: true } } });
-    env.memory.ensureUser('user-1', 'Alex', 'Alex');
-    env.memory.ensureChannel('channel-1', 'guild-1', 'general');
-    env.memory.recordMessage({
-      id: 'old-user',
-      channelId: 'channel-1',
-      guildId: 'guild-1',
-      userId: 'user-1',
-      authorName: 'Alex',
-      role: 'user',
-      content: 'me llamo Alex y me gustan los gatos',
-      createdAt: Date.now() - 60_000,
-    });
-    await env.memory.saveFacts('user-1', extractFacts('me llamo Alex'), {
-      scope: 'guild',
-      channelId: 'channel-1',
-      subjectName: 'Alex',
-    });
-    env.social.upsertProfile({
-      userId: 'user-1',
-      guildId: 'guild-1',
-      interests: ['gatos'],
-      memoryConsent: true,
-    });
-    env.social.upsertRelationship({
-      userId: 'user-1',
-      guildId: 'guild-1',
-      warmth: 0.9,
-      familiarity: 0.8,
-      trust: 0.7,
-      interactions: 5,
-    });
-
-    const fake = createFakeMessage({
-      id: 'm-forget',
-      content: 'KaraKord, no guardes nada de mí, olvida lo que sabes.',
-      mentioned: true,
-    });
-    await handleMessageCreate(fake.message, deps);
-
-    expect(env.memory.recentMessages('channel-1').some((entry) => entry.userId === 'user-1')).toBe(false);
-    expect(env.memory.listFacts({ userId: 'user-1' })).toHaveLength(0);
-    const profile = env.social.getProfile('user-1', 'guild-1');
-    expect(profile?.memoryConsent).toBe(false);
-    expect(profile?.interests).toEqual([]);
-    expect(env.social.getRelationship('user-1', 'guild-1')).toBeNull();
-  });
-
-  it('no vuelve a guardar mensajes ni hechos después de un opt-out', async () => {
-    const { deps } = await buildDeps(['no deberia'], {}, {
-      decision: { action: 'silent', reason: 'prueba', score: 0.1 },
-    });
-    env.settings.update({ humanity: { relationship: { extraction: true } } });
-    const first = createFakeMessage({
-      id: 'm-optout',
-      content: 'KaraKord, no me recuerdes, por favor.',
-      mentioned: true,
-    });
-    await handleMessageCreate(first.message, deps);
-
-    const second = createFakeMessage({
-      id: 'm-after-optout',
-      content: 'Me llamo Alex y me gustan los gatos.',
-    });
-    await handleMessageCreate(second.message, deps);
-
-    expect(env.memory.recentMessages('channel-1')).toHaveLength(0);
-    expect(env.memory.listFacts({ userId: 'user-1' })).toHaveLength(0);
-    expect(env.social.getProfile('user-1', 'guild-1')?.memoryConsent).toBe(false);
-    expect(env.social.getRelationship('user-1', 'guild-1')).toBeNull();
-  });
-
   it('registra feedback cuando el autor continúa después de una respuesta del bot', async () => {
     const { deps } = await buildDeps(['no deberia'], {}, {
       decision: { action: 'silent', reason: 'prueba', score: 0.1 },
@@ -1223,34 +1134,6 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(
       env.memory.listAudit(50).filter((entry) => entry.action === 'privacy.memory_purge'),
     ).toHaveLength(0);
-  });
-
-  it('un «recuerda que…» no dirigido no reactiva la memoria tras un opt-out', async () => {
-    const { deps } = await buildDeps(['no deberia'], {}, {
-      decision: { action: 'silent', reason: 'prueba', score: 0.1 },
-    });
-    const optout = createFakeMessage({
-      id: 'm-new-optout',
-      content: 'KaraKord, no me recuerdes, por favor.',
-      mentioned: true,
-    });
-    await handleMessageCreate(optout.message, deps);
-    expect(env.social.getProfile('user-1', 'guild-1')?.memoryConsent).toBe(false);
-
-    const casual = createFakeMessage({
-      id: 'm-casual-remember',
-      content: 'recuerda que mañana tengo examen',
-    });
-    await handleMessageCreate(casual.message, deps);
-    expect(env.social.getProfile('user-1', 'guild-1')?.memoryConsent).toBe(false);
-
-    const directed = createFakeMessage({
-      id: 'm-directed-remember',
-      content: 'KaraKord, puedes volver a recordar lo mío otra vez.',
-      mentioned: true,
-    });
-    await handleMessageCreate(directed.message, deps);
-    expect(env.social.getProfile('user-1', 'guild-1')?.memoryConsent).toBe(true);
   });
 
   it('no reintenta la respuesta si el primer intento ya ejecutó herramientas', async () => {

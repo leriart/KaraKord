@@ -111,14 +111,14 @@ en `guild_personas`. El nombre global de Discord se puede cambiar desde
   configures embeddings HTTP o un proveedor de IA.
 - `memoryConsent` controla si se guardan perfiles y hechos. `dmConsent` controla
   MD proactivos. `proactiveConsent` controla iniciativas.
-- Frases como “no guardes”, “olvida esto”, “no me escribas por privado” o “no
-  tomes la iniciativa” deben respetarse.
+- Los consentimientos se gestionan **solo desde el dashboard** (Privacidad por
+  persona). El bot ya no interpreta frases como “olvídame” o “no me escribas por
+  privado”: no cambia permisos ni borra datos por lenguaje natural.
 - El contexto de MD no se inyecta en guild ni se lee en voz alta.
 - El dashboard muestra MD en solo lectura para supervisión; no los publiques.
-- El endpoint de borrado de usuario elimina mensajes, hechos, relaciones y el
-  registro de usuario; **no borra el perfil social**. `SocialMemory.deleteProfile`
-  existe pero no está cableado al endpoint: revisa ambas capas si se pide un
-  borrado total.
+- El borrado total desde el dashboard elimina mensajes, hechos, relaciones,
+  compromisos, perfil social (incluidos los consentimientos) y saca a la persona
+  de las listas de acceso.
 
 ## Privacidad en logs y auditoría
 

@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { Metrics } from '../src/observability/metrics.js';
 import { logger } from '../src/logger.js';
-import { memoryRevocationRequested } from '../src/memory/consent.js';
-import { VoiceManager, voiceTurnAllowedInMemory } from '../src/voice/manager.js';
+import { VoiceManager } from '../src/voice/manager.js';
 import { VoiceTimeline } from '../src/voice/timeline.js';
 
 function allowAll() {
@@ -63,61 +62,6 @@ function buildManager(options: {
 }
 
 describe('consentimiento de memoria en voz', () => {
-  it('detecta las mismas revocaciones que el flujo de texto', () => {
-    for (const text of [
-      'no me guardes esto',
-      'no quiero que me recuerdes',
-      'no hace falta que me memorices',
-      'olvídame',
-      'olvida lo que sabes de mí',
-      'borra mis datos',
-      'forget everything',
-    ]) {
-      expect(memoryRevocationRequested(text), text).toBe(true);
-    }
-    for (const text of [
-      '',
-      'guardá esto para después',
-      'no te olvides de comprar pan',
-      'me olvidé las llaves',
-      'borra la pizarra',
-      'olvídalo',
-      'olvida eso, no importa',
-    ]) {
-      expect(memoryRevocationRequested(text), text).toBe(false);
-    }
-  });
-
-  it('retira el consentimiento sin borrar lo ya guardado', () => {
-    const social = {
-      deleteProfile: vi.fn(),
-      upsertProfile: vi.fn(),
-    };
-    const { manager, memory } = buildManager({ social });
-    const session = { guildId: 'g1', channelId: 'c1' };
-    (
-      manager as unknown as {
-        revokeVoiceMemory: (session: unknown, userId: string) => void;
-      }
-    ).revokeVoiceMemory(session, 'u1');
-
-    expect(social.upsertProfile).toHaveBeenCalledWith({
-      userId: 'u1',
-      guildId: 'g1',
-      memoryConsent: false,
-    });
-    expect(social.deleteProfile).not.toHaveBeenCalled();
-    expect(memory.deleteFact).not.toHaveBeenCalled();
-    expect(memory.deleteMessage).not.toHaveBeenCalled();
-    expect(memory.audit).toHaveBeenCalled();
-  });
-
-  it('no persiste un turno revocado o sin consentimiento', () => {
-    expect(voiceTurnAllowedInMemory({ revoked: false, canRemember: true })).toBe(true);
-    expect(voiceTurnAllowedInMemory({ revoked: true, canRemember: true })).toBe(false);
-    expect(voiceTurnAllowedInMemory({ revoked: false, canRemember: false })).toBe(false);
-  });
-
   it('no inyecta hechos ni perfil de quien no consintió en el contexto de llamada', () => {
     const social = {
       canRemember: vi.fn(() => false),
@@ -313,12 +257,11 @@ describe('consentimiento de memoria en voz', () => {
         manager as unknown as {
           persistVoiceTurn: (session: unknown, turn: unknown) => {
             canRemember: boolean;
-            memoryRevoked: boolean;
           };
         }
       ).persistVoiceTurn(session, turn('me llamo Ana'));
 
-      expect(result).toEqual({ canRemember: true, memoryRevoked: false });
+      expect(result).toEqual({ canRemember: true });
       expect(recordTurn).toHaveBeenCalledTimes(1);
       expect(memory.recordMessage).toHaveBeenCalledTimes(1);
       expect(memory.indexText).toHaveBeenCalledWith(
@@ -337,12 +280,11 @@ describe('consentimiento de memoria en voz', () => {
         manager as unknown as {
           persistVoiceTurn: (session: unknown, turn: unknown) => {
             canRemember: boolean;
-            memoryRevoked: boolean;
           };
         }
       ).persistVoiceTurn(session, turn('me llamo Ana'));
 
-      expect(result).toEqual({ canRemember: false, memoryRevoked: false });
+      expect(result).toEqual({ canRemember: false });
       // La timeline de la llamada sí se mantiene para seguir el contexto.
       expect(recordTurn).toHaveBeenCalledTimes(1);
       expect(memory.recordMessage).not.toHaveBeenCalled();
@@ -350,7 +292,7 @@ describe('consentimiento de memoria en voz', () => {
       expect(memory.saveFacts).not.toHaveBeenCalled();
     });
 
-    it('la revocación retira el consentimiento y no guarda el turno', () => {
+    it('una frase de olvido ya no revoca nada: el consentimiento va por el dashboard', () => {
       const social = { canRemember: vi.fn(() => true), upsertProfile: vi.fn() };
       const { manager, memory } = buildManager({ social });
       const { session, recordTurn } = voiceSession();
@@ -358,21 +300,14 @@ describe('consentimiento de memoria en voz', () => {
         manager as unknown as {
           persistVoiceTurn: (session: unknown, turn: unknown) => {
             canRemember: boolean;
-            memoryRevoked: boolean;
           };
         }
       ).persistVoiceTurn(session, turn('no me guardes esto'));
 
-      expect(result).toEqual({ canRemember: false, memoryRevoked: true });
-      expect(social.upsertProfile).toHaveBeenCalledWith({
-        userId: 'u1',
-        guildId: 'g1',
-        memoryConsent: false,
-      });
-      expect(recordTurn).not.toHaveBeenCalled();
-      expect(memory.recordMessage).not.toHaveBeenCalled();
-      expect(memory.indexText).not.toHaveBeenCalled();
-      expect(memory.saveFacts).not.toHaveBeenCalled();
+      expect(result).toEqual({ canRemember: true });
+      expect(social.upsertProfile).not.toHaveBeenCalled();
+      expect(recordTurn).toHaveBeenCalledTimes(1);
+      expect(memory.recordMessage).toHaveBeenCalledTimes(1);
     });
   });
 

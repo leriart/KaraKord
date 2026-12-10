@@ -36,6 +36,7 @@ import type { SummaryService } from '../memory/summaries.js';
 import { JobsRepo } from '../scheduler/jobs.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import { BondMemory } from '../memory/bonds.js';
+import { SocialMemory } from '../memory/social.js';
 import { DashboardAuth, type DashboardSession } from './auth.js';
 import { registerProviderRoutes, parseBaseUrl } from './providers.js';
 import {
@@ -1279,6 +1280,9 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     if (!params.success) return reply.code(400).send({ error: 'Id invalido' });
     const result = deps.memory.deleteUserData(params.data.id);
     new BondMemory(deps.db).purgeUser(params.data.id);
+    // El perfil social (consentimientos, notas, relación) también entra en el
+    // borrado: sin esto el consentimiento quedaba vivo tras un borrado total.
+    new SocialMemory(deps.db).deleteProfile(params.data.id);
     // El borrado de memoria no debe dejar a la persona en listas de acceso.
     const access = deps.settings.get().access;
     const dmWhitelist = access.dmWhitelist.filter((id) => id !== params.data.id);

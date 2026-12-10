@@ -39,7 +39,6 @@ import { buildPersonalContext } from '../memory/personalContext.js';
 import { extractFacts } from '../memory/facts.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import type { SocialMemory } from '../memory/social.js';
-import { memoryRevocationRequested } from '../memory/consent.js';
 import type { HumanStateService } from '../human/state.js';
 import type { CostService } from '../observability/cost.js';
 import type { Metrics } from '../observability/metrics.js';
@@ -169,16 +168,6 @@ export function transcriptLogPreview(
   return text ? text.slice(0, 120) : undefined;
 }
 
-/**
- * Decisión pura: un turno de voz solo se persiste si no pidió el olvido y la
- * persona consintió memoria. La timeline en vivo no depende de esto.
- */
-export function voiceTurnAllowedInMemory(input: {
-  revoked: boolean;
-  canRemember: boolean;
-}): boolean {
-  return !input.revoked && input.canRemember;
-}
 /**
  * Variantes que el STT suele devolver de un nombre. Se derivan del nombre
  * configurado en vez de estar fijas, para que sirvan a cualquier identidad.
@@ -2138,32 +2127,20 @@ export class VoiceManager {
       addressed: boolean;
       kind: string;
     },
-  ): { canRemember: boolean; memoryRevoked: boolean } {
-    // «No me guardes» también aplica a la voz: se retira el consentimiento y
-    // este turno no entra ni a memoria ni a hechos.
-    const memoryRevoked = memoryRevocationRequested(turn.query);
-    if (memoryRevoked) this.revokeVoiceMemory(session, turn.userId);
-    // Sin consentimiento tampoco se persiste la transcripción; la timeline en
-    // memoria sirve solo para seguir esta llamada.
-    const canRemember = voiceTurnAllowedInMemory({
-      revoked: memoryRevoked,
-      canRemember:
-        !this.deps.social ||
-        this.deps.social.canRemember(turn.userId, session.guildId),
+  ): { canRemember: boolean } {
+    const canRemember =
+      !this.deps.social || this.deps.social.canRemember(turn.userId, session.guildId);
+    session.timeline.recordTurn({
+      id: turn.turnId,
+      speakerId: turn.userId,
+      speakerName: turn.authorName,
+      text: turn.text,
+      startedAt: turn.startedAt,
+      endedAt: turn.endedAt,
+      addressed: turn.addressed,
+      kind: turn.kind,
     });
-    if (!memoryRevoked) {
-      session.timeline.recordTurn({
-        id: turn.turnId,
-        speakerId: turn.userId,
-        speakerName: turn.authorName,
-        text: turn.text,
-        startedAt: turn.startedAt,
-        endedAt: turn.endedAt,
-        addressed: turn.addressed,
-        kind: turn.kind,
-      });
-    }
-    if (!canRemember) return { canRemember, memoryRevoked };
+    if (!canRemember) return { canRemember };
     this.deps.memory.recordMessage({
       id: turn.turnId,
       channelId: session.channelId,
@@ -2201,7 +2178,7 @@ export class VoiceManager {
           );
       }
     }
-    return { canRemember, memoryRevoked };
+    return { canRemember };
   }
 
   private async processUtterance(
@@ -3139,33 +3116,6 @@ export class VoiceManager {
       this.resetSilenceTimer(session);
       await rm(wavPath, { force: true }).catch(() => undefined);
     }
-  }
-
-  /**
-   * Replica en voz la revocación del flujo de texto: borra perfil, notas,
-   * hechos y mensajes previos del usuario y deja el consentimiento en falso.
-   * La dependencia de `bonds` no existe en voz; se purga lo que sí está
-   * disponible sin inventar APIs.
-   */
-  private revokeVoiceMemory(session: VoiceSession, userId: string): void {
-    const guildId = session.guildId;
-    // Una transcripción puede equivocarse: en voz solo se deja de guardar. El
-    // borrado de lo ya guardado es irreversible y se pide por texto o MD.
-    try {
-      this.deps.social?.upsertProfile({ userId, guildId, memoryConsent: false });
-    } catch (error) {
-      this.deps.logger.warn(
-        { err: error, guildId, userId },
-        'No se pudo registrar la revocación de memoria pedida en voz',
-      );
-    }
-    this.deps.memory.audit({
-      actor: this.deps.settings.get().identity.name,
-      action: 'voice.memory_revoked',
-      target: guildId,
-      detail: { userId },
-    });
-    this.deps.logger.info({ guildId, userId }, 'Consentimiento de memoria revocado por voz');
   }
 
   /** Humanos presentes en el canal de voz de la sesión, resolubles en caché. */

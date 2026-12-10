@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { estimateDueAt, extractCommitments, extractConsentHints, extractProfileHints } from '../src/human/signals.js';
+import { estimateDueAt, extractCommitments, extractProfileHints } from '../src/human/signals.js';
 
 const NOW = Date.UTC(2026, 11, 4, 12, 0, 0); // viernes 4 de diciembre de 2026
 
@@ -118,37 +118,5 @@ describe('señales sociales', () => {
   it('ignora mensajes sin señales', () => {
     expect(extractProfileHints('hola, todo bien?')).toEqual({});
     expect(extractCommitments('jajaja', NOW)).toEqual([]);
-  });
-
-  it('detecta consentimiento explícito y su revocación', () => {
-    expect(extractConsentHints('Puedes escribirme por privado cuando quieras.')).toEqual({
-      dmConsent: true,
-    });
-    expect(extractConsentHints('No me escribas por DM, por favor.')).toEqual({ dmConsent: false });
-    expect(extractConsentHints('Puedes tomar la iniciativa y hablarme tú.')).toEqual({
-      proactiveConsent: true,
-    });
-    expect(extractConsentHints('No guardes nada de mí.')).toEqual({ memoryConsent: false });
-    expect(extractConsentHints('Olvídame, borra mis datos.')).toEqual({ memoryConsent: false });
-    expect(extractConsentHints('No me recuerdes.')).toEqual({ memoryConsent: false });
-    expect(extractConsentHints('Puedes recordarme.')).toEqual({ memoryConsent: true });
-    expect(extractConsentHints('Puedes guardar lo que te digo.')).toEqual({
-      memoryConsent: true,
-    });
-    expect(extractConsentHints('Sí, recuérdame.')).toEqual({ memoryConsent: true });
-    expect(extractConsentHints('Guarda mis datos, porfa.')).toEqual({ memoryConsent: true });
-  });
-
-  it('no confunde hablar de sus cosas con dar permiso de memoria', () => {
-    for (const text of [
-      'Recuerda que mañana tengo examen.',
-      'Recuerda esto: el sábado hay partido.',
-      'Olvida eso, no importa.',
-      'No importa, olvídalo.',
-      'Puedes recordarme mañana a las 9 la cita.',
-      'No guardes esto que te digo.',
-    ]) {
-      expect(extractConsentHints(text), text).toEqual({});
-    }
   });
 });

@@ -27,13 +27,6 @@ export interface CommitmentHint {
   followUpAt?: number;
 }
 
-export interface ConsentHints {
-  dmConsent?: boolean;
-  proactiveConsent?: boolean;
-  memoryConsent?: boolean;
-  voiceConsent?: boolean;
-}
-
 const MONTHS: Record<string, number> = {
   enero: 1,
   febrero: 2,
@@ -129,66 +122,6 @@ const RELATIVE_TIME = /\ben\s+(\d{1,4})\s+(minutos?|horas?|días?|dias?|semanas?
 
 /** Un "al rato" suelto también es una charla que queda pendiente. */
 const SOFT_DELAY = /^(?:al rato|al ratito|ahorita|lueguito|luego|después|mas tarde|más tarde)[.!…]*$/i;
-
-const CONSENT_PATTERNS: Array<{ pattern: RegExp; key: keyof ConsentHints; value: boolean }> = [
-  {
-    pattern: /\bno me (?:escribas|mandes|env[ií]es)[^.\n]{0,40}\b(?:dm|privado|mensaje directo)\b/i,
-    key: 'dmConsent',
-    value: false,
-  },
-  {
-    pattern: /\b(?:puedes|pod[eé]s) (?:escribirme|mandarme|enviarme)[^.\n]{0,40}\b(?:dm|privado|mensaje directo)\b/i,
-    key: 'dmConsent',
-    value: true,
-  },
-  {
-    pattern: /\bno (?:tomes|tengas) (?:la )?iniciativa\b|\bno me (?:hables|escribas) sin que te hable\b/i,
-    key: 'proactiveConsent',
-    value: false,
-  },
-  {
-    pattern: /\b(?:puedes|pod[eé]s) (?:tomar|tener) (?:la )?iniciativa\b|\b(?:háblame|hablame) tú(?![a-záéíóúñ0-9_])/i,
-    key: 'proactiveConsent',
-    value: true,
-  },
-  {
-    // Revocación explícita sobre la memoria que el bot guarda de la persona.
-    // «olvida esto» / «olvida lo que dije» no revocan el consentimiento: son
-    // peticiones sobre un dato concreto.
-    pattern:
-      /\bno\s+me\s+(?:guardes|recuerdes|memorices)\b|\bno\s+(?:quiero|hace\s+falta)\s+que\s+(?:me\s+)?(?:guardes|recuerdes|memorices)\b|\bno\s+(?:guardes|recuerdes|memorices)\s+(?:nada\s+)?(?:de|sobre)\s+m[ií](?![\p{L}\p{N}_])|\b(?:olv[ií]dame|forget\s+me)\b|\bolv[ií]da\s+(?:todo\s+)?(?:lo\s+que\s+(?:sabes|recuerdas)\s+de\s+m[ií](?![\p{L}\p{N}_])|lo\s+m[ií]o|mis\s+datos)(?![\p{L}\p{N}_])|\bborra(?:r)?\s+(?:todo\s+)?(?:lo\s+que\s+sabes\s+de\s+m[ií](?![\p{L}\p{N}_])|mis\s+datos)(?![\p{L}\p{N}_])/iu,
-    key: 'memoryConsent',
-    value: false,
-  },
-  {
-    // Opt-in solo con fórmulas sobre la memoria del bot. «Recuerda que mañana
-    // tengo examen» es hablar de sus cosas, no dar permiso de memoria.
-    pattern:
-      /\b(?:puedes|pod[eé]s)\s+(?:volver\s+a\s+)?recordarme(?:\s+lo\s+que\s+(?:hablamos|te\s+cuento|te\s+digo))?\s*[.!]*$|\b(?:puedes|pod[eé]s)\s+(?:volver\s+a\s+)?recordar\s+lo\s+m[ií]o\b|\b(?:puedes|pod[eé]s)\s+guardar\s+(?:lo\s+que\s+te\s+digo|mis\s+datos|(?:cosas|datos)\s+(?:de|sobre)\s+m[ií])(?![a-záéíóúñ0-9_])|\bguarda\s+mis\s+datos\b|\bs[ií]\s*,?\s+(?:recuérdame|recuerdame)\b|\bvuelve\s+a\s+recordar\s+lo\s+m[ií]o\b/i,
-    key: 'memoryConsent',
-    value: true,
-  },
-  {
-    pattern: /\b(?:puedes|pod[eé]s) (?:hablar|unirte)[^.\n]{0,30}\b(?:voz|llamada)\b/i,
-    key: 'voiceConsent',
-    value: true,
-  },
-  {
-    pattern: /\bno (?:entres|un[ií]te)[^.\n]{0,30}\b(?:voz|llamada)\b/i,
-    key: 'voiceConsent',
-    value: false,
-  },
-];
-
-export function extractConsentHints(text: string): ConsentHints {
-  const clean = normalizeText(text);
-  if (!clean) return {};
-  const hints: ConsentHints = {};
-  for (const entry of CONSENT_PATTERNS) {
-    if (entry.pattern.test(clean)) hints[entry.key] = entry.value;
-  }
-  return hints;
-}
 
 export function extractProfileHints(text: string): ProfileHints {
   const clean = normalizeText(text);

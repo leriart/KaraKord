@@ -9,7 +9,6 @@ import {
 } from '../filter/participation.js';
 import { formatParticipationHistory, summarizeChannelActivity } from '../filter/conversation.js';
 import { analyzeConversationDynamics } from '../filter/dynamics.js';
-import { memoryRevocationRequested } from '../memory/consent.js';
 import { enrichMessage } from '../actions/attachments.js';
 import { describeMentions, mentionAudience } from '../actions/mentions.js';
 import { referenceContext } from '../actions/reference.js';
@@ -45,7 +44,7 @@ import {
   type ExtractedFact,
   type FactPredicate,
 } from '../memory/facts.js';
-import { extractCommitments, extractConsentHints, extractProfileHints } from '../human/signals.js';
+import { extractCommitments, extractProfileHints } from '../human/signals.js';
 import { collectImageParts } from '../actions/vision.js';
 import { describeReferenceAppearance } from '../actions/imagePrompt.js';
 import { relationshipDelta } from '../human/feedback.js';
@@ -61,11 +60,6 @@ import type { SettingsService } from '../settings/service.js';
 import type { Logger } from '../logger.js';
 import type { ResponseOptions, ResponseService } from '../actions/responder.js';
 import { handleDmApprovalReply } from './dmApproval.js';
-import {
-  detectSelfServiceRequest,
-  handleSelfService,
-  purgeUserMemory,
-} from './selfService.js';
 import type { AgentService } from '../agent/service.js';
 import type { ReminderService } from '../scheduler/reminders.js';
 import { inspectMessage } from '../actions/moderation.js';
@@ -203,20 +197,6 @@ function channelPolicy(record: { policy: ChannelPolicy }): ChannelPolicy {
   return record.policy;
 }
 
-
-/**
- * Solo las peticiones dirigidas al bot cambian consentimiento o borran datos.
- * Un «recuerda que…» o un «olvídate» suelto en el canal no es una orden.
- */
-function isDirectedToBot(
-  message: Message,
-  deps: HandlerDeps,
-  personaName: string,
-  replyToBot: boolean,
-): boolean {
-  if (!message.inGuild()) return true;
-  return replyToBot || isMentioned(message, deps.client, personaName);
-}
 
 function sanitizeHistoryEntries<T extends { content: string }>(entries: T[]): T[] {
   return entries.map((entry) => {
@@ -802,54 +782,11 @@ export async function handleMessageCreate(
   // olvido no debe quedar guardado ni generar hechos, perfil o relación. Solo
   // cuenta el texto que escribió la persona: un embed, un reenviado, una
   // descripción de enlace o una transcripción son contenido de terceros.
+  // El consentimiento se gestiona solo desde el dashboard (Privacidad por
+  // persona). El bot ya no interpreta frases para cambiarlo ni para borrar.
   const consentGuildKey = guildId ?? '';
-  const rawConsent = extractConsentHints(message.content ?? '');
-  const revocationRequested =
-    memoryRevocationRequested(message.content ?? '') || rawConsent.memoryConsent === false;
-  const consentPersonaName = guildId
-    ? deps.memory.getGuildPersona(guildId)?.name ?? settings.identity.name
-    : settings.identity.name;
-  const consentDirected =
-    revocationRequested || Object.keys(rawConsent).length > 0
-      ? isDirectedToBot(
-          message,
-          deps,
-          consentPersonaName,
-          await isReplyToBot(message, deps.client),
-        )
-      : false;
-  let memoryRevoked = revocationRequested && consentDirected;
-  if (memoryRevoked) {
-    purgeUserMemory(deps, {
-      userId: message.author.id,
-      guildId,
-      isDM,
-      channelId: message.channelId,
-    });
-    deps.memory.audit({
-      actor: settings.identity.name,
-      action: 'privacy.memory_purge',
-      target: message.author.id,
-      detail: {
-        channelId: message.channelId,
-        guildId,
-        isDM,
-        source: 'inline-explicit',
-      },
-    });
-    deps.logger.info(
-      { userId: message.author.id, channelId: message.channelId, isDM },
-      'Consentimiento de memoria revocado; se borraron datos previos del ámbito',
-    );
-  } else if (consentDirected && deps.social && Object.keys(rawConsent).length > 0) {
-    deps.social.upsertProfile({
-      userId: message.author.id,
-      guildId: consentGuildKey,
-      ...rawConsent,
-    });
-  }
   const canRememberEarly =
-    !memoryRevoked && (!deps.social || deps.social.canRemember(message.author.id, consentGuildKey));
+    !deps.social || deps.social.canRemember(message.author.id, consentGuildKey);
 
   if (canRememberEarly) {
     deps.memory.ensureUser(message.author.id, message.author.username, message.author.displayName);
@@ -880,20 +817,6 @@ export async function handleMessageCreate(
     });
     if (!isNew && !options.force) {
       deps.logger.debug({ messageId: message.id }, 'Mensaje ya procesado; se ignora duplicado');
-      return;
-    }
-  }
-
-  // Autoservicio de privacidad: la persona puede consultar, exportar, olvidar
-  // o cambiar sus consentimientos hablando con el bot. Solo cuenta si va
-  // dirigido al bot (MD, mención o su nombre).
-  const selfService = detectSelfServiceRequest(message.content);
-  if (selfService) {
-    const selfServicePersona = guildId
-      ? deps.memory.getGuildPersona(guildId)?.name ?? settings.identity.name
-      : settings.identity.name;
-    if (isDM || isMentioned(message, deps.client, selfServicePersona)) {
-      await handleSelfService(message, deps, settings, selfService);
       return;
     }
   }
@@ -1150,37 +1073,7 @@ export async function handleMessageCreate(
 
   const guildKey = guildId ?? '';
   const social = deps.social;
-  if (social && !memoryRevoked) {
-    // Mismo criterio que arriba: solo texto escrito por el autor y solo si va
-    // dirigido al bot. El enriquecido (embeds, enlaces, reenvíos) no decide
-    // consentimiento.
-    const consent = rawConsent;
-    if (consent.memoryConsent === false && consentDirected) {
-      memoryRevoked = true;
-      purgeUserMemory(deps, {
-        userId: message.author.id,
-        guildId,
-        isDM,
-        channelId: message.channelId,
-      });
-      deps.memory.audit({
-        actor: settings.identity.name,
-        action: 'privacy.memory_purge',
-        target: message.author.id,
-        detail: {
-          channelId: message.channelId,
-          guildId,
-          isDM,
-          source: 'inline-explicit',
-        },
-      });
-    } else if (consentDirected && Object.keys(consent).length > 0) {
-      social.upsertProfile({ userId: message.author.id, guildId: guildKey, ...consent });
-    }
-  }
-  const memoryAllowed = social
-    ? !memoryRevoked && social.canRemember(message.author.id, guildKey)
-    : !memoryRevoked;
+  const memoryAllowed = social ? social.canRemember(message.author.id, guildKey) : true;
   if (
     social &&
     memoryAllowed &&
@@ -1776,7 +1669,7 @@ export async function handleMessageCreate(
       // pueda reintentar el turno en vez de perder el mensaje.
       deps.memory.releaseClaim(message.id);
     }
-    if (!memoryRevoked && settings.agent.enabled && deps.agent) {
+    if (memoryAllowed && settings.agent.enabled && deps.agent) {
       void deps.agent
         .run({
           type: 'after_reply',
@@ -2007,7 +1900,7 @@ export async function handleMessageCreate(
                   : 'text',
       sent: outcome.sent ? 'true' : 'false',
     });
-    if (!memoryRevoked && outcome.sent && settings.agent.enabled && deps.agent) {
+    if (memoryAllowed && outcome.sent && settings.agent.enabled && deps.agent) {
       void deps.agent
         .run({
           type: 'after_reply',

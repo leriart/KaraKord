@@ -12,6 +12,15 @@ Versión actual en `package.json`: `0.3.0`. No hay etiquetas de versión del
 proyecto; las entradas de esta sección se reconstruyeron del historial de git
 entre 2026-12-05 y 2026-12-09.
 
+### Cambiado
+
+- La privacidad se gestiona solo desde el dashboard (Privacidad por persona):
+  el bot ya no reconoce frases como «¿qué sabes de mí?», «exporta mis datos»,
+  «olvídame», «no me escribas por privado», «no me hables por iniciativa»,
+  «deja de escribirme», «puedes escribirme por privado» o «puedes recordarme».
+  El borrado total desde el panel elimina también el perfil social y los
+  consentimientos.
+
 ### Añadido
 
 - Versión pública con bot de Discord, memoria SQLite, participación contextual,
