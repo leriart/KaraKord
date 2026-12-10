@@ -4127,7 +4127,16 @@ export class AgentService implements AgentToolPort {
         }
         const id = stringArg(args.imageId) ?? stringArg(args.id);
         if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta el id del dibujo' };
-        const record = await this.deps.image.findImage(id);
+        let record = await this.deps.image.findImage(id);
+        if (!record) {
+          // A veces llega un id parcial o el de la imagen en vez del del registro:
+          // se busca en la galería por coincidencia antes de rendirse.
+          const gallery = await this.deps.image.gallery(80);
+          record =
+            gallery.find((entry) => entry.id === id) ??
+            gallery.find((entry) => entry.id.includes(id)) ??
+            gallery.find((entry) => id.includes(entry.id));
+        }
         if (!record) {
           return { kind: 'write', sent: false, ok: false, error: 'no encontré ese dibujo; usa my_drawings para ver los ids' };
         }

@@ -713,6 +713,34 @@ export class ResponseService {
       systemMessage.content +=
         '\nEl usuario adjuntó una o más imágenes en este turno y las estás viendo. Úsalas como contexto: descríbelas, respóndelas o coméntalas cuando aporte; no digas que no puedes ver imágenes.';
     }
+    // Si el turno pregunta por sus propios dibujos, se consultan antes de
+    // generar la respuesta: así no inventa ni encarga uno nuevo.
+    if (
+      this.deps.tools &&
+      nativeTools.some((tool) => tool.function.name === 'my_drawings') &&
+      /\b(?:dibuj\w*|im[aá]gen(?:es)?\s+(?:que\s+)?(?:hiciste|has\s+hecho)|tus\s+dibujos|que\s+(?:has\s+)?dibujad\w*)\b/iu.test(
+        message.content ?? '',
+      )
+    ) {
+      try {
+        const outcome = await this.deps.tools.executeTool('my_drawings', { limit: 25 }, {
+          type: 'after_reply',
+          channelId,
+          ...(guildId ? { guildId } : {}),
+          userId: authorId,
+          goal: message.content ?? '',
+        });
+        const drawings = (outcome as { value?: { drawings?: unknown[] } }).value?.drawings ?? [];
+        if (systemMessage && drawings.length > 0) {
+          systemMessage.content +=
+            '\nTus dibujos guardados (lista real; no supongas otros):\n' +
+            JSON.stringify(drawings) +
+            '\nResponde con esta lista. Para enviar uno usa send_image con su id. No encargues un dibujo nuevo si solo te preguntan por los que ya tienes.';
+        }
+      } catch (error) {
+        this.deps.logger.debug({ err: error }, 'No se pudieron consultar los dibujos propios');
+      }
+    }
     if (systemMessage && recentImageNote) {
       systemMessage.content += '\n' + recentImageNote;
     }
