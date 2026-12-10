@@ -66,7 +66,8 @@ y en el panel.
   persona o relación.
 - Memoria aislada por servidor. Los hechos globales requieren consentimiento; el
   contexto privado de los MD no se expone en canales.
-- Autoservicio de privacidad: consultar, exportar y borrar lo guardado.
+- El control de privacidad (consentimiento, exportación y borrado) vive en el
+  dashboard, por persona.
 - Resúmenes diarios por canal, consolidación de hechos duplicados y retención
   configurable.
 
@@ -299,22 +300,16 @@ La memoria se puede desactivar por persona. Los mensajes directos proactivos y
 la iniciativa requieren autorización; el consentimiento se evalúa antes de
 escribir memoria, antes de un MD proactivo y antes de una iniciativa.
 
-Frases que el código reconoce cuando van dirigidas al bot:
+**Todo se gestiona desde el dashboard**, en *Privacidad por persona*:
 
-| Petición | Efecto |
-| --- | --- |
-| «¿Qué sabes de mí?» | Responde un resumen en el canal e intenta mandar el detalle por MD. |
-| «Exporta mis datos» | Envía un archivo JSON con hechos, perfil y compromisos por MD. |
-| «Olvídame» | Borra lo guardado. En un servidor, solo ese servidor; por MD, todo. |
-| «No me escribas por privado» | Revoca el consentimiento de MD. |
-| «No me hables por iniciativa» | Revoca la iniciativa. |
-| «Deja de escribirme» | Revoca MD e iniciativa. |
-| «Puedes escribirme por privado» | Autoriza MD e iniciativa. |
-| «Puedes recordarme» | Activa la memoria para esa persona. |
+- Interruptores de **memoria**, **mensajes directos** e **iniciativa**.
+- **Exportar datos**: descarga un JSON con perfil, hechos, compromisos y relaciones.
+- **Borrar todos sus datos**: elimina mensajes, hechos, relaciones, compromisos,
+  perfil social y consentimientos, y saca a la persona de las listas de acceso.
 
-Un «olvídame» en un servidor no toca otros servidores ni los MD; para borrar
-todo hay que pedirlo por mensaje directo. El borrado también deja el
-consentimiento de memoria en `false` para ese ámbito.
+El bot **no** cambia permisos ni borra datos por frases: «olvídame», «no me
+escribas por privado» o «puedes recordarme» son conversación normal. Si alguien
+pide algo así, hay que hacerlo desde el panel.
 
 ### Políticas de canal y acceso
 
@@ -486,7 +481,7 @@ Módulos de `src/`:
 | `community/` | Actividades del servidor. |
 | `dashboard/` | API Fastify, autenticación, operaciones y proveedores. |
 | `filter/` | Juez de participación, dinámica de conversación e historial. |
-| `handlers/` | Mensajes, ráfagas, eventos sociales, MD y autoservicio de privacidad. |
+| `handlers/` | Mensajes, ráfagas, eventos sociales, MD y flujo de conversación. |
 | `human/` | Ritmo, percepción, ánimo, iniciativa, vínculos y estado humano. |
 | `memory/` | SQLite, hechos, episodios, relaciones, notas y consentimiento. |
 | `observability/` | Salud, métricas, coste y backups. |
