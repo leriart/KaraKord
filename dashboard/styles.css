@@ -4335,3 +4335,18 @@ textarea.tall {
 .readonly-notice {
   margin-bottom: 16px;
 }
+
+/* Burbujas del chat de MD: legibles en PC y en móvil */
+.dm-messages { display: flex; flex-direction: column; gap: 10px; max-height: min(62vh, 640px); overflow-y: auto; padding-right: 4px; }
+.dm-msg { max-width: min(78%, 680px); border-radius: 14px; padding: 10px 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.dm-msg.bot { align-self: flex-start; background: var(--surface-2, #1c2333); }
+.dm-msg.human { align-self: flex-end; background: var(--accent-soft, #21324a); }
+.dm-msg-meta { font-size: 0.72rem; opacity: 0.65; margin-bottom: 4px; }
+.dm-msg-text { white-space: pre-wrap; font-size: 0.95rem; }
+.dm-bubble-media { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; opacity: 0.85; margin-bottom: 4px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,0.07); }
+@media (max-width: 720px) {
+  .dm-msg { max-width: 92%; padding: 9px 11px; }
+  .dm-msg-text { font-size: 0.93rem; }
+  .dm-messages { max-height: 58vh; gap: 8px; }
+  .dm-thread-head { flex-direction: column; align-items: flex-start; gap: 8px; }
+}

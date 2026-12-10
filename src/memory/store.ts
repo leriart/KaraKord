@@ -1185,6 +1185,23 @@ export class MemoryStore {
     );
   }
 
+  /** Asegura que un canal DM exista en la tabla channels (para listar chats). */
+  ensureDmChannel(channelId: string, name?: string): void {
+    try {
+      const now = Date.now();
+      const row = this.db.prepare('SELECT 1 AS ok FROM channels WHERE id = ?').get(channelId);
+      if (row) {
+        this.db.prepare('UPDATE channels SET updated_at = ? WHERE id = ?').run(now, channelId);
+        return;
+      }
+      this.db
+        .prepare('INSERT INTO channels(id, name, policy, updated_at) VALUES (?, ?, ?, ?)')
+        .run(channelId, name ?? null, 'normal', now);
+    } catch {
+      // El registro del canal es cosmético: nunca debe romper un envío.
+    }
+  }
+
   // ------------------------------------------------------------------ aliases
 
   /** Guarda alias de una persona ("también le dicen X"). Devuelve la lista final. */

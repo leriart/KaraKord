@@ -564,6 +564,26 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     return collectPresence(guild, { limit: 20 });
   });
 
+/**
+ * Separa la etiqueta interna del mensaje para que el panel muestre el contenido
+ * real: una nota de voz, un dibujo o un texto normal.
+ */
+function describeMessageContent(content: string): {
+  kind: 'text' | 'voice' | 'image' | 'poll';
+  body: string;
+  label?: string;
+} {
+  const voice = /^\[nota de voz(?: por MD para ([^\]]+))?\]\s*([\s\S]*)$/i.exec(content);
+  if (voice) {
+    return { kind: 'voice', body: voice[2] ?? '', label: voice[1] ? `Nota de voz para ${voice[1]}` : 'Nota de voz' };
+  }
+  const drawing = /^\[Envié un dibujo:\s*([\s\S]*)\]$/.exec(content) ?? /^\[dibujo:\s*([\s\S]*)\]$/i.exec(content);
+  if (drawing) return { kind: 'image', body: drawing[1] ?? '', label: 'Dibujo' };
+  const poll = /^\[Encuesta\]\s*([\s\S]*)$/.exec(content);
+  if (poll) return { kind: 'poll', body: poll[1] ?? '', label: 'Encuesta' };
+  return { kind: 'text', body: content };
+}
+
   // -------------------------------------------------------------- gallery
   app.get('/api/gallery', async (request, reply) => {
     const session = requireAuth(request, reply, auth);
@@ -1856,7 +1876,15 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
       .safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: 'channelId invalido' });
     const messages = deps.memory.dmTranscript(params.data.channelId, 500);
-    return { channelId: params.data.channelId, messages };
+    // Estos mensajes se ven en el panel tal cual: se anota si son nota de voz,
+    // imagen de la galería o texto, para no mostrar las etiquetas internas.
+    return {
+      channelId: params.data.channelId,
+      messages: messages.map((message) => ({
+        ...message,
+        ...(describeMessageContent(message.content ?? '')),
+      })),
+    };
   });
 
   app.post('/api/dms/allow', async (request, reply) => {

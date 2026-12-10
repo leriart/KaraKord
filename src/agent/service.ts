@@ -4409,6 +4409,10 @@ export class AgentService implements AgentToolPort {
               flags: MessageFlags.IsVoiceMessage,
               allowedMentions: { parse: [] },
             } as never);
+            this.deps.memory.ensureDmChannel(
+              sent.channelId,
+              dmTarget.globalName ?? dmTarget.displayName ?? dmTarget.username,
+            );
             this.deps.memory.recordMessage({
               id: sent.id,
               channelId: sent.channelId,
@@ -5408,6 +5412,7 @@ export class AgentService implements AgentToolPort {
         content: truncate(text, MAX_AGENT_TEXT),
         allowedMentions: { parse: [] },
       });
+      this.deps.memory.ensureDmChannel(sent.channelId, user.username);
       this.deps.memory.recordMessage({
         id: sent.id,
         channelId: sent.channelId,

@@ -2905,10 +2905,21 @@ async function loadDmThread(channelId, options = {}) {
             : ''}
     </div>
     <div class="dm-messages">
-      ${messages.map((message) => `<div class="dm-msg ${message.role === 'assistant' ? 'bot' : 'human'}">
+      ${messages.map((message) => {
+        const kind = message.kind ?? 'text';
+        const body = message.body ?? message.content ?? '';
+        const item = kind === 'voice'
+          ? `<div class="dm-bubble-media"><span class="dm-voice-icon">🎙️</span><span>${esc(message.label || 'Nota de voz')}</span></div><div class="dm-msg-text">${esc(body)}</div>`
+          : kind === 'image'
+            ? `<div class="dm-bubble-media"><span>🖼️</span><span>${esc(message.label || 'Dibujo')}</span></div><div class="dm-msg-text">${esc(body)}</div>`
+            : kind === 'poll'
+              ? `<div class="dm-bubble-media"><span>📊</span><span>${esc(message.label || 'Encuesta')}</span></div><div class="dm-msg-text">${esc(body)}</div>`
+              : `<div class="dm-msg-text">${esc(body)}</div>`;
+        return `<div class="dm-msg ${message.role === 'assistant' ? 'bot' : 'human'} dm-${esc(kind)}">
         <div class="dm-msg-meta">${esc(message.role === 'assistant' ? (state.identityName ?? 'Bot') : message.authorName || 'Persona')} · ${fmtTime(message.createdAt)}</div>
-        <div class="dm-msg-text">${esc(message.content)}</div>
-      </div>`).join('') || '<div class="empty">Sin mensajes guardados.</div>'}
+        ${item}
+      </div>`;
+      }).join('') || '<div class="empty">Sin mensajes guardados.</div>'}
     </div>`;
   const messagesBox = box.querySelector('.dm-messages');
   if (messagesBox) {
