@@ -2,211 +2,167 @@
   <img src="docs/assets/banner.png" alt="KaraKord" width="100%">
 </p>
 
-<h1 align="center">KaraKord</h1>
+# KaraKord
 
-<p align="center"><strong>Una persona digital para Discord.</strong> Bot autocontenido en Node.js y TypeScript, con memoria real, voz, visión, herramientas de agente y un dashboard completo para operarlo sin tocar archivos.</p>
+KaraKord es un bot de Discord autocontenido escrito en Node.js y TypeScript, con
+persistencia en SQLite y un panel local servido con Fastify. Lee el contexto del
+servidor, decide si intervenir, recuerda a las personas con consentimiento,
+ejecuta herramientas, participa en voz y genera imágenes. Está pensado para
+correr 24/7 en un VPS pequeño y para que cada operador defina su propia
+identidad, personalidad y límites.
 
-<p align="center">
-  <a href="https://github.com/leriart/KaraKord/actions"><img src="https://github.com/leriart/KaraKord/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-22%2B-339933?logo=node.js&logoColor=white" alt="Node 22+"></a>
-  <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white" alt="TypeScript"></a>
-  <a href="https://discord.js.org"><img src="https://img.shields.io/badge/discord.js-v14-5865f2?logo=discord.js&logoColor=white" alt="discord.js"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="License MIT"></a>
-  <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-policy-7c5cff" alt="Security policy"></a>
-</p>
+El repositorio no incluye una persona fija ni datos de una instalación concreta:
+la identidad, el tono, los límites y los recuerdos se definen en la configuración
+y en el panel.
 
-> **Standalone.** No incluye una persona fija ni datos de una instalación concreta.
-> Tú defines la identidad, la personalidad, los límites y los recuerdos.
-
----
+`Node.js 22 o superior` | `Licencia MIT` | `Versión 0.3.0`
 
 ## Contenido
 
-- [Qué es](#qué-es)
-- [Capacidades](#capacidades)
-- [Cómo se comporta](#cómo-se-comporta)
-- [Memoria](#memoria)
-- [Herramientas del agente](#herramientas-del-agente)
-- [Dashboard](#dashboard)
+- [Características](#características)
+- [Requisitos](#requisitos)
 - [Inicio rápido](#inicio-rápido)
 - [Configuración](#configuración)
-- [Despliegue](#despliegue)
-- [Seguridad y privacidad](#seguridad-y-privacidad)
+- [Uso](#uso)
+- [Herramientas del agente](#herramientas-del-agente)
 - [Arquitectura](#arquitectura)
-- [Scripts](#scripts)
-- [Calidad y pruebas](#calidad-y-pruebas)
-- [Problemas frecuentes](#problemas-frecuentes)
-- [Contribuir](#contribuir)
+- [Panel de control](#panel-de-control)
+- [Despliegue](#despliegue)
+- [Desarrollo y pruebas](#desarrollo-y-pruebas)
+- [Seguridad y privacidad](#seguridad-y-privacidad)
+- [Limitaciones conocidas](#limitaciones-conocidas)
 - [Licencia](#licencia)
 
----
+## Características
 
-## Qué es
+### Conversación y participación
 
-KaraKord es un bot de Discord que se comporta como **una persona más del servidor**, no como un bot de comandos. Lee el contexto, decide si intervenir, recuerda a la gente, reacciona, manda notas de voz, entiende imágenes y puede retomar una conversación por iniciativa propia.
+- Responde a menciones, respuestas y mensajes directos permitidos; también puede
+  intervenir sin mención si el juez de participación lo considera útil.
+- Agrupa ráfagas del mismo autor, espera un silencio breve y cancela respuestas
+  obsoletas cuando llega un mensaje nuevo.
+- Aplica cooldowns, máximo de respuestas por hora, horario silencioso,
+  presupuesto diario y política por canal: `social`, `on-topic` u `off`.
+- Elige entre responder, reaccionar o callar, y puede acompañar con stickers,
+  GIFs, memes o notas de voz.
+- Separa el modelo que decide (juez) del que redacta (respuesta). Ambos son
+  configurables y pueden usar conexiones distintas.
+- Detecta el idioma dominante entre español e inglés y adapta la respuesta.
 
-Está pensado para correr 24/7 en un VPS pequeño:
+### Medios y comunidad
 
-- **Un solo proceso Node + SQLite.** Sin Postgres, Redis ni colas externas.
-- **Dashboard incluido.** Configuración, memoria, presencia, auditoría y playground.
-- **Multi-proveedor de IA.** DeepSeek, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Moonshot, MiniMax, Mistral, Ollama y cualquier endpoint compatible con OpenAI.
-- **Memoria real.** Personas, hechos, relaciones, compromisos, episodios, notas y búsqueda híbrida.
-- **Seguro por defecto.** Dashboard en loopback, secretos cifrados, CSRF, 2FA y allowlists.
+- Lee imágenes, stickers, emojis personalizados y GIFs; convierte animaciones al
+  primer frame cuando hay `ffmpeg`.
+- Busca GIFs en la biblioteca local u Openverse y memes en memegen.link o
+  plantillas locales. Tenor es opcional con clave.
+- Crea hilos, encuestas, pins, reenvíos e invitaciones cuando los permisos y los
+  ajustes lo permiten.
 
-## Capacidades
+### Memoria
 
-| Área | Qué hace |
-| --- | --- |
-| Conversación | Responde, cita solo cuando aporta contexto, reacciona, usa emojis, stickers, GIFs, memes y notas de voz. |
-| Participación | No necesita que la mencionen: un juez de IA decide si aporta, con cooldowns, horario, presupuesto y anti-repetición. |
-| Mensajes seguidos | Agrupa ráfagas de la misma persona, cancela respuestas obsoletas y evita bucles con emojis o stickers sueltos. |
-| Idioma | Detecta el idioma dominante del canal (ES/EN) y responde en él; una canción o cita en otro idioma no cambia la conversación. |
-| Humanidad | Ritmo variable, pausas de lectura, mensajes cortos, autocorrección ocasional, estilo adaptado al autor y clima conversacional. |
-| Ánimo | Estado de ánimo persistente por servidor (valencia, energía, irritación) que decae con el tiempo y matiza el tono. |
-| Agente | Busca memoria, personas, notas y mensajes del servidor; recuerda, envía mensajes o DMs, menciona, reacciona, crea encuestas e hilos, manda medios, entra a voz y programa seguimientos. |
-| Presencia | Ve quién está conectado, su estado, estado personalizado y actividad; ve quién está en cada canal de voz. |
-| Visión | Ve imágenes, stickers, emojis personalizados y GIFs; convierte animaciones al primer frame cuando hace falta. |
-| Medios | GIFs locales u Openverse sin API key, memes con memegen.link o plantillas locales. |
-| Memoria | Perfiles, hechos con confianza y caducidad, relaciones, compromisos, episodios, notas y recall híbrido. |
-| Voz | TTS Piper/Edge/ElevenLabs/Supertonic/HTTP, STT whisper.cpp/HTTP/Sherpa-Vosk streaming, respuesta incremental mientras genera, llamadas multi-hablante con timestamps y turnos, barge-in con margen, prosodia emocional, puente MD→VC, música local, soundboard y resumen de llamadas. |
-| Comunidad | Hilos, encuestas nativas, pins, reenvíos e invitaciones. |
-| Dashboard | Resumen, servidores, conexiones, modelos, identidad, humanidad, agente, acceso, canales, memoria, voz, seguridad, logs y playground. |
+- SQLite en modo WAL con FTS5: mensajes, hechos con confianza y caducidad,
+  perfiles, relaciones, compromisos, episodios, notas y vínculos sociales.
+- Recall híbrido con búsqueda por texto, embeddings opcionales y expansión por
+  persona o relación.
+- Memoria aislada por servidor. Los hechos globales requieren consentimiento; el
+  contexto privado de los MD no se expone en canales.
+- Autoservicio de privacidad: consultar, exportar y borrar lo guardado.
+- Resúmenes diarios por canal, consolidación de hechos duplicados y retención
+  configurable.
 
-## Cómo se comporta
+### Agente y herramientas
 
-- **No responde por inercia.** Un juez de participación decide si el mensaje invita a hablar; si no, calla.
-- **Puede responder sin mención** cuando el contexto lo justifica, con umbrales y cooldowns para no dominar el canal.
-- **Agrupa mensajes seguidos.** Espera un silencio breve; si la persona sigue escribiendo, extiende la espera y fusiona el turno.
-- **Se retracta.** Si llega otro mensaje mientras genera, cancela la petición y responde al grupo completo.
-- **Adapta el estilo.** Ajusta longitud y registro al autor, sin imitarlo de forma burda.
-- **Lee el clima.** Distingue conversación distendida, cálida, tensa o seria y ajusta el tono.
-- **Se autocorrige.** Ocasionalmente revisa el mensaje ya enviado y corrige errores claros de ortografía, repetición o tono.
-- **En llamada de voz** prioriza responder hablando, con frases cortas y sin ensayos.
-- **Puede pedir permiso.** Si necesita autorización para algo delicado, escribe al owner por DM y espera respuesta.
+- Function calling nativo cuando el proveedor lo soporta, con un formato JSON de
+  respaldo cuando no.
+- Las herramientas de lectura y de acción también están disponibles mientras
+  redacta una respuesta, no solo después.
+- Consulta memoria e historial, mira el servidor, envía mensajes y MD, reacciona,
+  crea encuestas e hilos, programa seguimientos, entra a voz y entrega medios.
+- Límites configurables de pasos, acciones por hora, mensajes por ejecución, DM,
+  medios, voz y búsqueda web.
+- Las acciones delicadas pueden requerir aprobación del owner.
 
-## Memoria
+### Vida interior y estado humano
 
-KaraKord no guarda un historial plano: construye varios niveles de contexto.
+- Estado persistente por servidor: energía, disponibilidad, foco por canal,
+  pensamientos pendientes, reflexiones y ánimo.
+- Ritmo de respuesta configurable: pausas de lectura, typing, ráfagas, doble
+  mensaje y autocorrección ocasional.
+- Ánimo persistente por servidor, con valencia y activación que decaen con el
+  tiempo y matizan el tono.
+- Vínculos sociales: bromas internas, apodos, rituales, opiniones propias y
+  actividades del servidor.
+- El modelo consulta y actualiza ese estado con herramientas; no hay una
+  personalidad fija en el código.
+- Los recuerdos emocionales, límites y reparaciones tienen saliencia y caducidad.
 
-| Nivel | Contenido |
-| --- | --- |
-| Mensajes | Todo mensaje de texto, voz o DM se guarda e indexa. |
-| Hechos | Preferencias, nombres, cumpleaños, gustos, disgustos, trabajo, mascotas y notas, con confianza y caducidad. |
-| Personas | Perfil consentido, relación, confianza, calidez, energía, compromisos y bromas internas. |
-| Episodios | Resúmenes diarios por canal y resúmenes de llamadas de voz. |
-| Continuidad | Resúmenes de otros canales del mismo servidor donde habló el autor. |
-| Global | Hechos estables de una persona compartidos entre servidores, con consentimiento. |
-| Notas | Recuerdos heredados de una etapa anterior, buscables por relevancia. |
-| Contexto privado | Historial de MD del autor, solo para conversaciones privadas. |
+### Voz
 
-El recall combina búsqueda por texto, embeddings y relaciones. La memoria está aislada por servidor salvo los hechos globales y las notas heredadas.
+- TTS con Piper, Edge, ElevenLabs, Supertonic, HTTP compatible con OpenAI y
+  Abacus; STT con whisper.cpp, HTTP, Abacus, ElevenLabs y streaming con
+  Sherpa o Vosk.
+- Entrada y salida de canales de voz con barge-in, turnos, respuesta por frases
+  y detección de fin de turno.
+- Música local desde `data/music`, soundboard del servidor y puente de mensajes
+  directos al canal de voz.
+- Desactivada por defecto. Requiere `ffmpeg` y los binarios o servicios que se
+  elijan.
 
-## Herramientas del agente
+### Imágenes
 
-El agente usa **function calling nativo** cuando el proveedor lo soporta: el modelo llama a las herramientas, recibe el resultado real y recién después responde. Si el proveedor no expone herramientas, cae a un formato JSON de respaldo. Las herramientas de lectura y de acción también están disponibles **mientras redacta la respuesta**, no solo después.
+- Generación asíncrona con un proveedor remoto compatible o con un ComfyUI
+  local.
+- Referencias visuales, corrección por identificador, entrega por canal o por MD
+  y galería en el panel.
+- Permisos de solicitud configurables por rol (`owner`, `admins`, `members`) y
+  límite diario para quien no es owner.
+- Desactivada por defecto.
 
-| Herramienta | Uso |
-| --- | --- |
-| `look_around` | Ver miembros conectados, estado, estado personalizado, actividad y canales de voz. |
-| `list_voice` | Ver quién está en cada canal de voz. |
-| `ask_owner` | Pedir permiso o autorización al owner por DM. |
-| `search_memory` | Buscar recuerdos, hechos y episodios. |
-| `search_notes` | Buscar recuerdos heredados y anécdotas. |
-| `search_server` | Buscar mensajes, miembros, canales y roles del servidor. |
-| `get_person` | Ver perfil, relación y hechos de una persona. |
-| `remember` | Guardar intereses, límites, notas o compromisos con consentimiento. |
-| `send_message` | Enviar a un canal o por DM; permite mencionar a alguien. |
-| `send_voice_note` | Generar y enviar una nota de voz real al chat de texto o por MD a una persona autorizada. |
-| `schedule_intent` | Programar un seguimiento en el momento que el agente elija. |
-| `react` | Reaccionar con un emoji. |
-| `create_poll` | Crear una encuesta nativa. |
-| `create_thread` | Abrir un hilo. |
-| `send_media` | Enviar un sticker, GIF o meme. |
-| `join_voice` | Entrar a un canal de voz. |
-| `read_link` | Leer un enlace y devolver título, descripción y extracto. |
-| `roll_dice` | Tirar dados, por ejemplo `2d6+1`. |
-| `pick_option` | Elegir una opción al azar. |
-| `set_persona` | Cambiar nombre, apodo, tono o personalidad solo en el servidor actual, solo para admins. |
+### Panel de control
 
-### Vida interior
+- Fastify más una SPA sin bundler, con diseño Material 3 y tema claro, oscuro o
+  automático.
+- Secciones para resumen, actividad, servidores, tareas, conexiones, modelos,
+  identidad, humanidad, galería, acceso, privacidad, MDs, canales, memoria,
+  capacidades, voz, seguridad, sistema, logs, playground, auditoría y usuarios.
+- Autenticación con scrypt, sesiones opacas, roles `owner`, `admin` y `viewer`,
+  CSRF, 2FA TOTP, allowlist de IPs y rate limit.
+- Vista previa con datos falsos, sin token de Discord ni base real.
 
-Además de las herramientas de Discord, el agente tiene un estado humano persistente que consulta y actualiza con herramientas, no con reglas fijas:
+### Operación
 
-| Herramienta | Uso |
-| --- | --- |
-| `get_human_state` | Ver energía, disponibilidad, foco actual, recuerdos salientes y pensamientos pendientes. |
-| `set_focus` | Guardar el tema, participantes y preguntas abiertas del canal. |
-| `remember_moment` / `recall_moments` | Guardar y recuperar momentos emocionales, intereses, bromas, límites o promesas. |
-| `note_thought` / `list_thoughts` | Anotar algo que le recordó a alguien y compartirlo después con un motivo. |
-| `set_energy` | Ajustar su energía y disponibilidad después de una charla o un descanso. |
-| `group_snapshot` | Ver quién participa, qué se dijo y qué quedó pendiente cuando hay varias personas. |
-| `save_reflection` / `get_human_report` | Autoevaluarse y ajustar su forma de conversar. |
-| `repair_moment` | Registrar una incomodidad y repararla sin insistir. |
-| `voice_backchannel` | Acompañar en llamada con un «mmm», «claro», una risa o un suspiro. |
+- Un solo proceso Node y una base SQLite local; no requiere Postgres, Redis ni
+  colas externas.
+- Tareas persistentes: recordatorios, seguimientos, resúmenes diarios, rotación
+  de presencia y mantenimiento.
+- Healthchecks, métricas Prometheus, coste por tokens y backups desde el panel o
+  por script.
+- Migraciones de SQLite automáticas al arrancar, con copia previa.
 
-### Vida propia y comunidad
+## Requisitos
 
-| Herramienta | Uso |
-| --- | --- |
-| `read_channel` / `get_message` / `who_is` / `server_info` / `list_events` | Enterarse de lo que pasa en el servidor como cualquier miembro. |
-| `edit_own_message` / `delete_own_message` | Corregir o retirar un mensaje propio. |
-| `set_reminder` / `list_commitments` / `complete_commitment` | Recordatorios y pendientes. |
-| `remember_bond` / `recall_bonds` / `forget_bond` | Bromas internas, apodos y momentos compartidos. |
-| `get_opinion` / `set_opinion` / `get_mood` | Posturas propias en temas ligeros y ánimo del momento. |
-| `note_life_event` | Diario de cosas que hizo de verdad. |
-| `start_activity` / `update_activity` / `list_activities` / `close_activity` | Juegos, retos y planes del servidor. |
-
-Límites: no inventa una vida humana y reconoce que es un bot si se lo preguntan; no fija postura en política, religión, salud, dinero, temas legales ni sobre personas concretas; el ánimo solo matiza el tono; lo dicho por MD no sale en canales, y «olvídame» borra también los vínculos.
-
-## Dashboard
-
-El panel incluye:
-
-- **Resumen:** salud, latencia, coste, actividad y decisiones recientes.
-- **Servidores:** todos los guilds, miembros, actividad y accesos.
-- **Presencia:** quién está conectado, estado, actividad y quién está en voz.
-- **Conexiones y modelos:** proveedor, endpoint, modelo, parámetros y catálogo.
-- **Identidad y humanidad:** nombre, tono, prompt, ritmo, iniciativa, relación, acciones, voz y divulgación.
-- **Agente:** autonomía, pasos, acciones por hora, DMs, medios y notas de voz, voz, lectura de enlaces y presencia.
-- **Acceso y canales:** allowlists, DMs y política de participación por canal.
-- **Memoria:** hechos, personas, episodios, notas y búsqueda.
-- **Voz:** TTS, STT, llamadas y música.
-- **Seguridad, logs, auditoría y playground.**
-- **Sistema:** versión, runtime, estadísticas de la base y copias de seguridad desde el panel.
-
-La interfaz usa un sistema de diseño **Material 3** con:
-
-- Tema claro, oscuro y automático según el sistema, con preferencia persistida.
-- Paletas de acento seleccionables (cian, violeta, esmeralda, ámbar y rosa).
-- Command palette con `Ctrl/Cmd + K`, navegación por teclado, foco visible y `prefers-reduced-motion`.
-- Diseño responsive para móvil, escritorio, 4K y 8K, con capas de UI coherentes.
-- Cabeceras CSP, COOP/CORP, cookies `HttpOnly`/`SameSite=Strict`, CSRF, 2FA y rate limiting.
-
-El dashboard escucha en `127.0.0.1:8787` por defecto. No lo expongas a Internet sin TLS y proxy inverso.
-
-Para revisar la interfaz sin token de Discord ni base de producción:
-
-```bash
-npm run dashboard:preview
-```
-
-Las convenciones para agentes y colaboradores están en [`AGENTS.md`](AGENTS.md) y [`docs/agents/`](docs/agents/).
+- Node.js 22 o superior (campo `engines` de `package.json`).
+- npm y el `package-lock.json` del repositorio.
+- Una aplicación de Discord con bot y token.
+- El intent **Message Content** habilitado en Discord Developer Portal. Es
+  imprescindible para leer el contenido de los mensajes.
+- Opcional: **Server Members Intent** para eventos de miembros y **Presence
+  Intent** para estados y actividades. Se activan en el portal y con
+  `KARAKORD_MEMBER_EVENTS=true` o `KARAKORD_PRESENCE_EVENTS=true`.
+- Un proveedor de IA compatible con uno de estos protocolos: gateway OpenClaw,
+  API OpenAI-compatible (`/v1/chat/completions`) o API de Anthropic
+  (`/v1/messages`).
+- Para voz: `ffmpeg` y `ffprobe`. Para voz local, además, Piper, whisper.cpp,
+  Sherpa o Vosk según el proveedor elegido.
+- Para imágenes locales: un servidor ComfyUI accesible.
+- Para búsqueda web: una instancia SearXNG con API JSON o el puente DuckDuckGo.
+- Linux es el entorno de despliegue documentado (systemd y Docker). Node.js
+  puede ejecutarse en otras plataformas, pero las guías del repositorio son para
+  Linux.
 
 ## Inicio rápido
 
-### 1. Requisitos
-
-- Node.js 22 o superior.
-- Un bot de Discord con **Message Content Intent**.
-- Opcional: **Server Members Intent** para caché de miembros y **Presence Intent** para estados y actividades.
-
-### 2. Crea la aplicación
-
-1. Crea una aplicación en el Developer Portal.
-2. En `Bot`, habilita los intents que vayas a usar.
-3. Copia el token y el Application ID.
-
-### 3. Instala
+### 1. Clonar e instalar
 
 ```bash
 git clone https://github.com/leriart/KaraKord.git
@@ -215,62 +171,388 @@ npm ci
 cp .env.example .env
 ```
 
-Edita `.env` con el token, el client ID y una contraseña de dashboard.
+### 2. Configurar `.env`
 
-### 4. Arranca
+Como mínimo:
+
+```env
+DISCORD_TOKEN=<token>
+DISCORD_CLIENT_ID=<client-id>
+DASHBOARD_PASSWORD=<contraseña-larga-y-única>
+```
+
+El token de Discord y la API key de IA también se pueden guardar cifrados desde
+el panel. `DASHBOARD_PASSWORD` es obligatoria la primera vez que arranca el
+dashboard, porque crea el usuario owner.
+
+La conexión de IA tiene valores iniciales en `.env`; después se puede cambiar en
+**Conexiones** y **Modelos** del panel.
+
+### 3. Arrancar
+
+Desarrollo con recarga:
+
+```bash
+npm run dev
+```
+
+Producción:
 
 ```bash
 npm run build
 npm start
 ```
 
-Abre `http://127.0.0.1:8787`, entra con la contraseña del dashboard y configura identidad, proveedor de IA, canales y acceso.
+El panel queda en `http://127.0.0.1:8787`. Entra con la contraseña del dashboard
+y configura identidad, proveedor de IA, canales y acceso.
 
-### 5. Invita el bot
+### 4. Invitar el bot
+
+Sustituye `<client-id>` por el Application ID:
 
 ```text
-https://discord.com/oauth2/authorize?client_id=TU_CLIENT_ID&permissions=8&scope=bot%20applications.commands
+https://discord.com/oauth2/authorize?client_id=<client-id>&permissions=8&scope=bot
 ```
 
-No hay slash commands: la interacción es conversacional.
+El permiso de administrador simplifica la puesta en marcha. Si prefieres permisos
+mínimos, concédelos según las funciones que vayas a usar: leer y enviar
+mensajes, adjuntar archivos, añadir reacciones, gestionar hilos, crear encuestas,
+conectar y hablar en voz.
+
+KaraKord no registra slash commands: la interacción es conversacional. Si vienes
+de una versión anterior, `npm run unregister` limpia los comandos antiguos.
 
 ## Configuración
 
-Toda la configuración vive en `.env` y en el dashboard. Las claves principales:
+La configuración combina `.env` y el panel. [`.env.example`](.env.example)
+reúne las variables más usadas con comentarios; el esquema completo está en
+`src/config.ts`. La identidad del bot se define con `BOT_NAME`,
+`BOT_SYSTEM_PROMPT_FILE` y la sección **Identidad** del panel.
 
-| Grupo | Variables |
+| Variable | Valor por defecto | Uso |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | sin valor | Token del bot. También puede guardarse cifrado desde el panel. |
+| `DISCORD_CLIENT_ID` | sin valor | Application ID; necesario para invitar al bot. |
+| `DISCORD_GUILD_ID` | sin valor | Guild de desarrollo; se añade a la whitelist. |
+| `KARAKORD_MEMBER_EVENTS` | `false` | Eventos de miembros. Requiere el intent en el portal. |
+| `KARAKORD_PRESENCE_EVENTS` | `false` | Estados y actividades. Requiere el intent en el portal. |
+| `KARAKORD_GUILD_POLICY` | derivado | `whitelist` si hay lista de guilds; si no, `all`. |
+| `KARAKORD_GUILD_WHITELIST` | vacío | IDs de servidores permitidos, separados por coma. |
+| `KARAKORD_DM_POLICY` | `whitelist` | `whitelist`, `all` u `off`. |
+| `KARAKORD_OWNER_IDS` | vacío | IDs con permisos de owner. |
+| `KARAKORD_ADMIN_IDS` | vacío | IDs con permisos de administración. |
+| `AI_PROVIDER` | `openclaw` | `openclaw`, `openai-compatible` o `anthropic`. |
+| `AI_BASE_URL` | `KARAKORD_GATEWAY_URL` | Endpoint del proveedor de IA. |
+| `AI_MODEL` | `openclaw/default` | Modelo inicial. |
+| `AI_API_KEY` | sin valor | Clave del proveedor. Puede guardarse cifrada en el panel. |
+| `KARAKORD_GATEWAY_URL` | `http://127.0.0.1:18789` | Base URL de respaldo para OpenClaw. |
+| `KARAKORD_MEMORY_PATH` | `./data/karakord.db` | Archivo SQLite. |
+| `KARAKORD_SECRET_KEY` | sin valor | Clave AES-256-GCM. Si falta, se genera `KARAKORD_SECRET_FILE`. |
+| `KARAKORD_SECRET_FILE` | `./data/secret.key` | Archivo de clave con permisos `0600`. |
+| `DASHBOARD_ENABLED` | `true` | Activa el panel. |
+| `DASHBOARD_HOST` | `127.0.0.1` | Interfaz donde escucha. |
+| `DASHBOARD_PORT` | `8787` | Puerto del panel. |
+| `DASHBOARD_PASSWORD` | sin valor | Contraseña inicial del owner. |
+| `KARAKORD_TIMEZONE` | `UTC` | Zona horaria de horarios, resúmenes y recordatorios. |
+| `KARAKORD_QUIET_HOURS` | vacío | Horario silencioso para respuestas no dirigidas. |
+| `KARAKORD_REPLY_COOLDOWN_MS` | `90000` | Cooldown entre respuestas. |
+| `KARAKORD_DAILY_BUDGET_CENTS` | `200` | Presupuesto diario en centavos de USD. |
+| `KARAKORD_VOICE_ENABLED` | `false` | Activa la voz. |
+| `KARAKORD_TTS_PROVIDER` | `none` | Proveedor de texto a voz. |
+| `KARAKORD_STT_PROVIDER` | `none` | Proveedor de voz a texto. |
+
+### Precedencia entre entorno y panel
+
+1. `src/config.ts` valida `.env` y produce la configuración de arranque.
+2. El panel guarda los ajustes runtime en la tabla `settings` de SQLite.
+3. Si un valor existe en la base, gana sobre el valor equivalente de `.env`.
+4. Si un campo no está en la base, se usa el valor derivado de `.env`.
+5. **Restablecer ajustes** en el panel borra el documento runtime y vuelve a los
+   valores de `.env`.
+
+Los secretos guardados desde el panel viven cifrados en la tabla `secrets`; si
+no hay secreto, se usa la variable de entorno correspondiente. Algunas variables
+son solo de arranque y requieren reiniciar: `DASHBOARD_*`,
+`KARAKORD_MEMORY_PATH`, `KARAKORD_BACKUP_*`, `KARAKORD_EMBEDDINGS_*`,
+`KARAKORD_SECRET_*`, las del proveedor de TTS/STT y las del worker de imágenes.
+Cambiar el token de Discord también requiere reiniciar el proceso.
+
+El detalle del esquema y las migraciones está en
+[`docs/agents/settings.md`](docs/agents/settings.md).
+
+## Uso
+
+### Cómo hablarle
+
+- Menciónalo, responde a uno de sus mensajes o escríbele por MD si la política de
+  DMs lo permite.
+- En canales `social` puede participar sin mención. En canales `on-topic` el
+  umbral es más alto. En canales `off` se ignoran los mensajes.
+- La **pausa global** del panel hace que escuche y recuerde, pero no responda,
+  reaccione ni tome iniciativa. Solo el owner recibe respuesta por MD.
+- No hay comandos con barra: los pedidos se hacen en lenguaje natural, por
+  ejemplo un recordatorio, una encuesta, un hilo, un reenvío o una nota de voz.
+
+### Consentimiento y privacidad
+
+La memoria se puede desactivar por persona. Los mensajes directos proactivos y
+la iniciativa requieren autorización; el consentimiento se evalúa antes de
+escribir memoria, antes de un MD proactivo y antes de una iniciativa.
+
+Frases que el código reconoce cuando van dirigidas al bot:
+
+| Petición | Efecto |
 | --- | --- |
-| Discord | `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_GUILD_ID` |
-| Intents | `KARAKORD_MEMBER_EVENTS`, `KARAKORD_PRESENCE_EVENTS` |
-| IA | `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`, `AI_MAX_TOKENS`, `AI_TEMPERATURE` |
-| Gateway | `KARAKORD_GATEWAY_URL` |
-| Acceso | `KARAKORD_GUILD_POLICY`, `KARAKORD_GUILD_WHITELIST`, `KARAKORD_DM_POLICY`, `KARAKORD_OWNER_IDS`, `KARAKORD_ADMIN_IDS` |
-| Participación | `KARAKORD_REPLY_COOLDOWN_MS`, `KARAKORD_CHIME_COOLDOWN_MS`, `KARAKORD_QUIET_HOURS`, `KARAKORD_HISTORY_WINDOW` |
-| Memoria | `KARAKORD_MEMORY_PATH`, `KARAKORD_RECALL_TOP_K`, `KARAKORD_EMBEDDINGS_URL`, `KARAKORD_EMBEDDINGS_MODEL` |
-| Voz | `KARAKORD_VOICE_ENABLED`, `KARAKORD_TTS_PROVIDER`, `KARAKORD_TTS_VOICE`, `KARAKORD_STT_PROVIDER` |
-| Dashboard | `DASHBOARD_ENABLED`, `DASHBOARD_HOST`, `DASHBOARD_PORT`, `DASHBOARD_PASSWORD` |
+| «¿Qué sabes de mí?» | Responde un resumen en el canal e intenta mandar el detalle por MD. |
+| «Exporta mis datos» | Envía un archivo JSON con hechos, perfil y compromisos por MD. |
+| «Olvídame» | Borra lo guardado. En un servidor, solo ese servidor; por MD, todo. |
+| «No me escribas por privado» | Revoca el consentimiento de MD. |
+| «No me hables por iniciativa» | Revoca la iniciativa. |
+| «Deja de escribirme» | Revoca MD e iniciativa. |
+| «Puedes escribirme por privado» | Autoriza MD e iniciativa. |
+| «Puedes recordarme» | Activa la memoria para esa persona. |
 
-Consulta `.env.example` para la lista completa y los valores por defecto.
+Un «olvídame» en un servidor no toca otros servidores ni los MD; para borrar
+todo hay que pedirlo por mensaje directo. El borrado también deja el
+consentimiento de memoria en `false` para ese ámbito.
 
-### Un modelo para cada tarea
+### Políticas de canal y acceso
 
-En la pestaña **Modelos** del dashboard se conectan proveedores (DeepSeek, OpenAI, Anthropic, Google, xAI, Mistral, Groq, OpenRouter, Abacus.AI, Together, Fireworks, Cerebras, Perplexity, Cohere, Moonshot, MiniMax, Z.ai, Alibaba, NVIDIA, Hugging Face, Azure OpenAI, Ollama, LM Studio, OpenClaw y GitHub Copilot) y se asigna un modelo a cada tarea: conversar, decidir si participa, agente, ver imágenes, voz, resúmenes, extraer recuerdos y generar imágenes. Una tarea sin modelo asignado hereda la conexión principal.
+- `social`: participación más libre, pensada para charla general.
+- `on-topic`: umbral más alto; el bot interviene cuando aporta.
+- `off`: no responde en ese canal.
+- Las allowlists de guilds y DMs se aplican antes de gastar IA. Owners y admins
+  son la excepción para DMs.
 
-GitHub Copilot se conecta con un código de dispositivo y usa la suscripción personal del owner. No es una API pública para bots: GitHub podría considerarlo fuera de sus términos. También puede generar imágenes (`gpt-image-2.5-flare`, en vista previa): se cobra aparte en créditos de IA y no está en los planes Free ni Student.
+## Herramientas del agente
+
+El catálogo vive en [`src/agent/tools.ts`](src/agent/tools.ts). El modelo recibe
+las herramientas como funciones nativas cuando el proveedor lo permite; si no,
+usa un formato JSON de respaldo. `no_action` solo existe para ese respaldo.
+
+### Memoria y personas
+
+| Herramienta | Uso |
+| --- | --- |
+| `search_memory` | Buscar recuerdos, hechos, relaciones o episodios. |
+| `search_history` | Buscar en el historial qué se dijo, con autor y fecha. |
+| `count_mentions` | Contar cuántas veces alguien dijo o preguntó algo parecido. |
+| `last_interaction` | Ver la última conversación con una persona en el canal. |
+| `my_recent_messages` | Revisar lo último que dijo el bot para no repetirse. |
+| `get_person` | Ver perfil, relación, gustos, límites y hechos de una persona. |
+| `search_notes` | Buscar recuerdos heredados, anécdotas y notas. |
+| `remember` | Guardar intereses, límites, notas o compromisos con consentimiento. |
+| `remember_moment` | Guardar un momento emocional, una broma o una promesa. |
+| `recall_moments` | Recuperar momentos, intereses y límites de una persona. |
+| `remember_bond` | Guardar un vínculo del grupo: broma interna, apodo o ritual. |
+| `recall_bonds` | Recuperar vínculos relevantes para la persona o el servidor. |
+| `forget_bond` | Borrar un vínculo guardado por su identificador. |
+| `list_commitments` | Ver compromisos o pendientes abiertos. |
+| `complete_commitment` | Marcar un compromiso como cumplido. |
+
+### Servidor y presencia
+
+| Herramienta | Uso |
+| --- | --- |
+| `search_server` | Buscar mensajes, miembros, canales o roles del servidor. |
+| `read_channel` | Leer los últimos mensajes de un canal. |
+| `get_message` | Abrir un mensaje concreto por su identificador. |
+| `who_is` | Ver datos públicos de alguien del servidor. |
+| `server_info` | Ver el resumen del servidor actual. |
+| `list_events` | Ver los eventos programados del servidor. |
+| `list_servers` | Ver los servidores permitidos donde está el bot. |
+| `list_channels` | Ver los canales de texto donde puede escribir. |
+| `look_around` | Ver quién está conectado, su estado y actividad. |
+| `list_voice` | Ver los canales de voz y quién está dentro. |
+| `group_snapshot` | Ver quién participa, qué se dijo y qué quedó pendiente. |
+
+### Mensajes y comunidad
+
+| Herramienta | Uso |
+| --- | --- |
+| `send_message` | Enviar a un canal o iniciar un MD autorizado. |
+| `send_consecutive` | Enviar dos o tres mensajes seguidos, como una persona. |
+| `send_followup` | Enviar un segundo mensaje breve con una idea nueva. |
+| `reply_message` | Responder citando un mensaje concreto. |
+| `edit_own_message` | Editar un mensaje propio anterior. |
+| `delete_own_message` | Borrar un mensaje propio anterior. |
+| `react` | Reaccionar con un emoji Unicode o del servidor. |
+| `create_poll` | Crear una encuesta nativa. |
+| `create_thread` | Abrir un hilo a partir de un mensaje. |
+| `forward_files` | Reenviar archivos de un mensaje a un canal o por MD. |
+| `request_dm` | Pedir un MD a otra persona; si no está autorizada, queda pendiente. |
+| `allow_dm_contact` | Autorizar a una persona para recibir MD, solo desde el MD del owner. |
+| `list_dm_contacts` | Ver las personas autorizadas para recibir MD. |
+| `set_persona` | Cambiar nombre, apodo, tono o personalidad solo en el servidor actual; requiere admin. |
+| `ask_owner` | Pedir permiso o autorización al owner por MD. |
+
+### Medios e imágenes
+
+| Herramienta | Uso |
+| --- | --- |
+| `send_media` | Enviar un sticker, GIF o meme al canal actual. |
+| `draw_image` | Encargar un dibujo; se genera en segundo plano y devuelve un `jobId`. |
+| `send_image` | Entregar un dibujo por canal o MD, una sola vez por destino. |
+
+### Vida interior
+
+| Herramienta | Uso |
+| --- | --- |
+| `get_human_state` | Ver energía, disponibilidad, foco y pensamientos pendientes. |
+| `update_self` | Actualizar valores, gustos, opiniones, proyectos o límites propios. |
+| `set_focus` | Guardar el tema, participantes y preguntas abiertas del canal. |
+| `note_thought` | Anotar una idea para compartirla más tarde con un motivo. |
+| `list_thoughts` | Ver pensamientos pendientes de compartir. |
+| `set_energy` | Ajustar energía y disponibilidad. |
+| `save_reflection` | Guardar una autocrítica breve y aprendizajes. |
+| `get_human_report` | Ver un informe de la vida social reciente. |
+| `repair_moment` | Registrar una incomodidad y cómo repararla. |
+| `get_opinion` | Consultar una postura propia sobre un tema. |
+| `set_opinion` | Fijar o cambiar una postura sobre un tema ligero. |
+| `get_mood` | Ver el ánimo actual. |
+| `note_life_event` | Apuntar en el diario algo que el bot hizo de verdad. |
+
+### Actividades
+
+| Herramienta | Uso |
+| --- | --- |
+| `start_activity` | Empezar un juego, reto, plan o pregunta en el servidor. |
+| `update_activity` | Unirse, sumar puntos o cambiar el estado de una actividad. |
+| `list_activities` | Ver las actividades abiertas. |
+| `close_activity` | Cerrar una actividad por su identificador. |
+
+### Voz
+
+| Herramienta | Uso |
+| --- | --- |
+| `voice_join` | Entrar a un canal de voz. |
+| `voice_leave` | Salir del canal de voz actual. |
+| `voice_speak` | Decir un texto por voz. |
+| `voice_listen` | Activar o desactivar la escucha sin desconectarse. |
+| `voice_play` | Reproducir una pista local de `data/music`. |
+| `voice_soundboard` | Reproducir un sonido del soundboard del servidor. |
+| `voice_status` | Consultar conexión, escucha y reproducción. |
+| `send_voice_note` | Grabar y enviar una nota de voz por canal o MD. |
+
+### Planificación, web y utilidades
+
+| Herramienta | Uso |
+| --- | --- |
+| `set_reminder` | Crear un recordatorio en lenguaje natural. |
+| `schedule_intent` | Programar una acción futura para el propio bot. |
+| `web_search` | Buscar en internet títulos, URLs y extractos. |
+| `read_link` | Leer una URL y devolver título, descripción y extracto. |
+| `roll_dice` | Tirar dados, por ejemplo `2d6+1`. |
+| `pick_option` | Elegir una opción al azar de una lista. |
+
+## Arquitectura
+
+```text
+Discord (discord.js v14)
+  -> handlers/messageCreate
+     -> acceso, memoria, visión, enlaces
+     -> juez de participación (reply, react, silent)
+     -> responder + herramientas del agente
+     -> cola de envío
+  -> dashboard Fastify + SPA
+  -> SQLite (WAL + FTS5)
+  -> voz, scheduler, observabilidad
+```
+
+Flujo de un mensaje:
+
+```text
+messageCreate
+  -> filtros, allowlists y política de canal
+  -> memoria, consentimiento y señales sociales
+  -> juez de participación
+       silent -> fin
+       react  -> reacción
+       reply  -> contexto y recall
+              -> proveedor de IA
+              -> herramientas y acciones
+              -> envío (cola, división, TTS opcional)
+              -> memoria, coste y métricas
+```
+
+Módulos de `src/`:
+
+| Módulo | Responsabilidad |
+| --- | --- |
+| `actions/` | Envío, cola, medios, enlaces, moderación, presencia e imágenes. |
+| `agent/` | Catálogo de herramientas, servicio del agente y herramientas de vida social. |
+| `brain/` | Proveedores, catálogo de modelos, contexto, formato y router. |
+| `capabilities/` | Manifiestos, propuestas, aprobación y sandbox. |
+| `community/` | Actividades del servidor. |
+| `dashboard/` | API Fastify, autenticación, operaciones y proveedores. |
+| `filter/` | Juez de participación, dinámica de conversación e historial. |
+| `handlers/` | Mensajes, ráfagas, eventos sociales, MD y autoservicio de privacidad. |
+| `human/` | Ritmo, percepción, ánimo, iniciativa, vínculos y estado humano. |
+| `memory/` | SQLite, hechos, episodios, relaciones, notas y consentimiento. |
+| `observability/` | Salud, métricas, coste y backups. |
+| `scheduler/` | Jobs persistentes, recordatorios, presencia y mantenimiento. |
+| `security/` | Acceso, secretos cifrados y TOTP. |
+| `settings/` | Esquema zod, defaults, merge y persistencia de ajustes. |
+| `util/` | Texto, idioma, estilo, humanidad y utilidades asíncronas. |
+| `voice/` | TTS, STT, audio, turnos, música y llamadas. |
+| `config.ts` | Esquema de entorno y validación de arranque. |
+| `index.ts` | Cableado, eventos de Discord, scheduler y apagado ordenado. |
+| `logger.ts` | Logger del proceso. |
+
+La referencia detallada está en
+[`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md).
+
+## Panel de control
+
+El panel permite operar el bot sin editar archivos:
+
+- **Operación:** resumen, actividad, servidores, tareas, canales y MDs en solo
+  lectura.
+- **Contenido:** galería de dibujos.
+- **Comportamiento:** identidad, humanidad, voz, acceso y privacidad.
+- **Sistema:** conexiones, modelos, capacidades, memoria, seguridad y sistema.
+- **Avanzado:** logs, playground, auditoría y usuarios del panel.
+
+Escucha en `127.0.0.1:8787` por defecto. No lo expongas a Internet sin TLS, proxy
+inverso y autenticación. Para revisar la interfaz sin datos reales:
+
+```bash
+npm run dashboard:preview
+```
+
+La vista previa levanta una base temporal y datos falsos en
+`127.0.0.1:8899`.
+
+Documentación: [`docs/agents/dashboard.md`](docs/agents/dashboard.md) y
+[`docs/API.md`](docs/API.md).
 
 ## Despliegue
 
 ### Docker
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-El compose publica el dashboard solo en loopback y monta un volumen para datos y SQLite.
+El compose usa `.env`, publica el panel solo en `127.0.0.1:8787` y monta
+`./data` para la base y los archivos. El contenedor corre como usuario `node`,
+con sistema de archivos de solo lectura, `cap_drop: ALL` y healthcheck contra
+`/healthz`. La imagen incluye `ffmpeg`, pero no Piper ni whisper.cpp.
+
+Si el proveedor de IA corre en el host, apunta `AI_BASE_URL` a
+`http://host.docker.internal:...`.
+
+SearXNG es opcional y usa el perfil `search`:
+
+```bash
+docker compose --profile search up -d
+```
 
 ### systemd
 
-El proyecto incluye una unidad de referencia en `deploy/karakord.service`. Ajusta usuario, rutas y `ExecStart` al layout de tu instalación.
+El repositorio incluye una unidad de referencia en
+[`deploy/karakord.service`](deploy/karakord.service). Ajusta usuario, rutas y
+`ExecStart` al layout de tu instalación.
 
 ```bash
 sudo install -m 644 deploy/karakord.service /etc/systemd/system/karakord.service
@@ -278,107 +560,153 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now karakord
 ```
 
+La unidad de ejemplo espera el código en `/opt/karakord` y las variables en
+`/etc/karakord/karakord.env`.
+
 ### Acceso remoto
 
-No abras el dashboard a Internet. Usa un túnel SSH:
+No abras el panel a Internet. Usa un túnel SSH:
 
 ```bash
 ssh -L 8787:127.0.0.1:8787 usuario@vps
 ```
 
-O un proxy inverso con TLS, autenticación y allowlist de IPs.
+O un proxy inverso con TLS, autenticación y allowlist de IPs. En ese caso,
+activa `DASHBOARD_SECURE_COOKIE=true` y `DASHBOARD_TRUST_PROXY=true` solo si el
+proxy es de confianza.
 
-Para Android hay una app en [`android/`](android/README.md) que abre el túnel SSH, verifica la huella del servidor, guarda las credenciales cifradas y muestra el panel. El APK se publica con el workflow manual **Android release**.
+### Backups y actualización
 
-## Seguridad y privacidad
-
-- Dashboard en `127.0.0.1:8787` por defecto.
-- Secretos cifrados; nunca se escriben en logs.
-- CSRF, sesiones con caducidad, roles y 2FA.
-- Allowlists de guilds, DMs y canales.
-- Consentimiento para memoria, DMs proactivos e iniciativa.
-- Bloqueo de SSRF en enlaces y descargas.
-- Límites de acciones y presupuesto por día.
-- Auditoría de cambios y acciones del agente.
-- Memoria aislada por servidor; los hechos globales requieren consentimiento.
-
-Para reportar una vulnerabilidad, lee [SECURITY.md](SECURITY.md).
-
-## Arquitectura
-
-```text
-src/
-  actions/        envío, medios, referencias, presencia, moderación
-  agent/          planificador y herramientas del agente
-  brain/          proveedores, contexto, formato y router de modelos
-  capabilities/   propuestas y manifiestos de capacidades
-  dashboard/      API y panel web
-  filter/         participación y conversación
-  handlers/       mensajes, interacciones, agrupación de ráfagas
-  human/          ritmo, percepción, iniciativa, ánimo, catch-up
-  memory/         SQLite, hechos, episodios, relaciones, notas
-  scheduler/      trabajos persistentes y recordatorios
-  security/       acceso, secretos, sesiones
-  settings/       configuración validada con zod
-  util/           texto, idioma, estilo, async
-  voice/          TTS, STT, música, llamadas
-  index.ts        arranque y cableado
+```bash
+npm run backup
 ```
 
-## Scripts
+Las copias van a `data/backups` y se conserva `KARAKORD_BACKUP_KEEP` (7 por
+defecto). El panel también permite crear y descargar backups.
 
-| Comando | Uso |
+Para actualizar con systemd, en el directorio de la instalación:
+
+```bash
+git pull
+npm ci
+npm run build
+sudo systemctl restart karakord
+```
+
+Las migraciones de SQLite se aplican al arrancar y crean una copia
+`pre-migration-vN-<timestamp>.bak` antes de tocar la base. Con Docker:
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+Guía completa: [`docs/DEPLOY.md`](docs/DEPLOY.md) y
+[`docs/agents/deployment.md`](docs/agents/deployment.md). Para incidentes,
+[`docs/RUNBOOK.md`](docs/RUNBOOK.md).
+
+La carpeta [`android/`](android/README.md) contiene una app que abre el túnel SSH
+y muestra el panel; su APK se publica con el workflow manual **Android release**.
+
+## Desarrollo y pruebas
+
+| Comando | Propósito |
 | --- | --- |
 | `npm run dev` | Desarrollo con recarga. |
-| `npm run build` | Compila TypeScript. |
-| `npm start` | Arranca el bot. |
-| `npm test` | Suite de pruebas. |
+| `npm run build` | Compila TypeScript a `dist/`. |
+| `npm start` | Arranca el bot compilado. |
 | `npm run typecheck` | TypeScript estricto sin emitir. |
-| `npm run smoke` | Prueba de humo. |
-| `npm run dashboard:preview` | Dashboard local con datos falsos, sin Discord ni base real. |
-| `npm run doctor` | Diagnóstico de configuración. |
-| `npm run backup` | Backup de la base. |
-| `npm run import:memories` | Importa memorias externas. |
-| `npm run reindex` | Reindexa embeddings. |
-| `npm run reset-password` | Restablece la contraseña del dashboard. |
+| `npm test` | Suite de vitest. |
+| `npm run test:watch` | Vitest en modo watch. |
+| `npm run smoke` | Humo con gateway falso, sin Discord real. |
+| `npm run eval:memory` | Evaluación de recall. |
+| `npm run voice:check` | Diagnóstico de TTS, STT y ffmpeg. |
+| `npm run dashboard:preview` | Panel con datos falsos. |
+| `npm run backup` | Copia consistente de SQLite con retención. |
+| `npm run import:memories` | Importa la memoria de un agente anterior a la base del bot. |
+| `npm run reindex` | Recalcula los embeddings de los hechos. |
+| `npm run reindex:embeddings` | Rellena embeddings faltantes. |
+| `npm run reset-password` | Restablece la contraseña del panel. |
 | `npm run unregister` | Limpia slash commands antiguos. |
+| `npm run load -- --seconds 10 --rate 100` | Carga corta sobre SQLite y un cerebro falso. |
+| `npm run soak -- --seconds 86400` | Prueba de larga duración. |
+| `npm run verify` | Verificación completa; ejecuta `npm ci`. |
 
-## Calidad y pruebas
-
-- TypeScript estricto, ESM y Node 22.
-- Más de 800 pruebas con vitest: dashboard, memoria, agente, participación, visión, medios, voz, presencia y seguridad.
-- Evaluación de recall con umbral mínimo.
-- Scripts de carga y soak para latencia y memoria.
+`npm run verify` reinstala dependencias: no lo ejecutes en paralelo con otro
+proceso que use `node_modules`. Antes de entregar, como mínimo:
 
 ```bash
 npm run typecheck
 npm test
+npm run build
 ```
 
-## Problemas frecuentes
+Estructura del repositorio:
 
-**El bot no responde.**
-Revisa el juez de participación, los cooldowns, el límite por hora, el canal y la allowlist. El dashboard muestra las últimas decisiones.
+```text
+src/            bot, dashboard, memoria, voz, scheduler y utilidades
+dashboard/      SPA sin build (HTML, CSS, JS, tema)
+test/           suite de vitest y helpers
+scripts/        smoke, verify, backup, reindex, carga y soak
+deploy/         systemd, SearXNG, Sherpa, Supertonic y Vosk
+prompts/        plantilla de persona y directivas
+docs/           arquitectura, API, voz, despliegue y agentes
+android/        app Android para el túnel SSH y el panel
+data/           runtime local, ignorado por git
+```
 
-**No ve imágenes.**
-Comprueba que el modelo acepta visión y que el proveedor responde a contenido multimodal.
+Cómo contribuir: lee [`CONTRIBUTING.md`](CONTRIBUTING.md) y
+[`AGENTS.md`](AGENTS.md). El índice de documentación está en
+[`docs/README.md`](docs/README.md) y el historial de cambios en
+[`CHANGELOG.md`](CHANGELOG.md).
 
-**No ve estados ni actividades.**
-Activa `KARAKORD_PRESENCE_EVENTS` y el Presence Intent en el Developer Portal.
+## Seguridad y privacidad
 
-**No ve miembros.**
-Activa `KARAKORD_MEMBER_EVENTS` y el Server Members Intent.
+- El panel escucha en loopback por defecto. Los secretos se cifran con
+  AES-256-GCM y el panel solo muestra su estado, nunca el valor completo.
+- Contraseñas con scrypt; sesiones opacas cuyo hash se guarda en SQLite; cookies
+  `HttpOnly` y `SameSite=Strict`; CSRF en mutaciones; 2FA TOTP opcional.
+- Rate limit en login y API, allowlist de IPs y roles `owner`, `admin` y
+  `viewer`.
+- Allowlists de guilds y DMs; owners y admins son la única excepción.
+- La memoria está aislada por servidor y los MD no se exponen en canales. El
+  consentimiento se evalúa antes de recordar, escribir por iniciativa o enviar
+  un MD proactivo.
+- La lectura de enlaces valida cada salto contra SSRF, incluidos loopback,
+  link-local, metadata de nube y rangos reservados.
+- Presupuesto diario, límites de acciones y auditoría de cambios y acciones del
+  agente.
+- No publiques `.env`, `data/` ni `secret.key`. Sin la clave de secretos no se
+  pueden descifrar los tokens guardados.
 
-**No manda notas de voz.**
-Verifica `KARAKORD_VOICE_ENABLED`, el proveedor TTS y que ffmpeg esté disponible.
+Para reportar una vulnerabilidad, lee [`SECURITY.md`](SECURITY.md). El modelo de
+amenazas está en [`docs/SEGURIDAD.md`](docs/SEGURIDAD.md).
 
-**El dashboard no carga.**
-Comprueba el puerto, el host, la contraseña y que el proceso siga vivo.
+## Limitaciones conocidas
 
-## Contribuir
-
-Lee [CONTRIBUTING.md](CONTRIBUTING.md) y [AGENTS.md](AGENTS.md). Los cambios deben incluir pruebas y no pueden introducir tokens, datos de servidores ni configuraciones personales.
+- El repositorio no incluye un modelo de IA ni credenciales. Sin un proveedor
+  compatible, el bot no puede responder.
+- La conexión inicial apunta a un gateway OpenClaw en `127.0.0.1:18789`. Hay que
+  cambiarla si se usa otro proveedor.
+- La voz está desactivada por defecto y depende de `ffmpeg` y de binarios o
+  servicios externos. La imagen Docker no incluye Piper, whisper.cpp, Sherpa ni
+  Vosk.
+- La generación de imágenes está desactivada por defecto y depende de una API
+  remota o de un ComfyUI local. Es asíncrona y puede tardar.
+- La búsqueda web está desactivada hasta configurar SearXNG o el puente
+  DuckDuckGo.
+- El recall semántico necesita un endpoint de embeddings. Sin él queda la
+  búsqueda por texto.
+- El diseño previsto es un proceso Node con una base SQLite local. No se
+  documenta un despliegue multi-instancia sobre la misma base.
+- El panel está pensado para loopback. El acceso remoto requiere túnel SSH, VPN o
+  proxy con TLS.
+- GitHub Copilot se conecta con un flujo de dispositivo y la suscripción personal
+  del owner. No es una API pública para bots y GitHub podría considerarlo fuera
+  de sus términos.
+- El proyecto está en versión `0.3.0` (pre-1.0): el esquema de ajustes y el
+  catálogo de herramientas pueden cambiar entre versiones.
 
 ## Licencia
 
-MIT. Consulta [LICENSE](LICENSE).
+MIT. Consulta [`LICENSE`](LICENSE).

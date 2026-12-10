@@ -1,0 +1,88 @@
+# Changelog
+
+Todos los cambios relevantes de KaraKord se documentan aquí.
+
+El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/).
+El proyecto está en la serie `0.x`: los cambios incompatibles pueden aparecer en
+versiones menores.
+
+## [Sin publicar]
+
+Versión actual en `package.json`: `0.3.0`. No hay etiquetas de versión del
+proyecto; las entradas de esta sección se reconstruyeron del historial de git
+entre 2026-12-05 y 2026-12-09.
+
+### Añadido
+
+- Versión pública con bot de Discord, memoria SQLite, participación contextual,
+  agente con herramientas, voz, capacidades y observabilidad.
+- Panel Fastify con SPA sin bundler, diseño Material 3, temas claro, oscuro y
+  automático, y navegación por teclado.
+- Memoria por capas: perfiles, hechos con confianza y caducidad, relaciones,
+  compromisos, episodios, notas, vínculos sociales y estado humano persistente.
+- Recall híbrido con texto, embeddings y expansión por persona o relación, más
+  consolidación diaria de hechos y reindexado de embeddings.
+- Autoservicio de privacidad: consulta, exportación y borrado de datos por
+  servidor o por mensaje directo.
+- Agente con function calling nativo, formato JSON de respaldo y herramientas
+  disponibles durante la redacción de la respuesta.
+- Herramientas de servidor, mensajes, MD con aprobación, encuestas, hilos,
+  reenvíos, medios, imágenes, recordatorios y seguimientos programados.
+- Vida interior con energía, foco por canal, pensamientos, reflexiones,
+  opiniones, vínculos y actividades del servidor.
+- Voz con TTS y STT locales o remotos, streaming, barge-in, turnos
+  multi-hablante, música local, soundboard y puente de MD al canal de voz.
+- Generación de imágenes con proveedor remoto o ComfyUI local, referencias
+  visuales, corrección por identificador y galería en el panel.
+- Búsqueda web con SearXNG o el puente DuckDuckGo, y lectura segura de enlaces.
+- App Android para abrir el túnel SSH y mostrar el panel, con workflow manual de
+  publicación del APK.
+
+### Cambiado
+
+- La identidad, el tono, el idioma y el prompt son configurables; el repositorio
+  no incluye una persona fija.
+- Separación entre el cerebro que decide la participación y el que redacta la
+  respuesta, con conexiones independientes opcionales.
+- Modelo por tarea para respuesta, juez, agente, visión, voz, resúmenes,
+  extracción e imágenes.
+- Catálogo de proveedores con endpoints OpenAI-compatible, Anthropic, OpenClaw y
+  GitHub Copilot.
+- Historial convertido en turnos reales, con fechas, referencias a mensajes y
+  contexto entre canales, servidores y MD.
+- Documentación operativa por áreas en `docs/agents/` y reglas de trabajo en
+  `AGENTS.md`.
+- Endurecimiento del despliegue: contenedor de solo lectura, `cap_drop`,
+  usuario sin privilegios y healthcheck; unidad systemd con protecciones.
+
+### Corregido
+
+- Participación: evita responder pedidos dirigidos a otras personas, repeticiones,
+  bucles de stickers o emojis sueltos y respuestas a mensajes ya resueltos.
+- Ráfagas: agrupa mensajes seguidos, cancela generaciones obsoletas y drena
+  respuestas pendientes antes de apagar.
+- Coherencia: preguntas directas no se pierden por cooldown y el bot distingue
+  cuándo una conversación sigue abierta.
+- Voz: turnos, eco, caché de TTS, velocidad, identidad de la voz y nombres
+  confundidos.
+- Imágenes: deduplicación de encargos, entrega única por destino, referencias
+  visuales y reserva atómica de entregas.
+- Memoria: normalización de hechos extraídos, contexto personal entre
+  superficies y aislamiento entre servidores.
+- Panel: permisos de solo lectura para el rol viewer, scroll estable en MD,
+  formularios responsive y ajustes para pantallas pequeñas.
+- Estabilidad: pérdida de mensajes, duplicados, reconexión de voz y apagado
+  ordenado.
+- Android: servicio en primer plano antes de tocar el perfil y uso del SDK
+  preinstalado en CI.
+
+### Seguridad
+
+- Secretos cifrados con AES-256-GCM; el panel nunca devuelve valores completos.
+- Dashboard en loopback por defecto, con allowlist de IPs, rate limit, CSRF,
+  sesiones revocables y 2FA TOTP.
+- Allowlists de guilds y DMs; owners y admins explícitos.
+- Protección SSRF en lectura de enlaces y descargas.
+- Aislamiento de memoria por servidor y separación de los mensajes directos.
+- Prueba de privacidad en CI para bloquear tokens, claves privadas, `.env` y
+  bases de datos en el árbol del repositorio.

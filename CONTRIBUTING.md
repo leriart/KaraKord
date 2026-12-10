@@ -57,8 +57,10 @@ npm run build
 
 ## Reportar problemas de seguridad
 
-No abras un issue público con detalles explotables. Envía un correo o un
-mensaje privado al maintainer con pasos de reproducción y alcance.
+No abras un issue público con detalles explotables. Usa el canal privado del
+repositorio (Security, Report a vulnerability en GitHub) o contacta al
+mantenedor indicado en el perfil del proyecto. Incluye pasos de reproducción y
+alcance. Consulta [`SECURITY.md`](SECURITY.md).
 
 ## Código de conducta
 

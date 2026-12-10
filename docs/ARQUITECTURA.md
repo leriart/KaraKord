@@ -153,8 +153,8 @@ que consulta y actualiza con herramientas. Vive en SQLite (`human_state`,
 
 El modelo decide cuándo usar `get_human_state`, `set_focus`,
 `remember_moment`, `recall_moments`, `note_thought`, `set_energy`,
-`group_snapshot`, `save_reflection`, `get_human_report`, `repair_moment` o
-`voice_backchannel`. El contexto incluye un resumen compacto para que pueda
+`group_snapshot`, `save_reflection`, `get_human_report` o `repair_moment`. El
+contexto incluye un resumen compacto para que pueda
 usarlas sin tener que pedirlas siempre.
 
 ## Módulos
