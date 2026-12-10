@@ -45,6 +45,12 @@ interface ImageRecord {
   /** Cuándo se entregó y a dónde, para no volver a ofrecerlo. */
   deliveredAt?: number;
   deliveredTo?: string;
+  /**
+   * Historial de destinos a los que se entregó esta imagen. `deliveredAt` y
+   * `deliveredTo` conservan el último destino por compatibilidad; este campo
+   * permite recordar todos y no repetir ninguna entrega.
+   */
+  deliveries?: Array<{ target: string; at: number }>;
 }
 
 interface ImageState {
@@ -112,6 +118,8 @@ export interface ImageGenerationDeps {
    * devuelve `null`, se mantiene el backend remoto clásico.
    */
   resolveCloudTarget?: () => CloudImageTarget | null;
+  /** Reloj inyectable (tests); por defecto, `Date.now`. */
+  now?: () => number;
 }
 
 /**
@@ -120,6 +128,10 @@ export interface ImageGenerationDeps {
  */
 /** Ventana en la que dos encargos parecidos se consideran el mismo. */
 const DEDUPE_WINDOW_MS = 20 * 60_000;
+/** Una reserva de entrega en curso caduca sola pasado este tiempo. */
+const DELIVERY_CLAIM_TTL_MS = 2 * 60_000;
+/** Los trabajos terminados se conservan en memoria acotados a este tiempo. */
+const JOB_RETENTION_MS = 24 * 60 * 60_000;
 
 function normalizePrompt(text: string): Set<string> {
   const stop = new Set([
@@ -143,19 +155,64 @@ function promptSimilarity(a: Set<string>, b: Set<string>): number {
 
 export class ImageGenerationService {
   private readonly fetchImpl: typeof fetch;
+  private readonly now: () => number;
   private readonly jobs = new Map<string, ImageJob>();
   private active = 0;
   private waiting: Array<() => void> = [];
+  /**
+   * Cadena única para toda lectura-modificación-escritura de `state.json`.
+   * Solo se mantiene durante la sección crítica (nunca durante una
+   * generación), así una entrega marcada mientras se dibuja no se pierde.
+   */
+  private stateLock: Promise<unknown> = Promise.resolve();
+  /** Reservas de entrega en curso: imageId -> destino -> instante. */
+  private readonly deliveryClaims = new Map<string, Map<string, number>>();
+  /** Claves de pedido vistas hace poco: requestKey -> job. */
+  private readonly requestKeys = new Map<string, { jobId: string; at: number }>();
 
   constructor(private readonly deps: ImageGenerationDeps) {
     this.fetchImpl = deps.fetchImpl ?? fetch;
+    this.now = deps.now ?? Date.now;
+  }
+
+  /** Encadena una sección crítica sobre el estado persistido. */
+  private withState<T>(fn: () => T | Promise<T>): Promise<T> {
+    const run = this.stateLock.then(fn, fn);
+    this.stateLock = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /**
    * Lanza un dibujo en segundo plano y devuelve el trabajo al instante, para
    * que la conversación no se quede esperando varios minutos a la GPU.
+   *
+   * `requestKey` identifica el pedido concreto del usuario (p. ej.
+   * `draw:<channelId>:<messageId>`): si ya se vio en los últimos 20 minutos se
+   * reutiliza ese trabajo aunque el prompt esté redactado distinto.
    */
-  startJob(input: ImageGenerationRequest & { requestedBy?: string; force?: boolean }): ImageJob {
+  startJob(
+    input: ImageGenerationRequest & { requestedBy?: string; force?: boolean; requestKey?: string },
+  ): ImageJob {
+    this.purgeJobs();
+    const requestKey = input.requestKey?.trim();
+    if (requestKey) {
+      this.purgeRequestKeys();
+      const seen = this.requestKeys.get(requestKey);
+      if (seen) {
+        const twin = this.jobs.get(seen.jobId);
+        if (twin) {
+          this.deps.logger.info(
+            { jobId: twin.id, status: twin.status },
+            'Encargo de dibujo duplicado: se reutiliza el existente',
+          );
+          return { ...twin };
+        }
+        this.requestKeys.delete(requestKey);
+      }
+    }
     // Si la persona pide explícitamente otra versión, se permite el encargo.
     const wantsAnother = /\b(otra|otro|diferente|distinta|segunda|nueva version|variante|alternativa)\b/i.test(
       input.prompt,
@@ -164,7 +221,7 @@ export class ImageGenerationService {
     // dibujo parecido reciente, se devuelve ese en vez de generar otro.
     const candidate = normalizePrompt(input.prompt);
     const recent = [...this.jobs.values()].filter(
-      (item) => item.channelId === input.channelId && Date.now() - item.createdAt < DEDUPE_WINDOW_MS,
+      (item) => item.channelId === input.channelId && this.now() - item.createdAt < DEDUPE_WINDOW_MS,
     );
     // Una orden explícita del owner (comando advanced) nunca se deduplica.
     const twin =
@@ -189,18 +246,36 @@ export class ImageGenerationService {
       userId: input.userId,
       requestedBy: input.requestedBy ?? input.userId,
       autoDeliver: input.autoDeliver === true,
-      createdAt: Date.now(),
+      createdAt: this.now(),
     };
     this.jobs.set(job.id, job);
+    if (requestKey) this.requestKeys.set(requestKey, { jobId: job.id, at: job.createdAt });
     void this.runJob(job, input);
     return { ...job };
+  }
+
+  /** Purga los trabajos terminados hace mucho para no crecer sin límite. */
+  private purgeJobs(): void {
+    const cutoff = this.now() - JOB_RETENTION_MS;
+    for (const [id, job] of this.jobs) {
+      const settled = job.status === 'done' || job.status === 'error';
+      if (settled && (job.finishedAt ?? job.createdAt) < cutoff) this.jobs.delete(id);
+    }
+  }
+
+  /** Purga las claves de pedido fuera de la ventana de dedupe. */
+  private purgeRequestKeys(): void {
+    const cutoff = this.now() - DEDUPE_WINDOW_MS;
+    for (const [key, entry] of this.requestKeys) {
+      if (entry.at < cutoff) this.requestKeys.delete(key);
+    }
   }
 
   private async runJob(job: ImageJob, input: ImageGenerationRequest): Promise<void> {
     try {
       await this.acquire();
       job.status = 'running';
-      job.startedAt = Date.now();
+      job.startedAt = this.now();
       this.emitBusy();
       const result = await this.generateInner(input);
       job.status = 'done';
@@ -210,7 +285,7 @@ export class ImageGenerationService {
       job.error = error instanceof Error ? error.message : String(error);
       this.deps.logger.warn({ err: error, jobId: job.id }, 'Trabajo de dibujo falló');
     } finally {
-      job.finishedAt = Date.now();
+      job.finishedAt = this.now();
       this.release();
       this.emitBusy();
       try {
@@ -262,15 +337,105 @@ export class ImageGenerationService {
     return [...state.records].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
   }
 
-  /** Marca un dibujo como entregado: ya no se vuelve a ofrecer. */
+  /**
+   * Reserva la entrega de una imagen a un destino. Devuelve false si ya se
+   * entregó a ese destino o si otra entrega al mismo destino está en curso.
+   *
+   * `target` es una cadena opaca del consumidor (p. ej. `channel:<id>`).
+   */
+  async claimDelivery(imageId: string, target: string): Promise<boolean> {
+    return this.withState(async () => {
+      const config = this.deps.getConfig();
+      const state = await this.readState(config.outputDir);
+      const record = state.records.find((item) => item.id === imageId);
+      if (!record) return false;
+      if (this.deliveredToTarget(record, target)) return false;
+      if (this.hasActiveClaim(imageId, target)) return false;
+      this.pruneExpiredClaims();
+      this.setClaim(imageId, target);
+      return true;
+    });
+  }
+
+  /** Libera una reserva cuando el envío falló, para permitir reintentar. */
+  releaseDelivery(imageId: string, target: string): void {
+    const claims = this.deliveryClaims.get(imageId);
+    if (!claims) return;
+    claims.delete(target);
+    if (claims.size === 0) this.deliveryClaims.delete(imageId);
+  }
+
+  /**
+   * ¿Se entregó ya esta imagen? Sin `target`, responde si se entregó a algún
+   * destino; con `target`, solo a ese destino.
+   */
+  async isDelivered(imageId: string, target?: string): Promise<boolean> {
+    return this.withState(async () => {
+      const state = await this.readState(this.deps.getConfig().outputDir);
+      const record = state.records.find((item) => item.id === imageId);
+      if (!record) return false;
+      if (target) return this.deliveredToTarget(record, target);
+      return Boolean(
+        (Array.isArray(record.deliveries) && record.deliveries.length > 0) || record.deliveredAt,
+      );
+    });
+  }
+
+  /**
+   * Marca un dibujo como entregado: ya no se vuelve a ofrecer. Se relee el
+   * estado dentro de la sección crítica para no pisar entregas concurrentes.
+   */
   async markDelivered(id: string, target: string): Promise<void> {
-    const config = this.deps.getConfig();
-    const state = await this.readState(config.outputDir);
-    const record = state.records.find((item) => item.id === id);
-    if (!record) return;
-    record.deliveredAt = Date.now();
-    record.deliveredTo = target;
-    await this.writeState(config.outputDir, state);
+    await this.withState(async () => {
+      const config = this.deps.getConfig();
+      const state = await this.readState(config.outputDir);
+      const record = state.records.find((item) => item.id === id);
+      if (!record) return;
+      const at = this.now();
+      record.deliveredAt = at;
+      record.deliveredTo = target;
+      const deliveries = Array.isArray(record.deliveries) ? record.deliveries : [];
+      if (!deliveries.some((entry) => entry.target === target)) deliveries.push({ target, at });
+      record.deliveries = deliveries;
+      await this.writeState(config.outputDir, state);
+    });
+    this.releaseDelivery(id, target);
+  }
+
+  /** ¿Consta este destino como entregado en el registro? */
+  private deliveredToTarget(record: ImageRecord, target: string): boolean {
+    if (Array.isArray(record.deliveries) && record.deliveries.some((entry) => entry.target === target)) {
+      return true;
+    }
+    // Registros antiguos guardaban un único destino.
+    return record.deliveredTo === target;
+  }
+
+  /** Reserva en curso y vigente para ese destino. */
+  private hasActiveClaim(imageId: string, target: string): boolean {
+    const claims = this.deliveryClaims.get(imageId);
+    const at = claims?.get(target);
+    if (at === undefined) return false;
+    if (this.now() - at < DELIVERY_CLAIM_TTL_MS) return true;
+    this.releaseDelivery(imageId, target);
+    return false;
+  }
+
+  private setClaim(imageId: string, target: string): void {
+    const claims = this.deliveryClaims.get(imageId) ?? new Map<string, number>();
+    claims.set(target, this.now());
+    this.deliveryClaims.set(imageId, claims);
+  }
+
+  /** Descarta reservas caducadas (el consumidor pudo morir sin liberarlas). */
+  private pruneExpiredClaims(): void {
+    const cutoff = this.now() - DELIVERY_CLAIM_TTL_MS;
+    for (const [imageId, claims] of this.deliveryClaims) {
+      for (const [target, at] of claims) {
+        if (at < cutoff) claims.delete(target);
+      }
+      if (claims.size === 0) this.deliveryClaims.delete(imageId);
+    }
   }
 
   async findImage(id: string): Promise<ImageRecord | undefined> {
@@ -340,10 +505,15 @@ export class ImageGenerationService {
       path,
       ...(parent ? { parentId: parent.id } : {}),
       corrections,
-      createdAt: Date.now(),
+      createdAt: this.now(),
     };
-    state.records.push(record);
-    await this.writeState(config.outputDir, state);
+    // Se relee el estado dentro de la sección crítica: una entrega marcada
+    // mientras se generaba no se pierde al persistir el registro nuevo.
+    await this.withState(async () => {
+      const latest = await this.readState(config.outputDir);
+      latest.records.push(record);
+      await this.writeState(config.outputDir, latest);
+    });
     this.deps.logger.info(
       { imageId: id, model, ...(providerId ? { providerId } : {}), corrections },
       'Dibujo generado',
