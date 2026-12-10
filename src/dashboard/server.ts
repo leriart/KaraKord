@@ -1875,7 +1875,7 @@ function describeMessageContent(content: string): {
       .object({ channelId: z.string().regex(/^\d{10,25}$/) })
       .safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: 'channelId invalido' });
-    const messages = deps.memory.dmTranscript(params.data.channelId, 500);
+    const messages = deps.memory.dmTranscript(params.data.channelId, 2_000);
     // Estos mensajes se ven en el panel tal cual: se anota si son nota de voz,
     // imagen de la galería o texto, para no mostrar las etiquetas internas.
     return {
