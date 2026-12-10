@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readFile, readdir, rm } from 'node:fs/promises';
-import { basename, extname, isAbsolute, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, resolve, sep } from 'node:path';
 import type { Client } from 'discord.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -677,6 +677,28 @@ function describeMessageContent(content: string): {
       ip: clientIp(request),
     });
     return { references: await deps.image.listReferenceImages() };
+  });
+
+  // Notas de voz guardadas en disco: el panel las reproduce tal cual se enviaron.
+  app.get('/api/voice/:channelId/:id', async (request, reply) => {
+    const session = requireAuth(request, reply, auth);
+    if (!session) return;
+    const params = z
+      .object({ channelId: z.string().regex(/^\d{10,25}$/), id: z.string().regex(/^\d{10,25}$/) })
+      .safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: 'id inválido' });
+    const dir = resolve(dirname(deps.config.memoryPath), 'generated', 'voice');
+    const file = resolve(dir, `${params.data.id}.ogg`);
+    if (!file.startsWith(dir + sep)) return reply.code(400).send({ error: 'ruta inválida' });
+    try {
+      const bytes = await readFile(file);
+      return reply
+        .header('content-type', 'audio/ogg')
+        .header('cache-control', 'private, max-age=3600')
+        .send(bytes);
+    } catch {
+      return reply.code(404).send({ error: 'audio no disponible' });
+    }
   });
 
   app.get('/api/gallery/:id', async (request, reply) => {
