@@ -4350,3 +4350,13 @@ textarea.tall {
   .dm-messages { max-height: 58vh; gap: 8px; }
   .dm-thread-head { flex-direction: column; align-items: flex-start; gap: 8px; }
 }
+
+/* Adjuntos dentro de la burbuja, como en Discord */
+.dm-attach-image { display: block; max-width: min(320px, 100%); margin: 4px 0 6px; }
+.dm-attach-image img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid rgba(255,255,255,0.08); }
+.dm-attach-audio { display: block; width: min(320px, 100%); margin: 4px 0 6px; }
+.dm-attach-video { display: block; width: min(320px, 100%); border-radius: 10px; margin: 4px 0 6px; }
+.dm-attach-file { display: inline-block; margin: 4px 0; color: var(--accent, #7cc4ff); text-decoration: none; }
+@media (max-width: 720px) {
+  .dm-attach-image, .dm-attach-audio, .dm-attach-video { max-width: 100%; width: 100%; }
+}

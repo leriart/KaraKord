@@ -781,6 +781,19 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 20,
+    name: 'adjuntos_de_mensajes',
+    up: (db) => {
+      // Cada mensaje guarda sus adjuntos (imagen, gif, sticker, audio, archivo)
+      // como JSON, para que el panel los pinte como en Discord.
+      const columns = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+      if (!columns.some((column) => column.name === 'attachments')) {
+        db.exec('ALTER TABLE messages ADD COLUMN attachments TEXT');
+      }
+    },
+  },
+
 ];
 
 export interface DbOptions {

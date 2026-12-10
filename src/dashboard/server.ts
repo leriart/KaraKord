@@ -1880,10 +1880,17 @@ function describeMessageContent(content: string): {
     // imagen de la galería o texto, para no mostrar las etiquetas internas.
     return {
       channelId: params.data.channelId,
-      messages: messages.map((message) => ({
-        ...message,
-        ...(describeMessageContent(message.content ?? '')),
-      })),
+      messages: messages.map((message) => {
+        const described = describeMessageContent(message.content ?? '');
+        return {
+          ...message,
+          ...described,
+          // Si hay adjuntos reales, el panel los pinta; el cuerpo queda de pie.
+          ...(message.attachments && message.attachments.length > 0
+            ? { attachments: message.attachments, kind: message.attachments[0]?.kind === 'image' ? 'image' : described.kind }
+            : {}),
+        };
+      }),
     };
   });
 

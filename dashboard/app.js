@@ -2908,7 +2908,23 @@ async function loadDmThread(channelId, options = {}) {
       ${messages.map((message) => {
         const kind = message.kind ?? 'text';
         const body = message.body ?? message.content ?? '';
-        const item = kind === 'voice'
+        const files = Array.isArray(message.attachments) ? message.attachments : [];
+        const media = files.map((file) => {
+          const url = file.url || '';
+          if (file.kind === 'image' || file.kind === 'gif' || file.kind === 'sticker') {
+            return `<a class="dm-attach-image" href="${esc(url)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(url)}" alt="${esc(file.name || 'imagen')}" /></a>`;
+          }
+          if (file.kind === 'audio') {
+            return `<audio class="dm-attach-audio" controls preload="none" src="${esc(url)}"></audio>`;
+          }
+          if (file.kind === 'video') {
+            return `<video class="dm-attach-video" controls preload="metadata" src="${esc(url)}"></video>`;
+          }
+          return `<a class="dm-attach-file" href="${esc(url)}" target="_blank" rel="noopener">📎 ${esc(file.name || 'archivo')}</a>`;
+        }).join('');
+        const item = media
+          ? `${media}${body ? `<div class="dm-msg-text">${esc(body)}</div>` : ''}`
+          : kind === 'voice'
           ? `<div class="dm-bubble-media"><span class="dm-voice-icon">🎙️</span><span>${esc(message.label || 'Nota de voz')}</span></div><div class="dm-msg-text">${esc(body)}</div>`
           : kind === 'image'
             ? `<div class="dm-bubble-media"><span>🖼️</span><span>${esc(message.label || 'Dibujo')}</span></div><div class="dm-msg-text">${esc(body)}</div>`

@@ -64,6 +64,8 @@ export interface MessageInput {
   replyToId?: string;
   /** Superficie donde se dijo; permite separar voz de texto sin ambigüedad. */
   surface?: 'text' | 'voice' | 'dm';
+  /** Adjuntos reales del mensaje. */
+  attachments?: MessageAttachment[];
 }
 
 export interface MessageRecord {
@@ -80,6 +82,19 @@ export interface MessageRecord {
   surface?: 'text' | 'voice' | 'dm';
   /** Mensaje al que responde, si es una respuesta. */
   replyToId?: string;
+  /** Adjuntos reales del mensaje (imagen, gif, sticker, audio, archivo). */
+  attachments?: MessageAttachment[];
+}
+
+/** Adjunto tal como se vería en Discord. */
+export interface MessageAttachment {
+  kind: 'image' | 'gif' | 'sticker' | 'audio' | 'video' | 'file';
+  url: string;
+  name?: string;
+  mime?: string;
+  /** Id del dibujo de la galería, si salió de ahí. */
+  imageId?: string;
+  durationMs?: number;
 }
 
 export interface FactRecord {
@@ -273,6 +288,7 @@ interface MessageRow {
   is_dm: number;
   surface?: string | null;
   reply_to_id?: string | null;
+  attachments?: string | null;
 }
 
 interface ChannelRow {
@@ -693,8 +709,8 @@ export class MemoryStore {
     const result = this.db
       .prepare(
         `INSERT INTO messages(id, channel_id, guild_id, user_id, author_name, role, content,
-           created_at, tokens_in, tokens_out, cost_cents, is_dm, surface, reply_to_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           created_at, tokens_in, tokens_out, cost_cents, is_dm, surface, reply_to_id, attachments)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       )
       .run(
@@ -712,6 +728,9 @@ export class MemoryStore {
         input.isDm ? 1 : 0,
         input.surface ?? (input.isDm ? 'dm' : 'text'),
         input.replyToId ?? null,
+        input.attachments && input.attachments.length > 0
+          ? JSON.stringify(input.attachments.slice(0, 8))
+          : null,
       );
     if (result.changes > 0 && input.role === 'user') {
       this.ensureUser(input.userId, input.authorName ?? 'unknown', undefined, createdAt);
@@ -2361,13 +2380,29 @@ function mapMessage(row: MessageRow): MessageRecord {
     guildId: row.guild_id ?? undefined,
     userId: row.user_id,
     authorName: row.author_name ?? undefined,
+    // La columna `attachments` es nueva (v20): las filas viejas llegan sin ella.
     role: row.role === 'assistant' || row.role === 'system' ? row.role : 'user',
     content: row.content,
     createdAt: row.created_at,
     isDm: row.is_dm === 1,
     surface: row.surface === 'voice' ? 'voice' : row.surface === 'dm' ? 'dm' : 'text',
     ...(row.reply_to_id ? { replyToId: row.reply_to_id } : {}),
+    ...(row.attachments ? { attachments: parseAttachments(row.attachments) } : {}),
   };
+}
+
+/** Adjuntos guardados como JSON; si el registro está corrupto, se ignoran. */
+function parseAttachments(raw: string): MessageAttachment[] {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is MessageAttachment =>
+        Boolean(item) && typeof item.kind === 'string' && typeof item.url === 'string',
+    );
+  } catch {
+    return [];
+  }
 }
 
 function mapFact(row: FactRow): FactRecord {

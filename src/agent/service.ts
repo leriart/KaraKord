@@ -4188,6 +4188,20 @@ export class AgentService implements AgentToolPort {
           return { kind: 'write', sent: false, ok: false, error: 'no encontré ese dibujo; usa my_drawings para ver los ids' };
         }
         const caption = truncate(stringArg(args.caption) ?? '', 400);
+        // Si este dibujo ya se entregó al mismo destino, no se repite: el
+        // usuario ve el mensaje original y el contexto no finge otro envío.
+        const destination = idArg(args.recipientUserId) ?? idArg(args.userId)
+          ? `dm:${idArg(args.recipientUserId) ?? idArg(args.userId)}`
+          : `channel:${stringArg(args.channelId) ?? event.channelId ?? 'unknown'}`;
+        if (record.id && (await this.deps.image.isDelivered(record.id, destination)) && args.resend !== true) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: true,
+            result: { alreadyDelivered: true, imageId: record.id, destination },
+            error: 'ese dibujo ya lo mandaste a ese destino; puedes referirte a él sin reenviarlo',
+          };
+        }
         const attachment = new AttachmentBuilder(record.path, { name: 'dibujo.png' });
         const payload = { content: caption, files: [attachment] };
         const dmTargetId = idArg(args.recipientUserId) ?? idArg(args.userId);
@@ -4219,6 +4233,26 @@ export class AgentService implements AgentToolPort {
             ...payload,
             ...(mentionId ? { content: `<@${mentionId}> ${caption}`.trim() } : {}),
             allowedMentions: { parse: mentionId ? ['users'] : [] },
+          });
+          // Se guarda el dibujo como adjunto real para que el panel lo muestre
+          // y para que el siguiente turno sepa que ya se envió.
+          this.deps.memory.recordMessage({
+            id: sentChannel.id,
+            channelId: channel.id,
+            guildId: this.guildIdOfChannel(channel as { id: string; guildId?: string | null }, event),
+            userId: this.deps.client.user?.id ?? 'bot',
+            authorName: settings.identity.name,
+            role: 'assistant',
+            content: caption,
+            isDm: !this.guildIdOfChannel(channel as { id: string; guildId?: string | null }, event),
+            attachments: [
+              {
+                kind: 'image',
+                url: `/api/gallery/${encodeURIComponent(record.id)}`,
+                imageId: record.id,
+                name: 'dibujo',
+              },
+            ],
           });
           return {
             kind: 'write',
@@ -5390,6 +5424,11 @@ export class AgentService implements AgentToolPort {
       addressedTo: isBot ? 'ti' : (ref.author.globalName ?? ref.author.username),
       text: truncate(ref.content ?? '[sin texto]', 500),
     };
+  }
+
+  /** Guild real del canal destino; en DM, undefined. */
+  private guildIdOfChannel(channel: { id: string; guildId?: string | null }, event: AgentEvent): string | undefined {
+    return channel.guildId ?? (channel.id === event.channelId ? event.guildId : undefined);
   }
 
   /** MD directo (sin aprobación) a alguien ya autorizado por el owner. */
