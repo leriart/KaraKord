@@ -44,6 +44,30 @@ export async function listDmContacts(
   return contacts;
 }
 
+/**
+ * Alias que el owner usa para una misma persona ("Juanpa y Héctor son la
+ * misma persona"): si un nombre se parece a un contacto conocido por alias
+ * guardados en memoria, se resuelve sin preguntar el ID.
+ */
+export function findContactByAlias(
+  contacts: DmContact[],
+  query: string,
+): DmContact | undefined {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return undefined;
+  const normalize = (value: string): string =>
+    value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  const wanted = normalize(needle);
+  return contacts.find((contact) => {
+    const name = normalize(contact.displayName ?? contact.username ?? '');
+    return name === wanted || (name.length > 2 && (name.includes(wanted) || wanted.includes(name)));
+  });
+}
+
 /** Líneas compactas para el prompt; nunca se muestran tal cual en el chat. */
 export function formatDmContacts(contacts: DmContact[], limit = 20): string[] {
   return contacts.slice(0, limit).map((contact) => {

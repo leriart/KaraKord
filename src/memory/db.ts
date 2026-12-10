@@ -767,6 +767,20 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 19,
+    name: 'alias_de_personas',
+    up: (db) => {
+      // Nombres alternativos de una misma persona ("también le dicen X").
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS user_aliases (
+          user_id TEXT PRIMARY KEY,
+          aliases TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {

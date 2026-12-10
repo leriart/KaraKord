@@ -622,6 +622,9 @@ export class ResponseService {
         name: contact.displayName ?? contact.username ?? contact.id,
         ...(contact.username ? { username: contact.username } : {}),
         allowed: contact.allowed,
+        ...(this.deps.memory.aliasesFor(contact.id).length > 0
+          ? { aliases: this.deps.memory.aliasesFor(contact.id) }
+          : {}),
       })),
       disclosure: settings.humanity.disclosure,
       attachments: [...message.attachments.values()].map((attachment) => ({

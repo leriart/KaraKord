@@ -52,7 +52,7 @@ import { sleep } from '../util/async.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isDmAllowed } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
-import { formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
+import { findContactByAlias, formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import type { VoiceLinePort } from '../human/personaVoice.js';
 import {
@@ -314,6 +314,7 @@ Reglas:
 - Respeta límites y canales. Antes de actuar, piensa si de verdad aporta: revisa el contexto, lo que quedó pendiente y lo que preocupa a la gente. Si aporta, actúa; si no, termina sin llamar a nada.
 - En canales de servidor, si ves algo pendiente o algo que le preocupa a alguien, puedes mencionarlo o preguntarle con naturalidad, sin convertirlo en vigilancia ni en terapia.
 - Si alguien menciona algo pendiente (un examen, una cita, un problema) y te importa, guárdalo con remember (commitment y when) y retómalo más tarde en el canal o con schedule_intent. No conviertas cada charla en un seguimiento.
+- Si te dicen que dos nombres son la misma persona ("X y Y son la misma persona"), guárdalo con remember_alias; desde entonces el alias resuelve al mismo contacto y no vuelves a preguntar quién es ni pides su ID.
 - Con quien ya está autorizado para MD (whitelist del owner, admin u owner) puedes escribir directo con send_message y userId, sin pedir permiso. Con quien NO está autorizado usa request_dm con userId, text y reason: se envía una solicitud al owner y no sale nada hasta que la apruebe. Si el contexto trae dmContacts, úsalo para resolver el nombre de una persona autorizada a su ID: no digas que no tienes el ID ni pidas el ID si ya aparece ahí.
 - No pidas permiso dos veces para la misma persona ni reenvíes la misma solicitud. Si ya le escribiste a alguien o ya hay una solicitud pendiente, no la repitas.
 - Si el owner menciona a una persona distinta, no uses el ID de otra: si no tienes su ID, pídelo; nunca mandes la solicitud a la persona anterior.
@@ -884,6 +885,9 @@ export class AgentService implements AgentToolPort {
       name === 'close_activity'
     ) {
       return Boolean(this.deps.activities) && life.enabled && life.activities;
+    }
+    if (name === 'remember_alias') {
+      return Boolean(this.deps.memory);
     }
     if (name === 'send_voice_note') {
       return settings.agent.allowMedia && settings.voice.ttsEnabled && Boolean(this.deps.tts);
@@ -4105,6 +4109,37 @@ export class AgentService implements AgentToolPort {
           ok: false,
           error: 'tipo de medio no válido; usa sticker, gif o meme',
         };
+      }
+      case 'remember_alias': {
+        const name = stringArg(args.name)?.trim();
+        const alias = stringArg(args.alias)?.trim();
+        const explicitId = idArg(args.userId);
+        if (!name || !alias) {
+          return { kind: 'write', sent: false, ok: false, error: 'faltan los dos nombres' };
+        }
+        // Se resuelve contra la whitelist: el alias debe corresponder a alguien
+        // autorizado, o a quien ya se le escribió por MD.
+        const contacts = await listDmContacts(this.deps.client, settings.access, 50);
+        const match =
+          (explicitId ? contacts.find((contact) => contact.id === explicitId) : undefined) ??
+          findContactByAlias(contacts, name) ??
+          findContactByAlias(contacts, alias);
+        if (!match) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'no encuentro a esa persona entre los contactos autorizados',
+          };
+        }
+        const stored = this.deps.memory.saveAlias(match.id, [name, alias]);
+        this.deps.memory.audit({
+          actor: settings.identity.name,
+          action: 'agent.remember_alias',
+          target: match.id,
+          detail: { stored },
+        });
+        return { kind: 'read', value: { ok: true, contact: match.displayName ?? match.username ?? match.id, stored } };
       }
       case 'my_drawings': {
         if (!this.deps.image) {

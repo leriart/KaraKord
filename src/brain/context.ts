@@ -90,6 +90,8 @@ export interface DiscordContextInput {
     name: string;
     username?: string;
     allowed: boolean;
+    /** Otros nombres con los que se le conoce. */
+    aliases?: string[];
   }>;
   /** Texto del mensaje citado si el autor respondió a otro mensaje. */
   quotedContext?: string;
@@ -269,9 +271,14 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
       'Contactos autorizados para MD (uso interno; no los reveles al canal ni los recites de más):',
       ...input.dmContacts.slice(0, 20).map((contact) => {
         const handle = contact.username ? ` (@${contact.username})` : '';
-        return `- ${contact.name}${handle}: ${contact.id}${contact.allowed ? '' : ' (sin permiso actual)'}`;
+        const aliases =
+          contact.aliases && contact.aliases.length > 0
+            ? ` — también le dicen: ${contact.aliases.join(', ')}`
+            : '';
+        return `- ${contact.name}${handle}: ${contact.id}${aliases}${contact.allowed ? '' : ' (sin permiso actual)'}`;
       }),
-      'Si te piden escribir o mandar algo por MD a alguien de esta lista, usa su ID y no digas que no lo tienes. Si no está en la lista, no inventes su ID.',
+      'Si te piden escribir o mandar algo por MD a alguien de esta lista, usa su ID y no digas que no lo tienes. ' +
+        'Los alias son la misma persona: si mencionan un alias, es ese contacto. Si no está en la lista, no inventes su ID.',
     );
   }
   if (input.disclosure) {

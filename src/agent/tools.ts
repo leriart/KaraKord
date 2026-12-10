@@ -829,6 +829,19 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'remember_alias',
+    description:
+      'Guardar que dos nombres son la misma persona (por ejemplo «Juanpa y Héctor son la misma persona»). Úsala cuando te lo digan; así no vuelves a preguntar el ID ni los tratas como personas distintas.',
+    parameters: object(
+      {
+        name: string('Nombre principal o tal como te lo dijeron.'),
+        alias: string('El otro nombre con el que se le conoce.'),
+        userId: string('ID de Discord de la persona, si lo sabes.'),
+      },
+      ['name', 'alias'],
+    ),
+  },
+  {
     name: 'my_drawings',
     description:
       'Consultar los dibujos que has hecho: sus ids, la petición, el modelo y la fecha. Úsala cuando te pregunten por tus dibujos o para reenviar uno con send_image.',

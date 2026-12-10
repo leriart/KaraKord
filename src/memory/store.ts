@@ -1185,6 +1185,45 @@ export class MemoryStore {
     );
   }
 
+  // ------------------------------------------------------------------ aliases
+
+  /** Guarda alias de una persona ("también le dicen X"). Devuelve la lista final. */
+  saveAlias(userId: string, names: string[]): string[] {
+    const existing = this.aliasesFor(userId);
+    const merged = new Set(existing);
+    for (const name of names) {
+      const clean = name.trim();
+      if (clean.length >= 2 && clean.length <= 60) merged.add(clean);
+    }
+    const value = JSON.stringify([...merged]);
+    const now = Date.now();
+    const row = this.db.prepare('SELECT 1 AS ok FROM user_aliases WHERE user_id = ?').get(userId);
+    if (row) {
+      this.db
+        .prepare('UPDATE user_aliases SET aliases = ?, updated_at = ? WHERE user_id = ?')
+        .run(value, now, userId);
+    } else {
+      this.db
+        .prepare('INSERT INTO user_aliases(user_id, aliases, updated_at) VALUES (?, ?, ?)')
+        .run(userId, value, now);
+    }
+    return [...merged];
+  }
+  
+  /** Alias guardados de una persona. */
+  aliasesFor(userId: string): string[] {
+    try {
+      const row = this.db
+        .prepare('SELECT aliases FROM user_aliases WHERE user_id = ?')
+        .get(userId) as { aliases: string } | undefined;
+      if (!row) return [];
+      const parsed = JSON.parse(row.aliases);
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
   // ------------------------------------------------------------------ facts
 
   async saveFacts(
