@@ -12,6 +12,7 @@
 import type { Brain } from '../brain/types.js';
 import type { Logger } from '../logger.js';
 import { truncate } from '../util/text.js';
+import { stripResidualDirectives } from '../actions/toolDirectives.js';
 
 export interface VoiceLineRequest {
   /** Qué acaba de pasar, en una frase para el modelo. No se muestra tal cual. */
@@ -53,6 +54,8 @@ export function cleanVoiceLine(raw: string, maxChars: number): string {
   text = text.replace(/^["'«“]+|["'»”]+$/g, '').trim();
   // Sin menciones masivas ni de roles: es un aviso, no una convocatoria.
   text = text.replace(/@(everyone|here)/gi, '$1').replace(/<@&\d+>/g, '');
+  // Ni sintaxis interna de herramientas: un aviso no lleva directivas.
+  text = stripResidualDirectives(text);
   return text.length > maxChars ? truncate(text, maxChars) : text;
 }
 

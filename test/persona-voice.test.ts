@@ -60,6 +60,7 @@ describe('PersonaVoice', () => {
   it('limpia comillas, saltos, etiquetas y menciones masivas', () => {
     expect(cleanVoiceLine('Respuesta: «Hola\n\n@everyone»', 100)).toBe('Hola everyone');
     expect(cleanVoiceLine('x'.repeat(500), 50).length).toBeLessThanOrEqual(50);
+    expect(cleanVoiceLine('[[reply_to_current]] Ya quedó.', 100)).toBe('Ya quedó.');
     expect(isUsableVoiceLine('Como IA no tengo permitido eso')).toBe(false);
     expect(isUsableVoiceLine('Ya quedó.')).toBe(true);
   });
