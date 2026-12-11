@@ -23,6 +23,7 @@ import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate }
 import { humanizeReplyText, stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { parseTextualToolCalls, stripResidualDirectives } from './toolDirectives.js';
 import { safeTimezone } from '../util/ids.js';
+import { startTyping } from '../util/typing.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
 import { buildGuildContext } from '../memory/guildContext.js';
 import { buildAuthorContext } from '../memory/authorContext.js';
@@ -223,7 +224,7 @@ export class ResponseService {
     verdict: ResponseVerdict,
     options: ResponseOptions = {},
   ): Promise<ResponseOutcome> {
-    const typing = startTyping(message.channel);
+    const typing = startTyping(message.channel as { sendTyping?: () => Promise<unknown> });
     try {
       return await this.respondInner(message, verdict, options);
     } finally {
@@ -2713,18 +2714,6 @@ function toolOutcomePayload(tool: string, outcome: ToolOutcome): string {
   }
   const text = JSON.stringify({ tool, ...payload });
   return text.length > 4_000 ? `${text.slice(0, 4_000)}…` : text;
-}
-
-function startTyping(channel: Message['channel']): { stop: () => void } {
-  if (!('sendTyping' in channel) || typeof channel.sendTyping !== 'function') {
-    return { stop: () => undefined };
-  }
-  void channel.sendTyping().catch(() => undefined);
-  const timer = setInterval(() => {
-    void channel.sendTyping().catch(() => undefined);
-  }, 8_000);
-  timer.unref?.();
-  return { stop: () => clearInterval(timer) };
 }
 
 function threadName(text: string, botName = 'Bot'): string {

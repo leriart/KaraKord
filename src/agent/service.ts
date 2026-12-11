@@ -52,6 +52,7 @@ import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
+import { startTyping } from '../util/typing.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isDmAllowed } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
@@ -499,6 +500,8 @@ export class AgentService implements AgentToolPort {
   private readonly textSends = new WeakMap<AgentEvent, number>();
   /** Acciones de escritura por turno durante la redacción de la respuesta. */
   private readonly writeActions = new WeakMap<AgentEvent, number>();
+  /** "Escribiendo…" activo mientras se dibuja, por jobId. */
+  private readonly drawTyping = new Map<string, { stop: () => void }>();
 
   constructor(private readonly deps: AgentDeps) {}
 
@@ -518,7 +521,7 @@ export class AgentService implements AgentToolPort {
     references?: Array<{ mime: string; base64: string }>;
   }): ImageJob | null {
     if (!this.deps.image) return null;
-    return this.deps.image.startJob({
+    const job = this.deps.image.startJob({
       prompt: input.prompt,
       channelId: input.channelId,
       ...(input.guildId ? { guildId: input.guildId } : {}),
@@ -531,6 +534,24 @@ export class AgentService implements AgentToolPort {
       ...(input.nsfw ? { engineOverride: 'flux2-nsfw' as const } : {}),
       ...(input.references?.length ? { references: input.references } : {}),
     });
+    if (!job) return null;
+    // Sin mensaje inmediato, el "escribiendo" cubre la espera del dibujo.
+    const channel = this.deps.client?.channels?.cache?.get?.(input.channelId) ?? null;
+    this.drawTyping.set(
+      job.id,
+      startTyping(channel as { sendTyping?: () => Promise<unknown> } | null),
+    );
+    const guard = setTimeout(() => this.stopDrawTyping(job.id), 5 * 60_000);
+    guard.unref?.();
+    return job;
+  }
+
+  /** Corta el "escribiendo" del dibujo cuando el trabajo termina. */
+  stopDrawTyping(jobId: string): void {
+    const handle = this.drawTyping.get(jobId);
+    if (!handle) return;
+    handle.stop();
+    this.drawTyping.delete(jobId);
   }
 
   /** Herramientas que el modelo puede usar mientras redacta una respuesta. */
@@ -561,6 +582,13 @@ export class AgentService implements AgentToolPort {
   async run(event: AgentEvent, now = Date.now()): Promise<AgentRunResult> {
     const key = `${event.guildId ?? 'dm'}:${event.channelId ?? 'global'}`;
     return this.queue.run(key, async () => {
+      // El turno puede tardar (una imagen son 60-90 s): se mantiene el
+      // "escribiendo…" mientras dura, no solo al enviar.
+      const channel = event.channelId
+        ? (this.deps.client?.channels?.cache?.get?.(event.channelId) ?? null)
+        : null;
+      const typing = startTyping(channel as { sendTyping?: () => Promise<unknown> } | null);
+      try {
       // En pausa global el agente no actúa por su cuenta ni tras una respuesta.
       if (this.deps.settings.get().behavior.paused) {
         return { planned: 0, executed: 0, sent: false, skipped: 'pausa global' };
@@ -580,6 +608,9 @@ export class AgentService implements AgentToolPort {
           sent: false,
           skipped: 'tiempo de agente agotado o error',
         };
+      }
+      } finally {
+        typing.stop();
       }
     });
   }

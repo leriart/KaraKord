@@ -758,16 +758,8 @@ export async function handleMessageCreate(
         ]
           .filter(Boolean)
           .join(' · ');
-        const line = deps.voiceLine
-          ? await deps.voiceLine.say({
-              situation: 'Acabas de encargar un dibujo por el comando advanced y tardará un rato.',
-              facts: { resumen, pedido: promptFinal.slice(0, 300) },
-              fallback: `Advanced: ${resumen}. Lo estoy dibujando, te lo mando cuando salga.`,
-              channelId: message.channelId,
-              ...(message.guildId ? { guildId: message.guildId } : {}),
-            })
-          : `Advanced: ${resumen}. Lo estoy dibujando, te lo mando cuando salga.`;
-        await message.reply(line).catch(() => undefined);
+        // Sin confirmación inmediata: la imagen llega con su propio texto al
+        // terminar. Mientras tanto se ve el "escribiendo".
         deps.logger.info(
           { jobId: job.id, nsfw: avanzado.nsfw, pose: avanzado.pose, refs: referencias.length },
           'Comando advanced',
@@ -789,16 +781,7 @@ export async function handleMessageCreate(
       userId: ownerId,
     });
     if (job) {
-      const line = deps.voiceLine
-        ? await deps.voiceLine.say({
-            situation: 'Acabas de encargar el dibujo que te pidieron; todavía se está generando.',
-            facts: { pedido: pedidoAdulto.slice(0, 300) },
-            fallback: 'Va, lo estoy haciendo. Te lo mando en cuanto salga.',
-            channelId: message.channelId,
-            ...(message.guildId ? { guildId: message.guildId } : {}),
-          })
-        : 'Va, lo estoy haciendo. Te lo mando en cuanto salga.';
-      await message.reply(line).catch(() => undefined);
+      // Sin respuesta instantánea: se entrega cuando el dibujo esté listo.
       deps.logger.info({ jobId: job.id }, 'Dibujo adulto encargado por bypass del owner');
       return;
     }

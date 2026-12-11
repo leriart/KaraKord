@@ -1023,6 +1023,8 @@ async function main(): Promise<void> {
   // cuando un dibujo termina para que decida cuándo entregarlo.
   imageHooks.onBusyChange = (busy, label) => presence.setBusy(busy, label);
   imageHooks.onJobSettled = (job) => {
+    // El dibujo terminó: se apaga el "escribiendo" que cubría la espera.
+    agent.stopDrawTyping(job.id);
     // Diario propio: solo lo que pasó en un servidor, nunca lo de un MD.
     const life = settings.get().humanity.life;
     if (job.status === 'done' && job.guildId && life.enabled && life.routine) {
