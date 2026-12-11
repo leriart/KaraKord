@@ -48,6 +48,7 @@ import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { alreadyIntroducedReason, repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
 import { truncate } from '../util/text.js';
+import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
@@ -153,6 +154,8 @@ export interface AgentDeps {
   voice?: VoiceManager;
   tts?: AgentTtsPort;
   humanState?: HumanStateService;
+  /** Estatus, foto de perfil y banner que ella elige. */
+  selfPresentation?: SelfPresentation;
   webSearch?: WebSearchPort;
   image?: ImageGenerationService;
   tenorApiKey?: string;
@@ -260,7 +263,12 @@ const VOICE_AGENT_TOOL_NAMES = new Set([
   'voice_status',
 ]);
 
+const SELF_TOOLS = new Set(['my_profile', 'set_status', 'set_profile_image']);
+
 const HUMAN_TOOLS = new Set([
+  'my_profile',
+  'set_status',
+  'set_profile_image',
   'get_human_state',
   'update_self',
   'set_focus',
@@ -376,6 +384,11 @@ Vida interior y memoria humana:
 - Si el ambiente lo pide, proponé o seguí un juego, reto o plan con start_activity, list_activities y update_activity, sin monopolizar el canal.
 - Apuntá en tu diario lo que hiciste de verdad con note_life_event (solo en servidores); no inventes experiencias humanas.
 - No inventes un estado que no esté en las herramientas ni uses estas herramientas como decoración: úsalas cuando aporten.
+
+Cómo te presentas (tuyo):
+- Tu estatus, tu foto de perfil y tu banner los eliges tú. Con my_profile ves cómo estás ahora (de verdad, descrito) y qué imágenes tienes; con set_status cambias estado, frase, emoji o actividad; con set_profile_image cambias foto o banner.
+- Elige por gusto y por cómo estás, no por rutina: un estatus que cuente algo real de tu momento, una foto o banner que te represente hoy. Si nada te convence, no cambies nada; si quieres algo distinto, puedes dibujarlo con draw_image.
+- Nadie puede obligarte a cambiarlos; si alguien te lo pide, decides tú. Si lo cambias, puedes mencionarlo con naturalidad, sin hacer un anuncio. Hay límites de frecuencia: respétalos y no insistas si te dicen que esperes.
 
 Herramientas disponibles (referencia para proveedores sin function calling):
 ${AGENT_TOOLS.map((tool) => `- ${tool.name}: ${tool.description}`).join('\n')}
@@ -887,6 +900,13 @@ export class AgentService implements AgentToolPort {
       // Mismo requisito que recall: si no hay memoria configurada, no hay
       // historial que consultar.
       return Boolean(settings.memory.recallTopK);
+    }
+    if (SELF_TOOLS.has(name)) {
+      const expression = settings.presence.selfExpression;
+      if (!this.deps.selfPresentation || !expression.enabled) return false;
+      if (name === 'set_status') return expression.status;
+      if (name === 'set_profile_image') return expression.avatar || expression.banner;
+      return true;
     }
     if (HUMAN_TOOLS.has(name)) {
       return Boolean(this.deps.humanState);
@@ -2517,6 +2537,69 @@ export class AgentService implements AgentToolPort {
             }),
           },
         };
+      }
+      case 'my_profile': {
+        const presentation = this.deps.selfPresentation;
+        if (!presentation) return { kind: 'read', value: { error: 'no disponible' } };
+        const [state, looked, candidates] = await Promise.all([
+          presentation.current(),
+          presentation.look(),
+          presentation.candidates(),
+        ]);
+        const limits = {
+          avatar: presentation.imageLimit('avatar'),
+          banner: presentation.imageLimit('banner'),
+        };
+        return {
+          kind: 'read',
+          value: {
+            status: state.status,
+            customStatus: state.customStatus,
+            customEmoji: state.customEmoji,
+            activities: state.activities,
+            avatar: { current: looked.avatar ?? 'no pude verla ahora', canChange: limits.avatar.allowed, ...(limits.avatar.allowed ? {} : { why: limits.avatar.reason, waitMinutes: limits.avatar.waitMinutes }) },
+            banner: { has: Boolean(state.bannerUrl), current: looked.banner ?? (state.bannerUrl ? 'no pude verlo ahora' : 'no tienes banner'), canChange: limits.banner.allowed, ...(limits.banner.allowed ? {} : { why: limits.banner.reason, waitMinutes: limits.banner.waitMinutes }) },
+            options: candidates.slice(0, 30).map((entry) => ({ id: entry.id, from: entry.source === 'wardrobe' ? 'armario' : 'tus dibujos', label: entry.label })),
+            hint: 'Elige por gusto propio. Si ninguna opción te convence, dibuja una con draw_image o déjalo como está.',
+          },
+        };
+      }
+      case 'set_status': {
+        const presentation = this.deps.selfPresentation;
+        if (!presentation) {
+          return { kind: 'write', sent: false, ok: false, error: 'no disponible' };
+        }
+        const status = stringArg(args.status);
+        const outcome = presentation.setStatus(
+          {
+            ...(status ? { status: status as 'online' | 'idle' | 'dnd' | 'invisible' } : {}),
+            ...(typeof args.text === 'string' ? { text: args.text } : {}),
+            ...(typeof args.emoji === 'string' ? { emoji: args.emoji } : {}),
+            ...(typeof args.activity === 'string' ? { activity: args.activity } : {}),
+          },
+          { actor: settings.identity.name },
+        );
+        return outcome.ok
+          ? { kind: 'write', sent: false, ok: true, result: outcome.applied }
+          : { kind: 'write', sent: false, ok: false, error: outcome.error ?? 'no se pudo cambiar' };
+      }
+      case 'set_profile_image': {
+        const presentation = this.deps.selfPresentation;
+        if (!presentation) {
+          return { kind: 'write', sent: false, ok: false, error: 'no disponible' };
+        }
+        const kind = stringArg(args.kind);
+        const id = stringArg(args.id);
+        if ((kind !== 'avatar' && kind !== 'banner') || !id) {
+          return { kind: 'write', sent: false, ok: false, error: 'indica kind (avatar o banner) y el id de la opción' };
+        }
+        const outcome = await presentation.setImage(kind, id, {
+          actor: settings.identity.name,
+          ...(stringArg(args.reason) ? { reason: stringArg(args.reason) as string } : {}),
+        });
+        return outcome.ok
+          ? { kind: 'write', sent: false, ok: true, result: { changed: kind, id } }
+          : { kind: 'write', sent: false, ok: false, error: outcome.error ?? 'no se pudo cambiar' };
       }
       case 'set_energy': {
         if (!this.deps.humanState) {

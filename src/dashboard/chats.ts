@@ -193,7 +193,7 @@ export function chatFailures(db: Db, channelId: string, since: number): ChatFail
 
 // ------------------------------------------------------------ actividad
 
-export type ActivityCategory = 'message' | 'dm' | 'drawing' | 'reaction' | 'voice' | 'other';
+export type ActivityCategory = 'message' | 'dm' | 'drawing' | 'reaction' | 'voice' | 'profile' | 'other';
 export type ActivityStatus = 'ok' | 'failed' | 'blocked';
 
 export interface ActivityEntry {
@@ -208,10 +208,12 @@ export interface ActivityEntry {
   detail?: string;
 }
 
-const ACTIVITY_PREFIXES = ['agent.', 'voice.', 'reaction.', 'message.', 'thread.', 'poll.', 'invite.', 'human.'];
-const ACTIVITY_EXCLUDED = new Set(['voice.test']);
+const ACTIVITY_PREFIXES = ['agent.', 'voice.', 'reaction.', 'message.', 'thread.', 'poll.', 'invite.', 'human.', 'self.'];
+// `human.set_*` duplican lo que ya registra `self.*`.
+const ACTIVITY_EXCLUDED = new Set(['voice.test', 'human.set_status', 'human.set_profile_image']);
 
 export function categorize(action: string): ActivityCategory {
+  if (action.startsWith('self.')) return 'profile';
   if (action === 'agent.send_dm' || action === 'voice.dm_response') return 'dm';
   if (action.startsWith('voice.')) return 'voice';
   if (action.startsWith('reaction.') || action === 'agent.react') return 'reaction';

@@ -54,6 +54,7 @@ import { JobsRepo } from './scheduler/jobs.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import { ReminderService } from './scheduler/reminders.js';
 import { PresenceService } from './scheduler/presence.js';
+import { SelfPresentation } from './human/selfPresentation.js';
 import { scheduleDailyAdaptive, scheduleInterval, type Stoppable } from './scheduler/recurring.js';
 import { inflightCount } from './util/inflight.js';
 import { SummaryService } from './memory/summaries.js';
@@ -404,7 +405,22 @@ async function main(): Promise<void> {
     capabilities.registerBuiltin(builtin);
   }
 
+  // La presencia se crea más abajo; el servicio la refresca cuando exista.
+  let presenceRef: PresenceService | undefined;
+  const selfPresentation = new SelfPresentation({
+    client,
+    settings,
+    memory,
+    logger,
+    metrics,
+    image: imageGeneration,
+    getDir: () => config.image.outputDir,
+    refreshPresence: () => presenceRef?.refresh(),
+    vision: visionRouter,
+  });
+
   const agent = new AgentService({
+    selfPresentation,
     voiceLine: personaVoice,
     client,
     brain: agentBrain,
@@ -963,6 +979,7 @@ async function main(): Promise<void> {
         logger,
         health,
         capabilities,
+        selfPresentation,
         summaries,
         tts,
         voice,
@@ -993,6 +1010,7 @@ async function main(): Promise<void> {
     });
 
   const presence = new PresenceService(client, settings, logger, metrics);
+  presenceRef = presence;
 
   // Presencia «trabajando en algo» mientras la GPU dibuja, y aviso al agente
   // cuando un dibujo termina para que decida cuándo entregarlo.
@@ -1347,6 +1365,33 @@ async function main(): Promise<void> {
         await initiative.runAll();
       }),
     );
+    // Autoexpresión: cada tanto revisa cómo se siente y decide si quiere cambiar
+    // su estatus, su foto o su banner. Puede no hacer nada, y casi siempre no lo hace.
+    const runSelfExpressionTick = async (): Promise<void> => {
+      const runtime = settings.get();
+      const expression = runtime.presence.selfExpression;
+      if (
+        runtime.behavior.paused ||
+        !runtime.humanity.enabled ||
+        !runtime.agent.enabled ||
+        !expression.enabled ||
+        !expression.autonomous
+      ) {
+        return;
+      }
+      await agent
+        .run({
+          type: 'scheduled',
+          autonomous: true,
+          goal:
+            'Momento tranquilo para ti. Mira cómo te sientes ahora (get_mood o get_human_state), la hora que es y cómo ha ido el día, y consulta my_profile para ver cómo te presentas. Decide por gusto propio si tu estatus sigue siendo cierto: si ya no lo es, cámbialo con set_status por algo que cuente tu momento real (puede ser una frase corta, un estado o una actividad). Si hace tiempo que no cambias tu foto o tu banner y alguna de las imágenes de tus opciones te apetece de verdad, puedes cambiarla con set_profile_image; si ninguna te convence, no cambies nada. La mayoría de las veces lo correcto es no tocar nada: usa no_action. No escribas mensajes a nadie en este turno y no inventes cosas que no hiciste.',
+          reason: 'autoexpresión',
+        })
+        .catch((error: unknown) => {
+          logger.debug({ err: error }, 'Pulso de autoexpresión falló');
+        });
+    };
+    timers.push(scheduleInterval(3 * 60 * 60_000, runSelfExpressionTick));
     const firstProactiveTick = setTimeout(() => void runProactiveTick(), 60_000);
     firstProactiveTick.unref?.();
     const firstInitiativeTick = setTimeout(

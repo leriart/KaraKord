@@ -3249,7 +3249,7 @@ async function runChatGlobalSearch(query, before) {
 
 const ACTION_CATEGORIES = [
   ['', 'Todo'], ['message', 'Mensajes'], ['dm', 'MD'], ['drawing', 'Dibujos'],
-  ['reaction', 'Reacciones'], ['voice', 'Voz'], ['other', 'Otros'],
+  ['reaction', 'Reacciones'], ['voice', 'Voz'], ['profile', 'Perfil'], ['other', 'Otros'],
 ];
 const ACTION_STATUS_LABEL = { ok: 'hecho', failed: 'falló', blocked: 'bloqueado' };
 const ACTION_STATUS_PILL = { ok: 'ok', failed: 'bad', blocked: 'warn' };

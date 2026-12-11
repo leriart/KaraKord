@@ -115,6 +115,17 @@ export const runtimeSettingsSchema = z.object({
     status: z.enum(['online', 'idle', 'dnd', 'invisible']),
     customStatus: z.string().max(128),
     customEmoji: z.string().max(16),
+    /** Ella elige su estatus, foto y banner dentro de estos límites. */
+    selfExpression: z.object({
+      enabled: z.boolean(),
+      status: z.boolean(),
+      avatar: z.boolean(),
+      banner: z.boolean(),
+      /** Revisa por su cuenta cómo se siente y si quiere cambiar algo. */
+      autonomous: z.boolean(),
+      minHoursBetweenImageChanges: z.number().min(0).max(168),
+      dailyImageChanges: z.number().int().min(0).max(10),
+    }),
   }),
   summary: z.object({
     hour: z.number().int().min(0).max(23),
@@ -385,6 +396,15 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
       status: 'online',
       customStatus: '',
       customEmoji: '',
+      selfExpression: {
+        enabled: !testing,
+        status: true,
+        avatar: true,
+        banner: true,
+        autonomous: !testing,
+        minHoursBetweenImageChanges: 6,
+        dailyImageChanges: 3,
+      },
     },
     summary: { hour: config.summaryHour, minMessages: config.summaryMinMessages },
     identity: {

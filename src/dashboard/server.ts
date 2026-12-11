@@ -63,6 +63,7 @@ const MAX_BODY = 1_000_000;
 export const HEALTH_READY_GRACE_MS = 90_000;
 
 import type { MessageRecord } from '../memory/store.js';
+import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { ImageGenerationService } from '../actions/imageGeneration.js';
 import {
   botActivity,
@@ -93,6 +94,8 @@ export interface DashboardDeps {
   /** Runner de jobs; permite abortar un handler en vuelo al cancelarlo. */
   scheduler?: Pick<Scheduler, 'abort'>;
   image?: ImageGenerationService;
+  /** Estatus, foto de perfil y banner que elige el bot. */
+  selfPresentation?: SelfPresentation;
   invalidateBrain?: () => void;
   /** Solo para pruebas: inyecta `fetch` en el flujo de GitHub Copilot. */
   copilotNet?: CopilotNetOptions;
@@ -2093,7 +2096,7 @@ function describeMessageContent(content: string): {
     if (!session) return;
     const query = z
       .object({
-        category: z.enum(['message', 'dm', 'drawing', 'reaction', 'voice', 'other']).optional(),
+        category: z.enum(['message', 'dm', 'drawing', 'reaction', 'voice', 'profile', 'other']).optional(),
         status: z.enum(['ok', 'failed', 'blocked']).optional(),
         hours: z.coerce.number().int().min(1).max(24 * 90).default(24 * 7),
         limit: z.coerce.number().int().min(1).max(500).default(150),

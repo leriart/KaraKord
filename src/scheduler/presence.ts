@@ -70,6 +70,11 @@ export class PresenceService {
     this.timer = undefined;
   }
 
+  /** Reaplica la presencia ya (p. ej. tras elegir un estatus nuevo). */
+  refresh(): void {
+    this.apply();
+  }
+
   rotate(): void {
     // Mientras hay una tarea en curso, la presencia no rota.
     if (this.busyLabel) return;

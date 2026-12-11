@@ -842,6 +842,44 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'my_profile',
+    description:
+      'Ver cómo te presentas ahora: tu foto de perfil y tu banner actuales (los ves de verdad, descritos), tu estatus y qué imágenes tienes para cambiarlos (tus dibujos y tu armario). Úsala antes de cambiar tu foto o banner, o cuando te pregunten cómo te ves.',
+    readOnly: true,
+    reply: true,
+    parameters: EMPTY,
+  },
+  {
+    name: 'set_status',
+    description:
+      'Elegir tu estatus en Discord: estado (online, idle, dnd, invisible), una frase personalizada, un emoji y/o una actividad («escuchando lo-fi»). Elígelo según cómo estás de verdad ahora; no copies un ejemplo ni lo cambies sin motivo. Una frase vacía la quita.',
+    reply: true,
+    parameters: object({
+      status: {
+        type: 'string',
+        enum: ['online', 'idle', 'dnd', 'invisible'],
+        description: 'Tu estado: online, idle (ausente), dnd (no molestar) o invisible.',
+      },
+      text: string('Frase personalizada (hasta 128 caracteres). Vacía para quitarla.'),
+      emoji: string('Emoji de la frase personalizada.'),
+      activity: string('Actividad, p. ej. «jugando a algo», «escuchando música» o «viendo una serie». Vacía para quitarla.'),
+    }),
+  },
+  {
+    name: 'set_profile_image',
+    description:
+      'Cambiar tu foto de perfil o tu banner por una imagen que te guste, elegida entre las opciones de my_profile (tus dibujos o tu armario). Tiene límites de frecuencia. Cámbiala solo si de verdad te apetece; nadie puede obligarte.',
+    reply: true,
+    parameters: object(
+      {
+        kind: { type: 'string', enum: ['avatar', 'banner'], description: 'avatar = foto de perfil; banner = banner.' },
+        id: string('Id exacto de la opción (por ejemplo drawing:xxxx o wardrobe:xxxx).'),
+        reason: string('Por qué la eliges, en tus palabras.'),
+      },
+      ['kind', 'id'],
+    ),
+  },
+  {
     name: 'my_drawings',
     description:
       'Consultar los dibujos que has hecho: sus ids, la petición, el modelo y la fecha. Úsala cuando te pregunten por tus dibujos o para reenviar uno con send_image.',
