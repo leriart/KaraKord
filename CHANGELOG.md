@@ -43,6 +43,9 @@ entre 2026-12-05 y 2026-12-09.
   Discord y verificación por firma. Un adjunto no se descarta por un
   `content-type` ausente, y el bot ya no afirma que no se envió cuando falla la
   descarga.
+- Chat de texto del canal de voz: solo los participantes del VC pueden escribir
+  y recibir respuesta; el bot contesta con voz y deja el mismo texto en el chat
+  para quien no pueda oírlo.
 
 
 - Catálogo de modelos de imagen de Replicate consultado por API desde el panel:

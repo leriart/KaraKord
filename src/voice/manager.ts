@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import {
   ChannelType,
   PermissionFlagsBits,
+  Routes,
   type Client,
   type Guild,
   type GuildBasedChannel,
   type GuildMember,
+  type Message,
 } from 'discord.js';
 import {
   AudioPlayerStatus,
@@ -27,6 +29,7 @@ import {
   BrainError,
   type Brain,
   type BrainReply,
+  type ChatContentPart,
   type ChatMessage,
   type ChatRequest,
 } from '../brain/types.js';
@@ -89,6 +92,7 @@ import {
 } from './dmBridge.js';
 import type { TtsService } from './tts.js';
 import type { AgentToolPort } from '../agent/port.js';
+import { collectImageParts } from '../actions/vision.js';
 import { MEME_TEMPLATES } from '../actions/memes.js';
 import { listGuildStickers } from '../actions/stickers.js';
 
@@ -316,6 +320,8 @@ interface VoiceSession {
   /** Transcripciones en vuelo; se esperan antes de tomar la palabra. */
   transcribing: number;
   speechQueue: Promise<void>;
+  /** Cola de turnos escritos en el chat del VC; conserva el orden. */
+  textTurnQueue: Promise<void>;
   destroyed: boolean;
   listening: boolean;
   greetedNames: Set<string>;
@@ -553,6 +559,7 @@ export class VoiceManager {
       processing: 0,
       transcribing: 0,
       speechQueue: Promise.resolve(),
+      textTurnQueue: Promise.resolve(),
       destroyed: false,
       listening: options.listen !== false && this.canListen,
       greetedNames: new Set(),
@@ -645,6 +652,358 @@ export class VoiceManager {
       return false;
     }
     return this.leave(session.guildId);
+  }
+
+  /**
+   * Turno escrito en el chat del canal de voz. Solo se atiende a quien está
+   * dentro de ese mismo VC: la persona que no puede (o no quiere) hablar
+   * escribe y recibe la respuesta en voz, con el mismo texto publicado en el
+   * chat para poder leerlo. Devuelve true si el mensaje era de la llamada,
+   * aunque el turno se descarte por límite o falle después.
+   */
+  async handleTextMessage(message: Message): Promise<boolean> {
+    if (!message.inGuild()) return false;
+    const session = this.sessions.get(message.guildId);
+    if (!session || session.destroyed) return false;
+    if (message.channelId !== session.channelId) return false;
+    if (message.author.bot) return false;
+    const guild = message.guild;
+    if (!guild) return false;
+    // La llamada es la audiencia: un mensaje de alguien que no está en el VC
+    // no es un turno de la llamada y el handler normal ya lo ignora.
+    const voiceState = guild.voiceStates.cache.get(message.author.id);
+    if (voiceState?.channelId !== session.channelId) return false;
+    const text = message.content.trim();
+    let parts: ChatContentPart[] = [];
+    if (message.attachments.size > 0) {
+      try {
+        parts = (await collectImageParts(message)).parts;
+      } catch (error) {
+        this.deps.logger.debug(
+          { err: error, messageId: message.id },
+          'No se pudo leer la imagen del chat de la llamada',
+        );
+      }
+    }
+    if (!text && parts.length === 0) return false;
+    const query = text || '[imagen]';
+    // Un turno a la vez por sesión: dos mensajes seguidos no se contestan en
+    // desorden ni se pisan al hablar. Un fallo no rompe la cola.
+    const previous = session.textTurnQueue ?? Promise.resolve();
+    const task = previous.then(
+      () => this.processTextTurn(session, message, guild, query, parts),
+      () => this.processTextTurn(session, message, guild, query, parts),
+    );
+    session.textTurnQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    try {
+      await task;
+    } catch (error) {
+      this.deps.logger.warn(
+        { err: error, guildId: session.guildId, messageId: message.id },
+        'Fallo el turno de texto en la llamada',
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Responde un mensaje escrito en el chat del VC: guarda el turno, arma el
+   * contexto de la llamada, contesta con el modelo, lo dice en voz y deja el
+   * mismo texto en el chat. Sin consentimiento contesta, pero no persiste.
+   */
+  private async processTextTurn(
+    session: VoiceSession,
+    message: Message,
+    guild: Guild,
+    query: string,
+    parts: ChatContentPart[],
+  ): Promise<void> {
+    if (session.destroyed) return;
+    if (session.processing >= VOICE_MAX_CONCURRENT_UTTERANCES) {
+      this.deps.logger.debug(
+        { guildId: session.guildId, processing: session.processing },
+        'Chat de la llamada: turno descartado por demasiadas respuestas simultáneas',
+      );
+      return;
+    }
+    const runtime = this.deps.settings.get();
+    const userId = message.author.id;
+    const member = guild.members.cache.get(userId) ?? message.member ?? null;
+    const authorName =
+      member?.displayName ?? message.author.globalName ?? message.author.username ?? userId;
+    const canRemember =
+      !this.deps.social || this.deps.social.canRemember(userId, session.guildId);
+    const now = Date.now();
+    session.processing += 1;
+    try {
+      session.timeline.recordTurn({
+        id: message.id,
+        speakerId: userId,
+        speakerName: authorName,
+        text: query,
+        startedAt: message.createdTimestamp,
+        endedAt: now,
+        addressed: true,
+        kind: 'text',
+      });
+      if (canRemember) {
+        this.deps.memory.recordMessage({
+          id: message.id,
+          channelId: session.channelId,
+          guildId: session.guildId,
+          userId,
+          authorName,
+          role: 'user',
+          content: `[chat] ${query}`,
+          surface: 'voice',
+          createdAt: message.createdTimestamp,
+        });
+        void this.deps.memory
+          .indexText('message', message.id, `[chat] ${query}`)
+          .catch((error: unknown) =>
+            this.deps.logger.debug(
+              { err: error, userId, messageId: message.id },
+              'No se pudo indexar el mensaje del chat de la llamada',
+            ),
+          );
+      }
+
+      // Pausa global: el turno se guarda como contexto, pero no se habla. Solo
+      // el owner puede seguir hablándole, igual que en el turno de voz.
+      if (runtime.behavior.paused && !runtime.access.ownerUsers.includes(userId)) {
+        this.deps.metrics.counter('karakord_voice_paused_skipped_total');
+        return;
+      }
+
+      const humansInCall = this.presentHumans(session, guild);
+      const visibleChannelIds =
+        canRemember && guild
+          ? this.textChannelsVisibleToPresentHumans(session, guild, humansInCall)
+          : undefined;
+      const callContext = this.buildCallContext(session, guild, userId);
+      const textContext = this.buildTextChannelsContext(session, query);
+      const callHistory = this.buildCallHistoryContext(
+        session,
+        humansInCall,
+        visibleChannelIds,
+        query,
+      );
+      const voiceChannel = guild.channels.cache.get(session.channelId) as
+        | { name?: string }
+        | undefined;
+      const timeZone =
+        runtime.participation.quietHours.timezone || this.deps.config.karakord.timezone;
+      const panorama = session.timeline.describePanorama({
+        now,
+        timeZone,
+        botName: runtime.identity.name,
+        maxTurns: 14,
+        maxDirectMessages: panoramaDirectMessages(humansInCall.length, 4),
+        maxChars: 2_400,
+      });
+      const situation = [
+        callContext,
+        session.callSummary
+          ? `Resumen de lo hablado antes en esta llamada: ${session.callSummary}`
+          : '',
+        panorama,
+        textContext,
+        callHistory,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const history = this.deps.memory
+        .recentMessages(session.channelId, 32)
+        .filter((entry) => entry.id !== message.id);
+      const messages = buildDiscordMessages({
+        authorId: userId,
+        authorName,
+        content: `[Chat de llamada] ${authorName} (${userId}): ${query}`,
+        channelId: session.channelId,
+        channelName: voiceChannel?.name,
+        guildId: session.guildId,
+        guildName: guild.name,
+        isDM: false,
+        isOwner: runtime.access.ownerUsers.includes(userId),
+        isMentioned: true,
+        replyToBot: false,
+        history,
+        historyWindow: 24,
+        situation,
+        inVoice: true,
+        time: { now, timeZone },
+        persona: runtime.identity,
+        botName: runtime.identity.name,
+        disclosure: runtime.humanity.disclosure,
+      });
+      const humanState = this.deps.humanState?.summary({
+        guildId: session.guildId,
+        channelId: session.channelId,
+        userId,
+      });
+      if (messages[0]) {
+        messages[0].content +=
+          '\nLa persona te escribe por el chat de la llamada porque no puede o no quiere hablar. Contesta en voz, una o dos frases, como en la llamada; no uses markdown, listas, enlaces ni emojis. Después deja el mismo texto en el chat para que lo pueda leer.' +
+          '\nSi te piden salir o colgar, incluye [[leave]] en tu respuesta.' +
+          (humanState
+            ? `\nESTADO HUMANO (tuyo, persistente): ${JSON.stringify(humanState)}. Úsalo para retomar el foco o lo pendiente; no lo recites como una ficha.`
+            : '');
+      }
+      const current = messages[messages.length - 1];
+      if (parts.length > 0 && current) {
+        current.parts = parts;
+        if (messages[0]) {
+          messages[0].content +=
+            '\nLa persona adjuntó una imagen en el chat de la llamada: mírala antes de responder y di qué se ve.';
+        }
+      }
+
+      const toolTurn = Boolean(this.agent && looksLikeVoiceToolRequest(query));
+      const voiceTools = toolTurn
+        ? (this.agent?.voiceTools?.() ??
+          this.agent?.replyTools().filter((tool) => tool.function.name !== 'send_voice_note') ??
+          [])
+        : [];
+      const request: ChatRequest = {
+        sessionKey: `karakord:voice:${session.guildId}:${session.channelId}`,
+        messages,
+        maxTokens: 700,
+        temperature: 0.8,
+        ...(voiceTools.length > 0
+          ? { tools: voiceTools, toolChoice: 'auto' as const }
+          : {}),
+      };
+      let reply: BrainReply;
+      try {
+        reply = await this.deps.brain.chat(request);
+      } catch (error) {
+        if (!(error instanceof BrainError) || !/sin contenido/i.test(error.message)) throw error;
+        // DeepSeek puede gastar el presupuesto en razonamiento y devolver vacío.
+        reply = await this.deps.brain.chat({ ...request, maxTokens: 900, temperature: 0.6 });
+      }
+      if (reply.toolCalls?.length && this.agent) {
+        reply = await this.resolveVoiceTools(session, messages, request, reply, {
+          guildId: session.guildId,
+          channelId: session.channelId,
+          userId,
+          messageId: message.id,
+          goal: query,
+        });
+      }
+      this.deps.cost.record({
+        channelId: session.channelId,
+        kind: 'voice.reply',
+        usage: reply.usage,
+        promptText: query,
+        responseText: reply.text,
+      });
+      if (session.destroyed) return;
+
+      const leaveRequested = /\[\[\s*(?:leave|voice_leave|salir)\s*\]\]/i.test(reply.text);
+      const spokenReply = cleanVoiceReply(reply.text);
+      if (!spokenReply) {
+        // Nada que decir (o solo un NO_REPLY): no se publica texto vacío.
+        if (leaveRequested) await this.leaveSession(session);
+        return;
+      }
+      this.noteSpoken(session, spokenReply);
+      // El espejo escrito sale antes que la voz: quien no puede oír lo lee
+      // mientras suena, y si el TTS tarda o falla el texto ya está ahí.
+      await this.publishTextInVoiceChannel(message.channel, spokenReply);
+      if (this.canSpeak) {
+        try {
+          await this.speakText(session.guildId, spokenReply, 'warm');
+        } catch (error) {
+          // Sin TTS el chat escrito sigue siendo la salida válida.
+          this.deps.logger.warn(
+            { err: error, guildId: session.guildId },
+            'No se pudo hablar la respuesta del chat de la llamada',
+          );
+        }
+      }
+
+      const botUserId = this.deps.client.user?.id ?? 'bot';
+      const botName = this.deps.client.user?.username ?? runtime.identity.name;
+      const botMessageId = newId('voice_bot');
+      session.timeline.recordTurn({
+        id: botMessageId,
+        speakerId: botUserId,
+        speakerName: botName,
+        text: spokenReply,
+        startedAt: now,
+        endedAt: Date.now(),
+        role: 'bot',
+      });
+      if (canRemember) {
+        this.deps.memory.recordMessage({
+          id: botMessageId,
+          channelId: session.channelId,
+          guildId: session.guildId,
+          userId: botUserId,
+          authorName: botName,
+          role: 'assistant',
+          content: spokenReply,
+          surface: 'voice',
+          createdAt: Date.now(),
+        });
+        void this.deps.memory
+          .indexText('message', botMessageId, spokenReply)
+          .catch((error: unknown) =>
+            this.deps.logger.debug(
+              { err: error, messageId: botMessageId },
+              'No se pudo indexar la respuesta del chat de la llamada',
+            ),
+          );
+      }
+      this.deps.metrics.counter('karakord_voice_text_replies_total');
+      if (leaveRequested) await this.leaveSession(session);
+    } finally {
+      session.processing = Math.max(0, session.processing - 1);
+    }
+  }
+
+  /**
+   * Publica el espejo escrito en el chat del canal de voz. En discord.js la
+   * clase VoiceChannel no expone `send` en los tipos aunque la API sí acepta
+   * mensajes, así que se intenta y, si no existe o falla, se usa REST. Un
+   * fallo del texto nunca impide ni deshace la respuesta hablada.
+   */
+  private async publishTextInVoiceChannel(
+    channel: Message['channel'],
+    content: string,
+  ): Promise<void> {
+    const text = truncate(content.trim(), 1_900);
+    if (!text) return;
+    const payload = { content: text, allowedMentions: { parse: [] as never[] } };
+    const maybeSend = (
+      channel as unknown as {
+        send?: (options: typeof payload) => Promise<unknown>;
+      }
+    ).send;
+    if (typeof maybeSend === 'function') {
+      try {
+        await maybeSend.call(channel, payload);
+        return;
+      } catch (error) {
+        this.deps.logger.debug(
+          { err: error, channelId: channel.id },
+          'El canal de voz no aceptó el envío directo; se intenta por REST',
+        );
+      }
+    }
+    try {
+      await this.deps.client.rest.post(Routes.channelMessages(channel.id), {
+        body: { content: text, allowed_mentions: { parse: [] } },
+      });
+    } catch (error) {
+      this.deps.logger.debug(
+        { err: error, channelId: channel.id },
+        'No se pudo publicar el texto en el chat del canal de voz',
+      );
+    }
   }
 
   /**

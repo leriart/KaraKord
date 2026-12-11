@@ -677,7 +677,6 @@ export async function handleMessageCreate(
 ): Promise<void> {
   if (message.author.bot || message.system) return;
   if (!deps.client.user) return;
-  if (!isSupportedChannel(message)) return;
 
   const isDM = !message.inGuild();
   const guildId = message.guildId ?? undefined;
@@ -694,6 +693,14 @@ export async function handleMessageCreate(
     );
     return;
   }
+  // El chat de texto del canal de voz es una superficie de la llamada: se
+  // responde en voz (y se deja el texto en el chat) solo a quien está dentro
+  // de ese VC. No pasa por el juez, el responder ni la memoria de texto.
+  if (message.inGuild() && message.channel.type === ChannelType.GuildVoice) {
+    await deps.voice?.handleTextMessage(message);
+    return;
+  }
+  if (!isSupportedChannel(message)) return;
   // Comando avanzado: solo el owner, solo por MD.
   const ownerId = message.author.id;
   const esOwner = settings.access.ownerUsers.includes(ownerId);

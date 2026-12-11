@@ -126,6 +126,33 @@ por lotes.
    frase larga; pasado ese margen tampoco se responde. En ambos casos la
    transcripción se guarda si hay consentimiento.
 
+### Chat de texto en la llamada
+
+El canal de voz también tiene un chat de texto. Sirve para quien no puede hablar,
+no tiene micrófono o está en un entorno ruidoso: escribe ahí y recibe la
+respuesta en voz, con el mismo texto publicado en el chat para leerlo.
+
+- Solo se atiende a personas **dentro de ese mismo VC**. Un mensaje de alguien
+  que no está conectado al canal se ignora; tampoco pasa por el juez, el
+  responder de texto ni la memoria normal.
+- El turno se procesa como uno de la llamada: entra a la timeline con
+  `kind: 'text'`, usa el contexto de la llamada (presentes, canales visibles,
+  llamadas anteriores) y guarda el mensaje como `[chat] …` con
+  `surface = 'voice'`.
+- La respuesta se dice con TTS y después se publica el mismo texto en el chat
+  del canal de voz. Si el TTS está apagado o falla, solo se publica el texto:
+  el turno no falla. En discord.js `VoiceChannel` no expone `send` en los
+  tipos, así que primero se intenta el envío directo y, si no existe o falla,
+  se usa la API REST; si ambas vías fallan, queda un debug y la voz no se
+  interrumpe.
+- Los mensajes escritos de una misma sesión se serializan en una cola
+  (`textTurnQueue`): dos mensajes seguidos se contestan en orden y no se pisan
+  al hablar. Un turno que falla no rompe la cola.
+- Sin consentimiento (`canRemember`) se contesta igual, pero no se persiste ni
+  el mensaje ni la respuesta, y no se recuperan recuerdos personales.
+- Si la respuesta incluye `[[leave]]`, el texto se publica y después el bot
+  sale del canal.
+
 ### Memoria y consentimiento en voz
 
 - La revocación (`memoryRevocationRequested`, `src/memory/consent.ts`) se aplica

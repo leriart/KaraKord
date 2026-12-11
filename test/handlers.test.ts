@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Client } from 'discord.js';
+import { ChannelType, type Client } from 'discord.js';
 import { OpenClawBrain } from '../src/brain/openclaw.js';
 import { handleMessageCreate, type HandlerDeps } from '../src/handlers/messageCreate.js';
 import { ResponseService } from '../src/actions/responder.js';
@@ -157,6 +157,38 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     await handleMessageCreate(fake.message, deps);
     expect(fake.sent).toHaveLength(0);
     expect(gateway.calls).toHaveLength(0);
+  });
+
+  it('manda el chat de un canal de voz al manejador de la llamada, sin responder texto', async () => {
+    const { deps, gateway } = await buildDeps(['No debería responder.']);
+    const handleTextMessage = vi.fn().mockResolvedValue(true);
+    deps.voice = { handleTextMessage } as never;
+    const respond = vi.spyOn(deps.responder, 'respond');
+    const fake = createFakeMessage({ id: 'm-voice-chat', content: 'hola desde el VC' });
+    (fake.message.channel as { type: ChannelType }).type = ChannelType.GuildVoice;
+
+    await handleMessageCreate(fake.message, deps);
+
+    expect(handleTextMessage).toHaveBeenCalledTimes(1);
+    expect(handleTextMessage).toHaveBeenCalledWith(fake.message);
+    expect(respond).not.toHaveBeenCalled();
+    expect(gateway.calls).toHaveLength(0);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('un canal de texto no pasa por el manejador del chat de voz', async () => {
+    const { deps } = await buildDeps(['Hola.']);
+    const handleTextMessage = vi.fn().mockResolvedValue(true);
+    deps.voice = {
+      handleTextMessage,
+      expectDirectMessage: vi.fn(),
+      status: vi.fn(() => null),
+    } as never;
+    const fake = createFakeMessage({ id: 'm-text-normal', content: 'hola KaraKord' });
+
+    await handleMessageCreate(fake.message, deps);
+
+    expect(handleTextMessage).not.toHaveBeenCalled();
   });
 
   it('responde a una mencion, guarda memoria y no duplica el evento', async () => {
