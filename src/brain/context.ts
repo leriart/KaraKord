@@ -324,19 +324,6 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   if (input.guildContext) {
     lines.push('', 'Contexto de este servidor (privado, no lo reveles):', input.guildContext);
   }
-  // Presupuesto del bloque de sistema: si se pasa, se recorta el MEDIO y se
-  // conservan el inicio (persona y reglas, que es lo que se cachea) y el final
-  // (lo más reciente y útil). Nunca se recorta el historial.
-  const budget = input.maxContextChars ?? 60_000;
-  let systemText = lines.join('\n');
-  if (systemText.length > budget) {
-    const head = Math.floor(budget * 0.6);
-    const tail = Math.floor(budget * 0.4) - 40;
-    systemText =
-      systemText.slice(0, head) +
-      '\n\n[contexto intermedio recortado para ahorrar tokens]\n\n' +
-      systemText.slice(systemText.length - tail);
-  }
   // Ventana de historial por número de mensajes y por presupuesto de
   // caracteres: si las respuestas son largas, se descartan primero los turnos
   // más viejos en vez de mandar 40 mensajes completos.
@@ -404,6 +391,20 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   else if (input.mentionsBot) flags.push('te llaman por tu nombre');
   if (input.replyToBot) flags.push('responde a un mensaje tuyo');
   const flagText = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
+
+  // Presupuesto del bloque de sistema: si se pasa, se recorta el MEDIO y se
+  // conservan el inicio (persona y reglas, cacheable) y el final (lo más
+  // reciente y útil). Se aplica al final, cuando ya están todos los bloques.
+  const budget = input.maxContextChars ?? 60_000;
+  let systemText = lines.join('\n');
+  if (systemText.length > budget) {
+    const head = Math.floor(budget * 0.6);
+    const tail = Math.floor(budget * 0.4) - 40;
+    systemText =
+      systemText.slice(0, head) +
+      '\n\n[contexto intermedio recortado para ahorrar tokens]\n\n' +
+      systemText.slice(systemText.length - tail);
+  }
 
   return [
     { role: 'system', content: systemText },
