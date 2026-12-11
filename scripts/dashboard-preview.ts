@@ -6,6 +6,7 @@ import { Metrics } from '../src/observability/metrics.js';
 import { SecretStore } from '../src/security/secrets.js';
 import { logger } from '../src/logger.js';
 import { ImageGenerationService } from '../src/actions/imageGeneration.js';
+import { SelfPresentation } from '../src/human/selfPresentation.js';
 import { createTestEnv } from '../test/helpers/env.js';
 import { FakeBrain } from '../test/helpers/fakeBrain.js';
 
@@ -117,6 +118,19 @@ async function main(): Promise<void> {
     image: new ImageGenerationService({
       getConfig: () => ({ ...env.config.image, outputDir: `${env.dir}/images` }),
       logger,
+    }),
+    selfPresentation: new SelfPresentation({
+      client: {
+        user: {
+          fetch: async () => ({ displayAvatarURL: () => 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', bannerURL: () => null }),
+          setAvatar: async () => undefined,
+          setBanner: async () => undefined,
+        },
+      } as never,
+      settings: env.settings,
+      memory: env.memory,
+      logger,
+      getDir: () => env.dir,
     }),
     startedAt: Date.now(),
     version: 'preview',
