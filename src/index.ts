@@ -1418,6 +1418,53 @@ async function main(): Promise<void> {
       logger.error({ err: error, messageId: message.id }, 'Error no controlado en messageCreate');
     });
   });
+
+  /**
+   * Discord no reenvía lo que llegó mientras el proceso estaba reiniciando.
+   * Al arrancar se revisan los MD de la whitelist y se reprocesan los mensajes
+   * recientes que quedaron sin respuesta. Solo los de los últimos 15 minutos y
+   * posteriores a la última respuesta del bot, para no repetir conversaciones.
+   */
+  const catchUpMissedMessages = async (): Promise<void> => {
+    const access = settings.get().access;
+    const cutoff = Date.now() - 30 * 60_000;
+    for (const userId of access.dmWhitelist) {
+      try {
+        const user = await client.users.fetch(userId).catch(() => null);
+        if (!user) continue;
+        const dm = await user.createDM();
+        const fetched = await dm.messages.fetch({ limit: 12 });
+        const known = memory.recentMessages(dm.id, 50);
+        const ids = new Set(known.map((entry) => entry.id));
+        const lastBotAt = known
+          .filter((entry) => entry.role === 'assistant')
+          .reduce((max, entry) => Math.max(max, entry.createdAt), 0);
+        const pending = [...fetched.values()]
+          .filter(
+            (message) =>
+              !message.author.bot &&
+              message.createdTimestamp > cutoff &&
+              message.createdTimestamp > lastBotAt &&
+              !ids.has(message.id),
+          )
+          .sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+        for (const message of pending) {
+          logger.info(
+            { messageId: message.id, channelId: dm.id, userId },
+            'Mensaje perdido durante un reinicio: se reprocesa',
+          );
+          await handleMessageCreate(message, deps);
+        }
+      } catch (error) {
+        logger.warn({ err: error, userId }, 'No se pudieron revisar los mensajes perdidos');
+      }
+    }
+  };
+  client.once('ready', () => {
+    void catchUpMissedMessages().catch((error) => {
+      logger.warn({ err: error }, 'Fallo la recuperación de mensajes perdidos');
+    });
+  });
   client.on('interactionCreate', (interaction) => {
     if (!interaction.isButton()) return;
     void handleDmApprovalButton(
