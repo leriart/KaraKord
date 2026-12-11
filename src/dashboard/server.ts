@@ -350,6 +350,21 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
         applicationId: deps.client?.application?.id ?? deps.config.discord.clientId ?? '',
         apiKeyConfigured: secretConfigured('ai.apiKey') || Boolean(deps.config.ai.apiKey),
       },
+      // Modelo que responde de verdad, ya resuelto por rol.
+      primary: (() => {
+        const settings = deps.settings.get();
+        const resolved = resolveConnection(settings, 'reply');
+        const provider = resolved.providerId || settings.connections.ai.provider;
+        return {
+          provider,
+          model: resolved.model,
+          source: resolved.source,
+          apiKeyConfigured:
+            secretConfigured(resolved.secretName) ||
+            Boolean(deps.config.ai.apiKey) ||
+            provider === 'openclaw',
+        };
+      })(),
       memory: {
         topK: deps.settings.get().memory.recallTopK,
         minConfidence: deps.settings.get().memory.minConfidence,
