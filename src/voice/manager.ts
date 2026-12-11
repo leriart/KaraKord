@@ -81,7 +81,7 @@ import {
   type IncrementalSpeechResult,
 } from './stream.js';
 import { VoiceTimeline } from './timeline.js';
-import { planVoiceFloor } from './turnTaking.js';
+import { planVoiceFloor, shouldSkipChainedReply } from './turnTaking.js';
 import {
   expectsDirectMessage,
   shouldAcknowledgeDmInVoice,
@@ -3826,7 +3826,25 @@ export class VoiceManager {
       // No encadenar: si acaba de hablar y nadie la llamó, no vuelve a entrar
       // (antes saludó cuatro veces seguidas en la misma presentación).
       const sinceSpoke = Date.now() - (session.lastSpokenAt ?? 0);
-      if (spokenReply && !addressed && !leaveRequested && sinceSpoke < 15_000) {
+      // Solo cuenta como "acaba de hablar" si el bot no fue interrumpido y su
+      // última frase no era una pregunta. En 1:1 la persona habla con ella
+      // aunque no la nombre: no se descarta la respuesta.
+      const botTurns = session.timeline.recentTurns(12).filter((turn) => turn.role === 'bot');
+      const lastBotTurn = botTurns[botTurns.length - 1];
+      const botAskedQuestion = Boolean(lastBotTurn && /[?¿]/.test(lastBotTurn.text));
+      const interrupted =
+        session.lastBargeAt !== undefined && session.lastBargeAt >= (session.lastSpokenAt ?? 0);
+      if (
+        shouldSkipChainedReply({
+          spoken: Boolean(spokenReply),
+          addressed,
+          soloCall,
+          leaveRequested,
+          sinceBotSpeechMs: sinceSpoke,
+          botAskedQuestion,
+          interrupted,
+        })
+      ) {
         this.deps.metrics.counter('karakord_voice_chain_skips_total');
         this.deps.logger.debug(
           { guildId: session.guildId, sinceSpoke, text: spokenReply.slice(0, 100) },

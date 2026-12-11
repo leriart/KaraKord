@@ -174,3 +174,36 @@ export function planVoiceFloor(input: FloorInput): FloorDecision {
   // 8. Grupo sin mención ni respondToAll: no corresponde intervenir.
   return skip('grupo sin mención a KaraKord y sin respondToAll');
 }
+
+/** Ventana durante la que no se encadenan respuestas no dirigidas. */
+export const CHAINED_REPLY_WINDOW_MS = 15_000;
+
+export interface ChainedReplyGuardInput {
+  /** Hay una respuesta que se iba a decir. */
+  spoken: boolean;
+  /** El turno nombró a KaraKord. */
+  addressed: boolean;
+  /** Llamada 1:1: el humano habla con ella aunque no la nombre. */
+  soloCall: boolean;
+  /** La respuesta incluye una orden de salir. */
+  leaveRequested: boolean;
+  /** Tiempo desde que KaraKord empezó a decir su última frase. */
+  sinceBotSpeechMs: number;
+  /** La última frase del bot fue una pregunta. */
+  botAskedQuestion: boolean;
+  /** El bot fue interrumpido por la persona (barge-in). */
+  interrupted: boolean;
+  windowMs?: number;
+}
+
+/**
+ * Evita que KaraKord encadene respuestas cuando acaba de hablar, pero no
+ * bloquea una contestación legítima: en 1:1 siempre está hablando con ella,
+ * y una pregunta del bot o un barge-in también piden turno.
+ */
+export function shouldSkipChainedReply(input: ChainedReplyGuardInput): boolean {
+  if (!input.spoken || input.leaveRequested) return false;
+  if (input.addressed || input.soloCall) return false;
+  if (input.botAskedQuestion || input.interrupted) return false;
+  return input.sinceBotSpeechMs < (input.windowMs ?? CHAINED_REPLY_WINDOW_MS);
+}

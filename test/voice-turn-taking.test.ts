@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planVoiceFloor, type FloorInput } from '../src/voice/turnTaking.js';
+import { planVoiceFloor, shouldSkipChainedReply, type FloorInput } from '../src/voice/turnTaking.js';
 
 const BASE: FloorInput = {
   now: 1_760_000_000_000,
@@ -210,5 +210,46 @@ describe('planVoiceFloor: pureza', () => {
     const snapshot = structuredClone(input);
     planVoiceFloor(input);
     expect(input).toEqual(snapshot);
+  });
+});
+
+
+describe('shouldSkipChainedReply: no encadenar sin bloquear respuestas legítimas', () => {
+  const base = {
+    spoken: true,
+    addressed: false,
+    soloCall: false,
+    leaveRequested: false,
+    sinceBotSpeechMs: 1_000,
+    botAskedQuestion: false,
+    interrupted: false,
+  };
+
+  it('descarta una interjección no dirigida justo después de hablar', () => {
+    expect(shouldSkipChainedReply(base)).toBe(true);
+  });
+
+  it('en 1:1 nunca descarta: la persona habla con ella aunque no la nombre', () => {
+    expect(shouldSkipChainedReply({ ...base, soloCall: true })).toBe(false);
+  });
+
+  it('no descarta si el bot acaba de hacer una pregunta', () => {
+    expect(shouldSkipChainedReply({ ...base, botAskedQuestion: true })).toBe(false);
+  });
+
+  it('no descarta la respuesta a una interrupción (barge-in)', () => {
+    expect(shouldSkipChainedReply({ ...base, interrupted: true })).toBe(false);
+  });
+
+  it('no descarta una salida explícita', () => {
+    expect(shouldSkipChainedReply({ ...base, leaveRequested: true })).toBe(false);
+  });
+
+  it('pasada la ventana, vuelve a permitir el turno', () => {
+    expect(shouldSkipChainedReply({ ...base, sinceBotSpeechMs: 15_000 })).toBe(false);
+  });
+
+  it('una mención directa siempre pasa', () => {
+    expect(shouldSkipChainedReply({ ...base, addressed: true })).toBe(false);
   });
 });
