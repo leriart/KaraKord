@@ -252,10 +252,20 @@ export function botActivity(
   }>;
   const filtered = rows.filter((row) => !ACTIVITY_EXCLUDED.has(row.action));
   const targets = unique(filtered.map((row) => row.target).filter((id): id is string => Boolean(id)));
-  const names = channelNames(db, targets);
+  // Algunas acciones (p. ej. un MD enviado) guardan el id del mensaje: se
+  // resuelve a su chat para poder abrirlo desde el panel.
+  const viaMessage = new Map<string, string>();
+  if (targets.length > 0) {
+    const rows = db
+      .prepare(`SELECT id, channel_id FROM messages WHERE id IN (${placeholders(targets.length)})`)
+      .all(...targets) as Array<{ id: string; channel_id: string }>;
+    for (const row of rows) viaMessage.set(row.id, row.channel_id);
+  }
+  const names = channelNames(db, [...targets, ...viaMessage.values()]);
   const entries: ActivityEntry[] = filtered.map((row) => {
     const detail = parseDetail(row.detail);
     const { status, error } = activityStatus(detail);
+    const resolved = row.target ? (viaMessage.get(row.target) ?? row.target) : undefined;
     const note = typeof detail.reason === 'string' ? detail.reason : typeof detail.text === 'string' ? detail.text : '';
     return {
       id: `audit:${row.id}`,
@@ -264,8 +274,8 @@ export function botActivity(
       action: row.action.replace(/^agent\./, ''),
       status,
       ...(error ? { error } : {}),
-      ...(row.target ? { target: row.target } : {}),
-      ...(row.target && names.get(row.target) ? { targetName: names.get(row.target) } : {}),
+      ...(resolved ? { target: resolved } : {}),
+      ...(resolved && names.get(resolved) ? { targetName: names.get(resolved) } : {}),
       ...(note ? { detail: note.slice(0, 200) } : {}),
     };
   });

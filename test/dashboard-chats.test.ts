@@ -112,6 +112,15 @@ describe('dashboard: chats', () => {
     expect(first?.delivery).toBeUndefined();
   });
 
+  it('devuelve el nombre del bot junto a la lista de chats', async () => {
+    const { cookie } = await setup();
+    seed();
+    const response = await app.inject({ method: 'GET', url: '/api/chats', headers: { cookie } });
+    const body = response.json() as { botName: string; chats: unknown[] };
+    expect(body.botName).toBe(env.settings.get().identity.name);
+    expect(body.chats).toHaveLength(2);
+  });
+
   it('indica si el mensaje citado ya no existe', async () => {
     const { cookie } = await setup();
     seed();
@@ -191,6 +200,8 @@ describe('dashboard: chats', () => {
     expect(data.entries.map((entry) => entry.action)).not.toContain('settings.update');
     expect(data.counts).toMatchObject({ dm: 1, reaction: 1, voice: 1, message: 1 });
     expect(data.entries.find((entry) => entry.action === 'send_message')).toMatchObject({ status: 'blocked', targetName: 'general' });
+    const dm = data.entries.find((entry) => entry.action === 'send_dm');
+    expect(dm).toMatchObject({ target: DM_CHANNEL, targetName: 'ana' });
     const blocked = await app.inject({ method: 'GET', url: '/api/activity?status=blocked&category=message', headers: { cookie } });
     expect((blocked.json() as { entries: unknown[] }).entries).toHaveLength(1);
   });

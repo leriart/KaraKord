@@ -3013,7 +3013,7 @@ function chatAuthor(message) {
 function renderChatQuote(reply) {
   if (!reply) return '';
   if (!reply.found) return '<div class="chat-quote muted">↩ respondió a un mensaje que ya no está guardado</div>';
-  return `<a class="chat-quote" href="#" data-action="chat-goto" data-id="${esc(reply.id)}"><b>↩ ${esc(reply.author || 'mensaje')}</b> ${esc(reply.preview)}</a>`;
+  return `<a class="chat-quote" href="#" data-action="chat-goto" data-target="${esc(reply.id)}"><b>↩ ${esc(reply.author || 'mensaje')}</b> ${esc(reply.preview)}</a>`;
 }
 
 function renderChatMessage(message) {
@@ -3075,6 +3075,7 @@ async function fetchChatList() {
   if (filter === 'dm') params.set('dmOnly', 'true');
   const data = await api('/api/chats?' + params.toString());
   let chats = data.chats ?? [];
+  if (data.botName) state.identityName = data.botName;
   state.chatIndex = Object.fromEntries(chats.map((chat) => [chat.channelId, chat]));
   if (filter === 'guild') chats = chats.filter((chat) => !chat.isDm);
   if (search) {
@@ -3180,7 +3181,7 @@ async function refreshChats() {
   const box = document.getElementById('chat-messages');
   if (!timeline || !box || document.getElementById('chat-thread')?.dataset.channel !== channelId) return;
   const thread = await api('/api/chats/' + encodeURIComponent(channelId) + '?limit=40');
-  const known = new Set([...timeline.querySelectorAll('[data-id]')].map((node) => node.dataset.id));
+  const known = new Set([...timeline.querySelectorAll('.dm-msg[data-id]')].map((node) => node.dataset.id));
   const fresh = (thread.messages ?? []).filter((message) => !known.has(message.id));
   const failureHtml = (thread.failures ?? []).map(renderChatFailure).join('');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
@@ -3192,7 +3193,7 @@ async function refreshChats() {
   }
   if (failureHtml) timeline.insertAdjacentHTML('beforeend', failureHtml);
   const count = document.getElementById('chat-count');
-  if (count) count.textContent = String(timeline.querySelectorAll('[data-id]').length);
+  if (count) count.textContent = String(timeline.querySelectorAll('.dm-msg[data-id]').length);
   if (nearBottom) {
     box.scrollTop = box.scrollHeight;
   } else {
@@ -3212,7 +3213,7 @@ async function loadOlderChat(channelId, before, button) {
   const list = document.getElementById('chat-messages');
   const timeline = document.getElementById('chat-timeline');
   if (!list || !timeline || !button) return;
-  const known = new Set([...timeline.querySelectorAll('[data-id]')].map((node) => node.dataset.id));
+  const known = new Set([...timeline.querySelectorAll('.dm-msg[data-id]')].map((node) => node.dataset.id));
   const older = (thread.messages ?? []).filter((message) => !known.has(message.id));
   const height = list.scrollHeight;
   timeline.insertAdjacentHTML('afterbegin', older.map(renderChatMessage).join(''));
@@ -3276,7 +3277,7 @@ async function renderActions(main) {
     <div class="panel">
       <h2>Lo que hizo Neisa</h2>
       <p class="hint">Todo lo que el bot ejecutó por su cuenta: mensajes a canales, MD, dibujos, reacciones y entradas a voz, con su resultado. Se actualiza solo.</p>
-      <div class="grid cards">
+      <div class="grid cards actions-cards">
         ${ACTION_CATEGORIES.slice(1).map(([key, label]) => `<div class="card"><div class="label">${esc(label)}</div><div class="value">${esc(counts[key] ?? 0)}</div></div>`).join('')}
       </div>
       <form data-form="actions-filter" class="inline chat-filter">
@@ -3292,7 +3293,7 @@ async function renderActions(main) {
         </select></label>
         <button class="btn small primary" type="submit">Filtrar</button>
       </form>
-      <div class="table-wrap"><table class="table actions-table">
+      <div class="table-scroll"><table class="table actions-table">
         <thead><tr><th>Cuándo</th><th>Tipo</th><th>Acción</th><th>Dónde</th><th>Estado</th><th>Detalle</th></tr></thead>
         <tbody id="actions-body">${renderActionRows(entries) || '<tr><td colspan="6" class="empty">Sin actividad con ese filtro.</td></tr>'}</tbody>
       </table></div>
@@ -4195,7 +4196,7 @@ app.addEventListener('click', async (event) => {
     }
     if (action === 'chat-goto') {
       event.preventDefault();
-      const target = document.querySelector(`#chat-timeline [data-id="${CSS.escape(id)}"]`);
+      const target = document.querySelector(`#chat-timeline .dm-msg[data-id="${CSS.escape(button.dataset.target || id)}"]`);
       if (!target) {
         flash('Ese mensaje es más antiguo: pulsa «Cargar mensajes anteriores».', 'warn');
         return;

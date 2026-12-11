@@ -1964,6 +1964,7 @@ function describeMessageContent(content: string): {
       limit: query.data.limit,
     });
     return {
+      botName: deps.settings.get().identity.name,
       chats: chats.map((chat) => ({
         ...chat,
         name: chat.name ?? (chat.isDm ? 'MD' : chat.channelId),
