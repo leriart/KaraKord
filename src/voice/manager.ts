@@ -295,7 +295,8 @@ interface VoiceSession {
   /** Muletillas de espera ya sintetizadas, para no repetir siempre la misma. */
   fillerPaths?: Map<string, string>;
   /** Rotación de muletillas por sesión. */
-  fillerIndex: number;
+  /** Última muletilla usada, para no repetirla dos veces seguidas. */
+  lastFiller?: string;
   /** Últimas frases dichas por el bot, para no repetirse. */
   recentSpoken: string[];
   /** Resumen rodante de la llamada para no perder el hilo en charlas largas. */
@@ -313,6 +314,35 @@ export interface VoiceStatus {
   processing: number;
   activeUsers: number;
   listening: boolean;
+}
+
+/**
+ * Muletillas de espera mientras el modelo piensa. Cortas, naturales y sin
+ * prometer nada concreto: cubren el silencio sin sonar a bot.
+ */
+export const VOICE_FILLERS = [
+  'Mmm…',
+  'A ver…',
+  'Pues…',
+  'Déjame ver…',
+  'Este…',
+  'Mmm, espera…',
+  'Un segundo…',
+  'Ya casi…',
+  'Pensándolo…',
+  'Eh…',
+  'Vamos a ver…',
+  'Un momento…',
+  'Déjame pensar…',
+  'Ahora te digo…',
+  'Mmm, ya…',
+  'Claro, espera…',
+] as const;
+
+/** Elige una muletilla al azar sin repetir la última. */
+export function pickFiller(last?: string): string {
+  const options = VOICE_FILLERS.filter((phrase) => phrase !== last);
+  return options[Math.floor(Math.random() * options.length)] ?? VOICE_FILLERS[0];
 }
 
 export class VoiceManager {
@@ -446,11 +476,12 @@ export class VoiceManager {
       bargeLevel: new Map(),
       knownNames: new Map(),
       recentSpoken: [],
-      fillerIndex: 0,
       turnsSinceSummary: 0,
       summarizing: false,
     };
     this.sessions.set(guild.id, session);
+    // Precalienta unas muletillas para que el primer «mmm» no llegue tarde.
+    void this.prewarmFillers(session);
     for (const state of guild.voiceStates.cache.values()) {
       if (state.channelId === channelId) this.rememberParticipant(session, guild, state.id);
     }
@@ -561,16 +592,15 @@ export class VoiceManager {
   }
 
   /**
-   * Relleno de espera: rota entre varias muletillas cortas («Mmm…», «A ver…»,
-   * «Pues…», «Déjame ver…», «Este…») sintetizadas una vez por sesión. Repetir
-   * siempre la misma delataba al bot.
+   * Relleno de espera: elige una muletilla corta distinta de la anterior.
+   * Sintetiza cada frase una vez por sesión; repetir siempre la misma delataba
+   * al bot. Cuantas más opciones, menos se nota el patrón.
    */
   private async playFiller(session: VoiceSession, style?: SpeechStyle): Promise<void> {
     if (session.destroyed || !this.canSpeak) return;
     if (session.player.state.status === AudioPlayerStatus.Playing) return;
-    const options = ['Mmm…', 'A ver…', 'Pues…', 'Déjame ver…', 'Este…'];
-    const phrase = options[session.fillerIndex % options.length] as string;
-    session.fillerIndex += 1;
+    const phrase = pickFiller(session.lastFiller);
+    session.lastFiller = phrase;
     try {
       session.fillerPaths ??= new Map<string, string>();
       let path = session.fillerPaths.get(phrase);
@@ -588,6 +618,23 @@ export class VoiceManager {
       this.deps.metrics.counter('karakord_voice_filler_total');
     } catch (error) {
       this.deps.logger.debug({ err: error, guildId: session.guildId }, 'No se pudo reproducir el relleno');
+    }
+  }
+
+  /** Sintetiza en segundo plano las primeras muletillas de la sesión. */
+  private async prewarmFillers(session: VoiceSession): Promise<void> {
+    if (!this.canSpeak) return;
+    session.fillerPaths ??= new Map<string, string>();
+    for (const phrase of VOICE_FILLERS.slice(0, 4)) {
+      if (session.destroyed) return;
+      if (session.fillerPaths.has(phrase)) continue;
+      try {
+        const audio = await this.deps.tts.synthesize(phrase, undefined, { skipWaveform: true });
+        session.fillerPaths.set(phrase, audio.path);
+      } catch {
+        // Si el TTS falla aquí se reintenta cuando toque el relleno.
+        return;
+      }
     }
   }
 
