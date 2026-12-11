@@ -20,7 +20,7 @@ export interface HistoryRead {
 
 type HistoryMemory = Pick<
   MemoryStore,
-  'searchChannelMessages' | 'recentMessages' | 'messageCountSince' | 'timezone' | 'getChannel'
+  'searchChannelMessages' | 'recentMessages' | 'messageCountSince' | 'timezone' | 'getChannel' | 'lastMessageOfUser'
 >;
 
 type HistorySocial = Pick<SocialMemory, 'canRemember'>;
@@ -61,6 +61,8 @@ export interface CountMentionsInput extends CommonInput {
 export interface LastInteractionInput extends CommonInput {
   /** Persona a consultar; el servicio ya resuelve el autor por defecto. */
   userId: string;
+  /** Busca el último contacto en cualquier servidor o MD. */
+  allScopes?: boolean;
 }
 
 export interface MyRecentMessagesInput extends CommonInput {
@@ -230,12 +232,20 @@ export function lastInteraction(input: LastInteractionInput): HistoryRead {
     };
   }
 
+  // Entre ámbitos: el último mensaje de la persona en cualquier canal y lo que
+  // el bot respondió allí.
+  const anywhere = input.allScopes
+    ? input.memory.lastMessageOfUser(input.userId, input.excludeMessageId)
+    : null;
+  const channelId = anywhere?.channelId ?? input.channelId;
   const recent = input.memory
-    .recentMessages(input.channelId, 300)
+    .recentMessages(channelId, 300)
     .filter((message) => message.id !== input.excludeMessageId);
-  const lastUser = [...recent]
-    .reverse()
-    .find((message) => message.role === 'user' && message.userId === input.userId);
+  const lastUser =
+    anywhere ??
+    [...recent]
+      .reverse()
+      .find((message) => message.role === 'user' && message.userId === input.userId);
   const lastBot = [...recent]
     .reverse()
     .find((message) => message.role === 'assistant');
@@ -250,7 +260,8 @@ export function lastInteraction(input: LastInteractionInput): HistoryRead {
       lastBotReplyAt: lastBot ? iso(lastBot.createdAt) : null,
       daysAgo: typeof latest === 'number' ? daysAgo(latest, now) : null,
       lastTopic: lastUser ? truncate(lastUser.content, 200) : null,
-      messagesLast7Days: input.memory.messageCountSince(input.channelId, now - 7 * DAY_MS),
+      ...(input.allScopes && lastUser ? { where: lastUser.isDm ? 'dm' : 'guild' } : {}),
+      messagesLast7Days: input.memory.messageCountSince(channelId, now - 7 * DAY_MS),
     },
   };
 }

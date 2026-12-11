@@ -6,6 +6,8 @@ import { Db } from './memory/db.js';
 import { EmbeddingService } from './memory/embeddings.js';
 import { MemoryStore } from './memory/store.js';
 import { SocialMemory } from './memory/social.js';
+import { describeOwnActions } from './human/ownActions.js';
+import { isAdmin } from './security/access.js';
 import { SettingsService } from './settings/service.js';
 import { SecretStore } from './security/secrets.js';
 import { metrics } from './observability/metrics.js';
@@ -411,6 +413,24 @@ async function main(): Promise<void> {
   let responder: ResponseService;
   responder = new ResponseService({
     brain,
+    ownActions: ({ userId }) => {
+      const nowMs = Date.now();
+      const since = nowMs - 24 * 3_600_000;
+      return describeOwnActions({
+        now: nowMs,
+        requesterIsAdmin: isAdmin(settings.get().access, userId),
+        dms: memory.recentBotDms(since, 6).reverse(),
+        actions: social
+          .initiativesSince(since)
+          .filter((entry) => entry.kind.startsWith('agent.'))
+          .map((entry) => ({
+            kind: entry.kind,
+            status: entry.status,
+            reason: entry.reason,
+            createdAt: entry.createdAt,
+          })),
+      });
+    },
     lifeContext: (input) => {
       const life = settings.get().humanity.life;
       if (!life.enabled) return '';

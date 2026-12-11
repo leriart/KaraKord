@@ -760,6 +760,45 @@ export class MemoryStore {
     return rows.reverse().map(mapMessage);
   }
 
+  /** Último mensaje de una persona en cualquier canal (servidor o MD). */
+  lastMessageOfUser(userId: string, excludeId?: string): MessageRecord | null {
+    const rows = this.db
+      .prepare(
+        `SELECT m.* FROM messages m LEFT JOIN channels c ON c.id = m.channel_id
+          WHERE m.user_id = ? AND m.role = 'user' AND COALESCE(c.policy, '') != 'off'
+            AND (? IS NULL OR m.id != ?)
+          ORDER BY m.created_at DESC LIMIT 1`,
+      )
+      .all(userId, excludeId ?? null, excludeId ?? null) as MessageRow[];
+    return rows[0] ? mapMessage(rows[0]) : null;
+  }
+
+  /** MD que el propio bot envió desde `since`, con el nombre guardado del canal MD. */
+  recentBotDms(
+    since: number,
+    limit = 10,
+  ): Array<{ channelId: string; recipient?: string; content: string; createdAt: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT m.channel_id AS channel_id, c.name AS name, m.content AS content, m.created_at AS created_at
+           FROM messages m LEFT JOIN channels c ON c.id = m.channel_id
+          WHERE m.is_dm = 1 AND m.role = 'assistant' AND m.created_at >= ?
+          ORDER BY m.created_at DESC LIMIT ?`,
+      )
+      .all(since, Math.max(1, Math.min(50, limit))) as Array<{
+      channel_id: string;
+      name: string | null;
+      content: string;
+      created_at: number;
+    }>;
+    return rows.map((row) => ({
+      channelId: row.channel_id,
+      ...(row.name ? { recipient: row.name } : {}),
+      content: row.content,
+      createdAt: row.created_at,
+    }));
+  }
+
   /** Contexto reciente de todo el guild; útil para voz, donde el canal cambia. */
   recentGuildMessages(guildId: string, limit = 20): MessageRecord[] {
     const rows = this.db

@@ -274,6 +274,25 @@ describe('herramientas de historial', () => {
     expect(examples.every((example) => example.length <= 160)).toBe(true);
   });
 
+  it('last_interaction encuentra el último contacto en otro canal o MD', async () => {
+    const { agent } = build();
+    seed({
+      id: mid(31),
+      channelId: DM_CHANNEL_ID,
+      userId: ALEX_ID,
+      content: 'Te escribo por privado',
+      createdAt: daysAgo(3),
+      isDm: true,
+    });
+    seed({ id: CURRENT_ID, userId: ALEX_ID, content: '¿Me conoces?', createdAt: minutesAgo(1) });
+
+    const value = readValue(
+      await agent.executeTool('last_interaction', { userId: ALEX_ID }, event),
+    );
+    expect(value.where).toBe('dm');
+    expect(String(value.lastTopic)).toContain('privado');
+  });
+
   it('last_interaction devuelve la última charla con la persona y de qué', async () => {
     const { agent } = build();
     seed({ id: mid(12), userId: ALEX_ID, content: 'Hablemos del examen', createdAt: daysAgo(2) });

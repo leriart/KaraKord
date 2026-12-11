@@ -1979,6 +1979,9 @@ export class AgentService implements AgentToolPort {
         const channel = await this.resolveTextChannel(event.channelId, event);
         if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
         return lastInteraction({
+          allScopes:
+            targetUserId === event.userId ||
+            Boolean(event.userId && isAdmin(settings.access, event.userId)),
           memory: this.deps.memory,
           social: this.deps.social,
           guildId: event.guildId,

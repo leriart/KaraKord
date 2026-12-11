@@ -117,7 +117,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'last_interaction',
     description:
-      'Ver cuándo fue la última vez que hablaste con una persona en este canal y de qué. Úsalo para saludar distinto a quien viste hace minutos que a quien no ves hace semanas; «¡cuánto tiempo!» solo si es verdad.',
+      'Ver cuándo fue la última vez que hablaste con una persona (en cualquier servidor o MD si es quien te escribe o si lo pide un admin) y de qué. Úsalo para saludar distinto a quien viste hace minutos que a quien no ves hace semanas, y antes de presentarte a alguien o de decir que no lo conoces; «¡cuánto tiempo!» solo si es verdad.',
     readOnly: true,
     reply: true,
     parameters: object({
