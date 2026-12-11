@@ -198,7 +198,7 @@ Lógica en `src/agent/lifeTools.ts`. Cada herramienta exige
 | --- | --- |
 | `send_media` | Sticker, GIF o meme |
 | `send_voice_note` | Generar y enviar una nota de voz real |
-| `draw_image` | Encargar un dibujo en segundo plano (solo owner); un mismo mensaje es un solo encargo y `variant` separa varios |
+| `draw_image` | Encargar un dibujo en segundo plano (solo owner); un mismo mensaje es un solo encargo y `variant` solo separa varios si el mensaje los pide |
 | `send_image` | Entregar un dibujo existente una sola vez por destino; `resend` solo si lo piden expresamente |
 | `forward_files` | Reenviar archivos de un mensaje |
 
@@ -294,6 +294,17 @@ MD, notas de voz, unirse a otro VC ni duplicar la voz.
   pública.
 - Un DM no se usa para publicar datos privados en guild.
 
+## Texto saliente
+
+- `send_message`, `reply_message`, `send_followup`, `send_consecutive`,
+  `edit_own_message`, la nota de `forward_files` y el texto del TTS de
+  `send_voice_note` pasan por `stripResidualDirectives`. Nunca se publica
+  `[[...]]`; si al limpiar queda vacío, no se envía (o se manda sin pie/nota) y
+  se registra un `warn` con id y longitud, no con el contenido.
+- `send_consecutive` puede mandar varios fragmentos, pero en un turno
+  `after_reply`, `scheduled` o autónomo se limita a uno salvo que el mensaje del
+  usuario pida explícitamente varios («dos mensajes», «por partes»…).
+
 ## Imágenes y medios
 
 - `send_media` acepta `sticker`, `gif` o `meme`; valida IDs/plantillas contra
@@ -302,17 +313,29 @@ MD, notas de voz, unirse a otro VC ni duplicar la voz.
   para otra persona. En canal exige `mentionUserId`; por MD, `userId`.
 - `draw_image` solo lo puede pedir el owner, nunca por iniciativa propia ni en
   un pulso programado. Devuelve un `jobId`; el dibujo termina en segundo plano.
+  Un mismo mensaje del usuario es un solo encargo: la clave
+  `draw:<canal>:<mensaje>` se reutiliza aunque el job ya esté `done` (devuelve
+  su imagen para entregarla) y también con `force:true`; un job en `error` sí
+  permite reintentar. La `variant` del modelo solo crea encargos separados si el
+  texto del mensaje pide explícitamente varios dibujos (dos/2, tres/3, versiones,
+  variantes…); «otra imagen» o «una más» no cuentan.
 - `send_image` entrega un `imageId` existente, reserva la entrega antes de
-  enviar, evita duplicados por destino (sin ventana de tiempo) y respeta
-  `access.mediaBlockedGuilds`. `resend` solo se usa si la persona pide repetir
-  una entrega ya hecha. En turnos de iniciativa solo entrega el dibujo del aviso
+  enviar, vuelve a comprobar que no esté entregada justo antes de publicar,
+  evita duplicados por destino e incluso por pedido (`requestKey`: dos imágenes
+  del mismo mensaje no salen las dos) y respeta `access.mediaBlockedGuilds`. Los
+  destinos son canónicos: `channel:<id>` en servidores y `dm:<userId>` en MD.
+  El pie pasa por `stripResidualDirectives`: nunca se publica una directiva
+  interna como `[[reply_to_current]]`. `resend` solo salta la reserva si el
+  mensaje actual de la persona pide repetir la entrega; el modelo no puede
+  autoautorizarlo. En turnos de iniciativa solo entrega el dibujo del aviso
   «imagen lista», reciente y sin entrega previa. La excepción es una intención
   programada con `imageId` explícito (`schedule_intent`): esa entrega se pidió
   para esa hora, puede ser de un dibujo más antiguo y debe ir al canal/MD del
   intent, sin saltarse la reserva por destino.
 - `forward_files` reenvía archivos de un mensaje; no descarga contenido
-  arbitrario fuera de Discord. Si reenvía una imagen generada conocida, registra
-  el destino como entrega.
+  arbitrario fuera de Discord. Si reenvía una imagen generada conocida y no se
+  pide repetir, pasa por `claimDelivery`/`markDelivered` como cualquier entrega;
+  un archivo cualquiera no se bloquea.
 - `send_voice_note` también respeta `mediaBlockedGuilds`.
 
 ## Invariantes

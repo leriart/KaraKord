@@ -99,8 +99,14 @@ proveedor remoto.
    parecido reciente en el mismo canal (ventana 20 min, similitud >= 0.35) y
    reutiliza el existente si no se pidió “otra”. Además recibe un `requestKey`
    (`draw:<channelId>:<messageId>`) para que un mismo mensaje del usuario sea un
-   solo encargo aunque lo invoquen la respuesta y el turno `after_reply`; si el
-   mensaje pide varios dibujos, `variant` genera claves distintas.
+   solo encargo aunque lo invoquen la respuesta y el turno `after_reply`. Esa
+   clave manda incluso con `force: true` y aunque el job ya esté `done` (se
+   devuelve el job con su imagen para entregarla); un job en `error` no se
+   reutiliza, para poder reintentar. Solo el dedupe por similitud de prompt se
+   salta con `force`. La `variant` del modelo solo genera claves distintas si el
+   texto del mensaje pide explícitamente varios dibujos (dos/2, tres/3,
+   versiones, variantes…); «otra imagen» o «una más» no cuentan y la variante se
+   ignora.
 4. El trabajo se encola y se ejecuta en segundo plano. Se respeta la
    concurrencia local (`KARAKORD_IMAGE_LOCAL_CONCURRENCY`).
 5. Al terminar, se guarda el archivo, se actualiza `state.json` y se avisa al
@@ -113,19 +119,31 @@ proveedor remoto.
 2. Se valida que el registro exista y que el destino sea accesible.
 3. Antes de enviar se **reserva** la entrega (`claimDelivery`): si ya se entregó
    a ese destino o hay otra entrega en curso, no se envía y el modelo recibe
-   `alreadyDelivered`. No hay ventana de una hora: una imagen no se entrega dos
-   veces al mismo destino.
+   `alreadyDelivered`. La reserva también cierra el **pedido** (`requestKey`):
+   si otra imagen del mismo mensaje ya salió a ese destino, esta no se repite.
+   No hay ventana de una hora: una imagen no se entrega dos veces al mismo
+   destino. Los destinos son canónicos: `channel:<id>` en servidores y
+   `dm:<userId>` en MD, aunque la entrega se haga por el canal privado.
 4. Si el envío falla se libera la reserva (`releaseDelivery`) y se devuelve el
    error; si funciona se marca con `markDelivered` (registra el destino y libera
    la reserva). Un fallo al marcar se registra con `log.warn` y la reserva en
    memoria sigue protegiendo.
 5. Se envía como adjunto con `allowedMentions` controlado. El pie que se pidió
-   en `draw_image` se usa una vez y se descarta.
-6. `resend: true` solo se usa cuando la persona pide expresamente repetir una
-   entrega ya hecha a ese destino; salta la reserva.
-7. `forward_files` puede reenviar archivos de un mensaje ya publicado. Si el
-   mensaje es una imagen generada conocida y el destino no constaba, se registra
-   con `markDelivered` para que no vuelva a ofrecerse como pendiente.
+   en `draw_image` se usa una vez y se descarta. Antes de publicar, el pie pasa
+   por `stripResidualDirectives` para que ninguna directiva interna como
+   `[[reply_to_current]]` llegue al chat; si el texto cambió se registra un
+   `warn` con el id del mensaje y la longitud, nunca el contenido.
+6. La entrega automática (`autoDeliver`) reserva el destino antes de publicar y
+   marca la imagen al terminar. El aviso «imagen lista» no se encola para esos
+   jobs, y `send_image` vuelve a comprobar «ya entregado» justo antes de enviar:
+   un solo job produce una sola imagen y un solo texto.
+7. `resend: true` solo salta la reserva si el mensaje actual de la persona pide
+   expresamente repetir la entrega («otra vez», «de nuevo», «reenvía»,
+   «mándamela», «repíteme»…). El modelo no puede autoautorizarlo. En iniciativa
+   `resend` nunca salta la reserva.
+8. `forward_files` puede reenviar archivos de un mensaje ya publicado. Si es una
+   imagen generada conocida y no se pide repetir, pasa por `claimDelivery` y
+   `markDelivered` como cualquier entrega; un archivo cualquiera no se bloquea.
 
 ### Turnos de iniciativa
 
@@ -209,7 +227,11 @@ y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
   entrega falla.
 - **Una imagen no se entrega dos veces al mismo destino.** Se reserva antes de
   enviar y no hay ventana temporal: si ya consta, no se repite salvo `resend`
-  explícito en un turno que responde a una persona.
+  explícito en un turno que responde a una persona. La reserva cierra también
+  el pedido (`requestKey`): dos imágenes del mismo mensaje no salen las dos.
+- **El texto que sale no lleva directivas internas.** `send_image`, los textos
+  del agente y el TTS pasan por `stripResidualDirectives`; si queda vacío no se
+  envía (o se manda sin pie/nota).
 - **La iniciativa no rescata dibujos viejos.** Un turno programado solo entrega
   el dibujo de su aviso «imagen lista», sin entrega previa, reciente y en el
   destino donde se pidió. La única excepción es un `imageId` pedido de forma

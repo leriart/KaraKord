@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -174,6 +174,27 @@ describe('ImageGenerationService · reserva de entrega', () => {
     expect(await service.claimDelivery('img-old', 'channel:c1')).toBe(false);
     expect(await service.claimDelivery('img-old', 'channel:c2')).toBe(true);
   });
+
+  it('dos imágenes del mismo pedido no se entregan dos veces al mismo destino', async () => {
+    const outputDir = await tempDir();
+    await seedState(outputDir, [
+      stateRecord('img-a', { requestKey: 'draw:c1:m1' }),
+      stateRecord('img-b', { requestKey: 'draw:c1:m1' }),
+      stateRecord('img-otro', { requestKey: 'draw:c1:m2' }),
+    ]);
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+    });
+
+    expect(await service.claimDelivery('img-a', 'channel:c1')).toBe(true);
+    // Otra imagen del mismo pedido no entra ni mientras la primera se envía.
+    expect(await service.claimDelivery('img-b', 'channel:c1')).toBe(false);
+    await service.markDelivered('img-a', 'channel:c1');
+    expect(await service.claimDelivery('img-b', 'channel:c1')).toBe(false);
+    // Otro pedido sí puede entregarse.
+    expect(await service.claimDelivery('img-otro', 'channel:c1')).toBe(true);
+  });
 });
 
 describe('ImageGenerationService · estado y generación', () => {
@@ -271,5 +292,76 @@ describe('ImageGenerationService · idempotencia por pedido', () => {
 
     // Los jobs fallan al instante (generación desactivada); se espera el cierre.
     await allSettled.promise;
+  });
+
+  it('un requestKey done se reutiliza aunque el job ya haya terminado', async () => {
+    const outputDir = await tempDir();
+    const settled = deferred<ImageJob>();
+    const fetchImpl = (async () =>
+      jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: PNG_DATA_URL } }] } }],
+      })) as typeof fetch;
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir, enabled: true, apiKey: 'clave-de-prueba' }),
+      logger: silentLogger(),
+      fetchImpl,
+      onJobSettled: (job: ImageJob) => settled.resolve(job),
+    });
+
+    const first = service.startJob({
+      prompt: 'un gato azul',
+      channelId: 'c1',
+      userId: 'u1',
+      requestKey: 'draw:c1:m1',
+    });
+    const finished = await settled.promise;
+    expect(finished.status).toBe('done');
+    const again = service.startJob({
+      prompt: 'un gato azul',
+      channelId: 'c1',
+      userId: 'u1',
+      requestKey: 'draw:c1:m1',
+      force: true,
+    });
+    expect(again.id).toBe(first.id);
+    expect(again.result?.id).toBe(finished.result?.id);
+    expect(service.listJobs()).toHaveLength(1);
+    const state = JSON.parse(
+      await readFile(join(outputDir, 'state.json'), 'utf8'),
+    ) as { records: Array<Record<string, unknown>> };
+    expect(state.records).toHaveLength(1);
+    expect(state.records[0]?.requestKey).toBe('draw:c1:m1');
+  });
+
+  it('un requestKey en error no se reutiliza: la segunda llamada reintenta', async () => {
+    const outputDir = await tempDir();
+    const settled = deferred<void>();
+    let firstId: string | undefined;
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      onJobSettled: (job: ImageJob) => {
+        if (job.id === firstId) settled.resolve();
+      },
+    });
+
+    const first = service.startJob({
+      prompt: 'un gato azul',
+      channelId: 'c1',
+      userId: 'u1',
+      requestKey: 'draw:c1:m1',
+    });
+    firstId = first.id;
+    await settled.promise;
+    expect(service.getJob(first.id)?.status).toBe('error');
+
+    const retry = service.startJob({
+      prompt: 'un gato azul',
+      channelId: 'c1',
+      userId: 'u1',
+      requestKey: 'draw:c1:m1',
+      force: true,
+    });
+    expect(retry.id).not.toBe(first.id);
   });
 });

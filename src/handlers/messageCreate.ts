@@ -746,6 +746,7 @@ export async function handleMessageCreate(
         prompt: promptFinal.slice(0, 1_200),
         channelId: message.channelId,
         userId: ownerId,
+        requestKey: `draw:${message.channelId}:${message.id}`,
         nsfw: avanzado.nsfw,
         ...(referencias.length > 0 ? { references: referencias } : {}),
       });
@@ -779,6 +780,7 @@ export async function handleMessageCreate(
       prompt: pedidoAdulto,
       channelId: message.channelId,
       userId: ownerId,
+      requestKey: `draw:${message.channelId}:${message.id}`,
       nsfw: true,
     });
     if (job) {

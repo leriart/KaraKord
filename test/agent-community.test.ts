@@ -345,6 +345,28 @@ describe('herramientas de comunidad', () => {
     expect(stored?.content).toContain('sigo siendo');
   });
 
+  it('edit_own_message quita directivas internas antes de editar', async () => {
+    const { agent, edited } = build();
+    env.memory.recordMessage({
+      id: OWN_MESSAGE_ID,
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      userId: BOT_ID,
+      authorName: 'Kara',
+      role: 'assistant',
+      content: 'Hola, soy Kara.',
+    });
+
+    const result = await agent.executeTool(
+      'edit_own_message',
+      { messageId: OWN_MESSAGE_ID, text: '[[reply_to_current]] Hola otra vez.' },
+      event,
+    );
+
+    expect(result).toMatchObject({ kind: 'write', ok: true, sent: false });
+    expect(edited[0]?.content).toBe('Hola otra vez.');
+  });
+
   it('edit_own_message rechaza un mensaje ajeno', async () => {
     const { agent, edited } = build();
     const result = await agent.executeTool(

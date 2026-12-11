@@ -32,6 +32,7 @@ import { detectHumor, humorLicense } from './human/humor.js';
 import { curiosityPromptBlock, decideCuriosity } from './human/curiosity.js';
 import { ActivityService } from './community/activities.js';
 import { ResponseService, type ResponseOptions } from './actions/responder.js';
+import { stripResidualDirectives } from './actions/toolDirectives.js';
 import { GifService } from './actions/gifs.js';
 import { MemeService } from './actions/memes.js';
 import { WebSearchService } from './actions/webSearch.js';
@@ -1073,7 +1074,8 @@ async function main(): Promise<void> {
             );
           // Siempre en su voz: el texto fijo delataba que no era ella.
           void recentRequest;
-          const caption = await personaVoice.say({
+          const captionFallback = result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.';
+          const spoken = await personaVoice.say({
                 situation:
                   result.corrections > 0
                     ? 'Acabas de terminar de corregir un dibujo y lo entregas.'
@@ -1082,10 +1084,12 @@ async function main(): Promise<void> {
                   dibujo: result.prompt.slice(0, 200),
                   ...(job.guildId ? {} : { por_privado: 'sí' }),
                 },
-                fallback: result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.',
+                fallback: captionFallback,
                 channelId: job.channelId,
                 ...(job.guildId ? { guildId: job.guildId } : {}),
               });
+          // Nada de directivas internas visibles en la entrega automática.
+          const caption = stripResidualDirectives(spoken) || captionFallback;
           const payload = { content: caption, files: [result.path] };
           let sent: { id: string } | null = null;
           try {

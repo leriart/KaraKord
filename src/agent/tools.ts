@@ -754,7 +754,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
         caption: string('Texto breve que quieres acompañar al dibujo cuando lo entregues.'),
         correctionOf: string('ID del dibujo anterior si es una corrección.'),
         referenceMessageId: string('Otro mensaje con imágenes de referencia, si no son las del mensaje actual ni las del citado.'),
-        variant: string('Distintivo si el mismo mensaje pide varios dibujos distintos; cada variante es un encargo separado.'),
+        variant: string('Solo si este mismo mensaje pide varios dibujos distintos: cada variante es un encargo separado. Si el mensaje no pide varios, se ignora y no crea otro encargo.'),
       },
       ['prompt'],
     ),

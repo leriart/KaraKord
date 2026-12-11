@@ -388,6 +388,7 @@ describe('agente autónomo', () => {
       channelId: 'channel-1',
       userId: 'user-1',
       messageId: 'message-1',
+      goal: 'mándame tres mensajes seguidos',
     });
     expect(result.sent).toBe(true);
     expect(sent.map((payload) => payload.content)).toEqual(['Uno', 'Dos', 'Tres']);
@@ -1965,5 +1966,119 @@ describe('dibujos restringidos al MD del owner', () => {
     });
     expect(result.sent).toBe(false);
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('texto saliente sin directivas internas', () => {
+  it('send_message limpia [[...]] antes de publicar', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"hablo","actions":[{"tool":"send_message","args":{"text":"[[reply_to_current]] Hola mundo"}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(sent[0]?.content).toBe('Hola mundo');
+  });
+
+  it('send_followup limpia [[...]] antes de publicar', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"sigo","actions":[{"tool":"send_followup","args":{"text":"[[reply_to_current]] Se me ocurrió algo."}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(sent[0]?.content).toBe('Se me ocurrió algo.');
+  });
+
+  it('reply_message limpia [[...]] antes de citar', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, replies } = build(
+      sent,
+      '{"thought":"cito","actions":[{"tool":"reply_message","args":{"messageId":"otro-msg","text":"[[reply_to_current]] Eso mismo"}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(replies[0]?.content).toBe('Eso mismo');
+  });
+
+  it('send_consecutive limpia [[...]] y respeta el pedido de varios', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"parto","actions":[{"tool":"send_consecutive","args":{"texts":["[[reply_to_current]] Uno","[[reply_to_current]] Dos"]}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+      goal: 'mándame dos mensajes',
+    });
+    expect(sent.map((payload) => payload.content)).toEqual(['Uno', 'Dos']);
+  });
+
+  it('send_consecutive en after_reply sin pedido explícito manda solo uno', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"parto","actions":[{"tool":"send_consecutive","args":{"texts":["Uno","Dos","Tres"]}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(sent.map((payload) => payload.content)).toEqual(['Uno']);
+  });
+
+  it('send_voice_note limpia [[...]] antes del TTS', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const spoken: string[] = [];
+    const tts: AgentTtsPort = {
+      async synthesize(text: string) {
+        spoken.push(text);
+        return {
+          path: '/tmp/fake.ogg',
+          durationMs: 1_000,
+          voiceMessage: true,
+          provider: 'fake',
+        };
+      },
+    };
+    const { agent } = build(
+      sent,
+      '{"thought":"audio","actions":[{"tool":"send_voice_note","args":{"text":"[[reply_to_current]] Hola, aquí va el audio"}}]}',
+      undefined,
+      { tts },
+    );
+    env.settings.update({ agent: { allowMedia: true }, voice: { ttsEnabled: true } });
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(spoken[0]).toBe('Hola, aquí va el audio');
   });
 });

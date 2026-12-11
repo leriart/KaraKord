@@ -64,6 +64,7 @@ function build() {
     claimDelivery: async () => true,
     releaseDelivery: () => undefined,
     markDelivered: async () => undefined,
+    isDelivered: async () => false,
   } as unknown as ImageGenerationService;
   const agent = new AgentService({
     client: client as never,

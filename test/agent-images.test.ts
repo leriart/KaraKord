@@ -19,6 +19,10 @@ interface BuildOptions {
   failFirstFileSend?: boolean;
   gallery?: Array<Record<string, unknown>>;
   records?: Record<string, Record<string, unknown>>;
+  /** El canal del evento es un MD (sin guild). */
+  dm?: boolean;
+  /** Archivos que devuelve el mensaje de origen de forward_files. */
+  forwardFiles?: string[];
 }
 
 function build(options: BuildOptions = {}) {
@@ -28,8 +32,8 @@ function build(options: BuildOptions = {}) {
   const channel = {
     id: CHANNEL,
     name: 'general',
-    type: 0,
-    guildId: GUILD,
+    type: options.dm ? 1 : 0,
+    ...(options.dm ? { recipientId: OWNER } : { guildId: GUILD }),
     isVoiceBased: () => false,
     send: async (payload: { content?: string; files?: unknown[] }) => {
       if (payload.files && fileFailures > 0) {
@@ -46,7 +50,12 @@ function build(options: BuildOptions = {}) {
     messages: {
       fetch: async (id: string) => ({
         id,
-        attachments: new Map(),
+        attachments: new Map(
+          (options.forwardFiles ?? []).map((url, index) => [
+            `file-${index}`,
+            { contentType: 'image/png', url },
+          ]),
+        ),
         embeds: [],
         stickers: new Map(),
         reference: undefined,
@@ -63,11 +72,37 @@ function build(options: BuildOptions = {}) {
     user: { id: 'bot', username: 'KaraKord' },
     guilds: { cache: new Map([[GUILD, guild]]) },
     channels: { fetch: async (id: string) => (id === CHANNEL ? channel : null) },
-    users: { fetch: async (id: string) => ({ id, username: 'Ana' }) },
+    users: {
+      fetch: async (id: string) => ({
+        id,
+        username: 'Ana',
+        send: async (payload: { content?: string }) => {
+          sent.push({ channelId: `dm-${id}`, content: payload.content ?? '' });
+          return { id: `dm-sent-${sent.length}`, channelId: `dm-${id}` };
+        },
+      }),
+    },
   };
 
   const deliveries = new Map<string, Set<string>>();
   const claims = new Map<string, Set<string>>();
+  const requestKeyOf = (imageId: string): string | undefined =>
+    options.records?.[imageId]?.requestKey as string | undefined;
+  const orderBlocked = (imageId: string, target: string): boolean => {
+    const key = requestKeyOf(imageId);
+    if (!key) return false;
+    const siblings = new Set<string>([
+      ...Object.keys(options.records ?? {}),
+      ...deliveries.keys(),
+      ...claims.keys(),
+    ]);
+    for (const other of siblings) {
+      if (other === imageId || requestKeyOf(other) !== key) continue;
+      if (deliveries.get(other)?.has(target)) return true;
+      if (claims.get(other)?.has(target)) return true;
+    }
+    return false;
+  };
   const jobs = new Map<string, ImageJob>();
   const requestKeys = new Map<string, string>();
   let jobSeq = 0;
@@ -84,6 +119,7 @@ function build(options: BuildOptions = {}) {
     claimDelivery: async (imageId: string, target: string) => {
       if (deliveries.get(imageId)?.has(target)) return false;
       if (claims.get(imageId)?.has(target)) return false;
+      if (orderBlocked(imageId, target)) return false;
       const targets = claims.get(imageId) ?? new Set<string>();
       targets.add(target);
       claims.set(imageId, targets);
@@ -203,9 +239,26 @@ describe('entrega de imágenes sin duplicados', () => {
   it('resend explícito salta la reserva y repite la entrega', async () => {
     const { agent, sent } = build();
     await agent.executeTool('send_image', { imageId: IMAGE }, event);
-    const repeated = await agent.executeTool('send_image', { imageId: IMAGE, resend: true }, event);
+    const repeated = await agent.executeTool(
+      'send_image',
+      { imageId: IMAGE, resend: true },
+      { ...event, goal: 'mándamela otra vez' },
+    );
     expect(repeated.kind).toBe('write');
     expect(sent).toHaveLength(2);
+  });
+
+  it('resend sin que la persona lo pida no salta la reserva', async () => {
+    const { agent, sent } = build();
+    await agent.executeTool('send_image', { imageId: IMAGE }, event);
+    const repeated = await agent.executeTool(
+      'send_image',
+      { imageId: IMAGE, resend: true },
+      { ...event, goal: '¿puedes generar otra imagen?' },
+    );
+    expect(repeated.kind).toBe('read');
+    if (repeated.kind === 'read') expect(repeated.value.alreadyDelivered).toBe(true);
+    expect(sent).toHaveLength(1);
   });
 });
 
@@ -224,11 +277,53 @@ describe('encargo de dibujos idempotente por mensaje', () => {
     expect(String(second.kind === 'read' ? second.value.note : '')).toMatch(/ya estaba encargado/);
   });
 
-  it('variant permite varios dibujos distintos en un mismo mensaje', async () => {
+  it('variant en un pedido que no pide varias imágenes se ignora y no crea otro trabajo', async () => {
     const { agent, jobs } = build();
-    await agent.executeTool('draw_image', { prompt: 'un gato azul', variant: 'a' }, event);
-    await agent.executeTool('draw_image', { prompt: 'un gato rojo', variant: 'b' }, event);
+    const first = await agent.executeTool(
+      'draw_image',
+      { prompt: 'un gato azul', variant: 'a' },
+      event,
+    );
+    const second = await agent.executeTool(
+      'draw_image',
+      { prompt: 'un gato rojo', variant: 'b' },
+      event,
+    );
+    expect(first.kind).toBe('read');
+    expect(second.kind).toBe('read');
+    expect(jobs.size).toBe(1);
+    if (first.kind === 'read' && second.kind === 'read') {
+      expect(second.value.jobId).toBe(first.value.jobId);
+      expect(second.value.variantIgnored).toBeTruthy();
+      expect(String(second.value.note)).toMatch(/ya estaba encargado/);
+    }
+  });
+
+  it('variant permite varios dibujos cuando el mensaje pide dos versiones', async () => {
+    const { agent, jobs } = build();
+    const twoVersions = { ...event, goal: 'Mándame dos versiones distintas de un gato' };
+    await agent.executeTool('draw_image', { prompt: 'un gato azul', variant: 'a' }, twoVersions);
+    await agent.executeTool('draw_image', { prompt: 'un gato rojo', variant: 'b' }, twoVersions);
     expect(jobs.size).toBe(2);
+  });
+
+  it('forceDraw y draw_image del mismo mensaje crean un solo trabajo', async () => {
+    const { agent, jobs } = build();
+    const forced = agent.forceDraw({
+      prompt: 'un faro al atardecer',
+      channelId: CHANNEL,
+      userId: OWNER,
+      requestKey: `draw:${CHANNEL}:${event.messageId}`,
+    });
+    const drawn = await agent.executeTool(
+      'draw_image',
+      { prompt: 'un faro al atardecer', variant: 'b' },
+      event,
+    );
+    expect(forced).not.toBeNull();
+    expect(drawn.kind).toBe('read');
+    expect(jobs.size).toBe(1);
+    if (drawn.kind === 'read') expect(drawn.value.jobId).toBe(forced!.id);
   });
 
   it('usa el pie pedido en draw_image al entregar y lo olvida después', async () => {
@@ -239,6 +334,163 @@ describe('encargo de dibujos idempotente por mensaje', () => {
     job.result = { id: IMAGE, path: '/tmp/dibujo.png', model: 'test', prompt: 'un faro', corrections: 0 };
     await agent.executeTool('send_image', { imageId: IMAGE }, event);
     expect(sent[0]?.content).toBe('Para Ana');
+  });
+});
+
+describe('entrega única y texto limpio', () => {
+  it('un dibujo entregado por autoDeliver no se publica otra vez por el aviso', async () => {
+    const { agent, sent, image } = build();
+    const target = `channel:${CHANNEL}`;
+    // Lo que hace la entrega automática: reservar, publicar y marcar.
+    expect(await image.claimDelivery(IMAGE, target)).toBe(true);
+    await image.markDelivered(IMAGE, target);
+    const result = await agent.executeTool(
+      'send_image',
+      { imageId: IMAGE, caption: 'Aquí está la segunda' },
+      event,
+    );
+    expect(sent).toHaveLength(0);
+    expect(result.kind).toBe('read');
+    if (result.kind === 'read') expect(result.value.alreadyDelivered).toBe(true);
+  });
+
+  it('send_image quita directivas internas del pie antes de publicar', async () => {
+    const { agent, sent } = build();
+    const result = await agent.executeTool(
+      'send_image',
+      { imageId: IMAGE, caption: '[[reply_to_current]] Aquí está' },
+      event,
+    );
+    expect(result.kind).toBe('write');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.content).toBe('Aquí está');
+  });
+
+  it('un pedido único sigue entregando una imagen con su texto', async () => {
+    const { agent, sent } = build();
+    const result = await agent.executeTool(
+      'send_image',
+      { imageId: IMAGE, caption: 'Te quedó preciosa' },
+      event,
+    );
+    expect(result.kind).toBe('write');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.content).toBe('Te quedó preciosa');
+  });
+
+  it('la entrega por canal de MD y por dm:<uid> son el mismo destino', async () => {
+    const { agent, sent } = build({ dm: true });
+    const dmEvent = { ...event, guildId: undefined, channelId: CHANNEL };
+    const first = await agent.executeTool('send_image', { imageId: IMAGE }, dmEvent);
+    expect(first.kind).toBe('write');
+    const second = await agent.executeTool(
+      'send_image',
+      { imageId: IMAGE, recipientUserId: OWNER },
+      dmEvent,
+    );
+    expect(second.kind).toBe('read');
+    if (second.kind === 'read') expect(second.value.alreadyDelivered).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('dos imágenes del mismo pedido no se entregan las dos', async () => {
+    const { agent, sent } = build({
+      records: {
+        'img-a': { requestKey: 'draw:channel-1:message-1' },
+        'img-b': { requestKey: 'draw:channel-1:message-1' },
+      },
+    });
+    const first = await agent.executeTool('send_image', { imageId: 'img-a' }, event);
+    const second = await agent.executeTool('send_image', { imageId: 'img-b' }, event);
+    expect(first.kind).toBe('write');
+    expect(second.kind).toBe('read');
+    if (second.kind === 'read') expect(second.value.alreadyDelivered).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('registra el dibujo entregado con su adjunto de galería', async () => {
+    const { agent } = build();
+    await agent.executeTool('send_image', { imageId: IMAGE }, event);
+    const history = env.memory.recentMessages(CHANNEL, 5);
+    const delivered = history.find(
+      (entry) => entry.role === 'assistant' && entry.attachments?.some((a) => a.imageId === IMAGE),
+    );
+    expect(delivered?.attachments?.[0]).toMatchObject({
+      kind: 'image',
+      imageId: IMAGE,
+    });
+  });
+
+  it('forward_files limpia directivas de la nota antes de reenviar', async () => {
+    const { agent, sent } = build({ forwardFiles: ['https://example.test/a.png'] });
+    const result = await agent.executeTool(
+      'forward_files',
+      { messageId: 'message-1', note: '[[reply_to_current]] Aquí tienes' },
+      event,
+    );
+    expect(result.kind).toBe('write');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.content).toBe('Aquí tienes');
+    expect(sent[0]?.files).toHaveLength(1);
+  });
+
+  it('forward_files no repite un dibujo ya entregado al mismo destino', async () => {
+    const { agent, sent } = build({ forwardFiles: ['https://example.test/a.png'] });
+    await agent.executeTool('send_image', { imageId: IMAGE }, event);
+    const forwarded = await agent.executeTool(
+      'forward_files',
+      { messageId: 'sent-1' },
+      event,
+    );
+    expect(forwarded.kind).toBe('read');
+    if (forwarded.kind === 'read') expect(forwarded.value.alreadyDelivered).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('un job done del mismo mensaje se reutiliza aunque el modelo insista', async () => {
+    const { agent, jobs } = build();
+    const first = await agent.executeTool(
+      'draw_image',
+      { prompt: 'un gato azul', variant: 'a' },
+      event,
+    );
+    expect(first.kind).toBe('read');
+    if (first.kind !== 'read') return;
+    const job = jobs.get(String(first.value.jobId))!;
+    job.status = 'done';
+    job.result = {
+      id: IMAGE,
+      path: '/tmp/dibujo.png',
+      model: 'test',
+      prompt: 'un gato azul',
+      corrections: 0,
+    };
+    const again = await agent.executeTool(
+      'draw_image',
+      { prompt: 'un gato rojo', variant: 'b' },
+      { ...event, goal: 'puedes generar otra imagen?' },
+    );
+    expect(again.kind).toBe('read');
+    if (again.kind !== 'read') return;
+    expect(again.value.jobId).toBe(first.value.jobId);
+    expect(jobs.size).toBe(1);
+    expect(String(again.value.note)).toMatch(/no encargues otro/);
+  });
+
+  it('un prompt con «otra» no rompe la idempotencia del mensaje', async () => {
+    const { agent, jobs } = build();
+    const first = await agent.executeTool('draw_image', { prompt: 'un gato' }, event);
+    const second = await agent.executeTool(
+      'draw_image',
+      { prompt: 'otra imagen diferente' },
+      event,
+    );
+    expect(first.kind).toBe('read');
+    expect(second.kind).toBe('read');
+    expect(jobs.size).toBe(1);
+    if (first.kind === 'read' && second.kind === 'read') {
+      expect(second.value.jobId).toBe(first.value.jobId);
+    }
   });
 });
 

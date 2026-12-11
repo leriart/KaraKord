@@ -56,6 +56,7 @@ import { startTyping } from '../util/typing.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isDmAllowed } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
+import { stripResidualDirectives } from '../actions/toolDirectives.js';
 import { findContactByAlias, formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import type { VoiceLinePort } from '../human/personaVoice.js';
@@ -419,6 +420,49 @@ function goalImageId(goal: string | undefined): string | undefined {
   return match?.[1];
 }
 
+/**
+ * ¿El pedido pide explícitamente varios dibujos distintos? Es conservador:
+ * «otra imagen» o «una más» no cuentan como varios; hay que nombrar una
+ * cantidad (dos/2, tres/3) o plurales claros (versiones, variantes, imágenes).
+ */
+const SEVERAL_IMAGES_PATTERN = /\b(dos|2|tres|3|varias|varios|opciones|versiones|variantes|im[aá]genes)\b/i;
+
+function asksForSeveralImages(...texts: Array<string | undefined>): boolean {
+  return texts.some((text) => Boolean(text && SEVERAL_IMAGES_PATTERN.test(text)));
+}
+
+/** ¿La persona pidió varios mensajes seguidos? Solo entonces se permite más de uno. */
+const SEVERAL_MESSAGES_PATTERN = /\b(dos|2|tres|3|varios|varias|mensajes|partes|seguidos?)\b/i;
+
+function asksForSeveralMessages(...texts: Array<string | undefined>): boolean {
+  return texts.some((text) => Boolean(text && SEVERAL_MESSAGES_PATTERN.test(text)));
+}
+
+/** ¿La persona pidió expresamente repetir una entrega ya hecha? */
+const RESEND_PATTERN =
+  /\b(otra vez|otravez|de nuevo|reenv[ií]a\w*|reenviar|m[aá]ndamela|m[aá]ndamelo|rep[ií]teme|rep[ií]telo|recupera\w*)\b/i;
+
+function asksToResend(...texts: Array<string | undefined>): boolean {
+  return texts.some((text) => Boolean(text && RESEND_PATTERN.test(text)));
+}
+
+/**
+ * Destino canónico: canal de servidor -> `channel:<id>`; MD -> `dm:<userId>`.
+ * En un MD se usa el destinatario real del canal o el autor del evento, nunca
+ * el id del canal privado, para que `autoDeliver` y `send_image` coincidan.
+ */
+function canonicalDestination(
+  channel: { id: string; guildId?: string | null; recipientId?: string | null },
+  event: Pick<AgentEvent, 'userId' | 'guildId'>,
+): string {
+  if (channel.guildId) return `channel:${channel.id}`;
+  if (channel.recipientId) return `dm:${channel.recipientId}`;
+  if (!event.guildId) {
+    return event.userId ? `dm:${event.userId}` : `channel:${channel.id}`;
+  }
+  return `channel:${channel.id}`;
+}
+
 /** Limpia un texto antes de publicarlo: silencios meta y marcadores de tool. */
 function cleanOutgoing(text: string): string {
   return stripInternalTags(stripToolMarkers(stripMetaSilence(text)));
@@ -513,6 +557,8 @@ export class AgentService implements AgentToolPort {
     channelId: string;
     userId: string;
     guildId?: string;
+    /** Clave de idempotencia del pedido humano (p. ej. `draw:<canal>:<mensaje>`). */
+    requestKey?: string;
     /** Contenido adulto: se usa el fine-tune sin el sesgo de seguridad. */
     nsfw?: boolean;
     /** Imágenes de referencia (apariencia y, opcionalmente, pose). */
@@ -525,7 +571,9 @@ export class AgentService implements AgentToolPort {
       ...(input.guildId ? { guildId: input.guildId } : {}),
       userId: input.userId,
       requestedBy: input.userId,
-      // Es una orden explícita: no debe confundirse con un duplicado.
+      ...(input.requestKey ? { requestKey: input.requestKey } : {}),
+      // Es una orden explícita: salta el dedupe por similitud de prompt, pero
+      // no la idempotencia por mensaje (`requestKey`).
       force: true,
       // Y la entrega no depende de que el modelo decida enviarla.
       autoDeliver: true,
@@ -2167,7 +2215,7 @@ export class AgentService implements AgentToolPort {
         if (!messageId) {
           return { kind: 'write', sent: false, ok: false, error: 'messageId inválido' };
         }
-        const text = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
+        const text = this.cleanTextForSend(event, stringArg(args.text) ?? '', 'edit_own_message') || undefined;
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
         const rawChannelId = args.channelId;
         const requestedChannelId = idArg(rawChannelId);
@@ -2891,11 +2939,19 @@ export class AgentService implements AgentToolPort {
       }
       case 'send_consecutive': {
         const rawTexts = Array.isArray(args.texts) ? args.texts : [];
+        const restrictedTurn =
+          event.type === 'after_reply' || event.type === 'scheduled' || event.autonomous === true;
+        const severalAsked = asksForSeveralMessages(event.goal, event.reason);
+        const limit = restrictedTurn && !severalAsked ? 1 : 3;
         const texts = rawTexts
-          .map((item) => (typeof item === 'string' ? cleanOutgoing(item) : ''))
+          .map((item) =>
+            typeof item === 'string'
+              ? this.cleanTextForSend(event, item, 'send_consecutive')
+              : '',
+          )
           .filter(Boolean)
-          .slice(0, 3);
-        if (texts.length < 2) {
+          .slice(0, limit);
+        if (texts.length === 0 || (limit > 1 && texts.length < 2)) {
           return { kind: 'write', sent: false, ok: false, error: 'necesito 2-3 mensajes' };
         }
         const channel = await this.resolveTextChannel(
@@ -2983,7 +3039,7 @@ export class AgentService implements AgentToolPort {
             error: 'seguimientos espontáneos desactivados',
           };
         }
-        const text = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
+        const text = this.cleanTextForSend(event, stringArg(args.text) ?? '', 'send_followup') || undefined;
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
         const channel = await this.resolveTextChannel(
           stringArg(args.channelId) ?? event.channelId,
@@ -3133,7 +3189,8 @@ export class AgentService implements AgentToolPort {
       }
       case 'reply_message': {
         const targetMessageId = stringArg(args.messageId);
-        const replyText = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
+        const replyText =
+          this.cleanTextForSend(event, stringArg(args.text) ?? '', 'reply_message') || undefined;
         if (!targetMessageId || !replyText) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan messageId y text' };
         }
@@ -3222,7 +3279,8 @@ export class AgentService implements AgentToolPort {
       }
       case 'request_dm': {
         const targetId = idArg(args.userId);
-        const dmText = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
+        const dmText =
+          this.cleanTextForSend(event, stringArg(args.text) ?? '', 'request_dm') || undefined;
         if (!targetId || !dmText) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan userId válido y text' };
         }
@@ -3290,7 +3348,7 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'send_message': {
-        const text = cleanOutgoing(stringArg(args.text) ?? '') || undefined;
+        const text = this.cleanTextForSend(event, stringArg(args.text) ?? '', 'send_message') || undefined;
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
         const rawUserId = args.userId;
         const dmUserId = idArg(rawUserId);
@@ -3801,12 +3859,14 @@ export class AgentService implements AgentToolPort {
             );
           }
         }
-        // Se encarga en segundo plano: así la conversación sigue viva mientras
-        // la GPU trabaja, y el bot decide luego cuándo entregarlo.
         // Un mismo mensaje del usuario es un solo encargo, aunque lo llame la
-        // respuesta y luego el turno after_reply. Si el mensaje pide varios
-        // dibujos distintos, `variant` les da claves separadas.
-        const variant = stringArg(args.variant);
+        // respuesta y luego el turno after_reply. La `variant` del modelo solo
+        // crea claves separadas si el propio mensaje pide varios dibujos
+        // distintos; si no, se ignora para que dos llamadas colapsen en un job.
+        const requestedVariant = stringArg(args.variant);
+        const wantsSeveral = asksForSeveralImages(event.goal, event.reason);
+        const variant = wantsSeveral ? requestedVariant : undefined;
+        const variantIgnored = Boolean(requestedVariant && !wantsSeveral);
         const requestKey =
           event.messageId
             ? `draw:${event.channelId ?? 'dm'}:${event.messageId}${variant ? `:${variant}` : ''}`
@@ -3846,9 +3906,26 @@ export class AgentService implements AgentToolPort {
               jobId: job.id,
               status: 'done',
               imageId: job.result.id,
+              ...(variantIgnored
+                ? {
+                    variantIgnored:
+                      'la variante se ignoró: este mensaje no pidió varias imágenes distintas',
+                  }
+                : {}),
               note: reused
                 ? 'Ese dibujo ya estaba encargado y está hecho: no encargues otro. Entrégalo con send_image usando imageId.'
                 : 'Ese dibujo ya estaba hecho: no encargues otro. Entrégalo con send_image usando imageId.',
+            },
+          };
+        }
+        if (job.status === 'error') {
+          return {
+            kind: 'read',
+            value: {
+              jobId: job.id,
+              status: 'error',
+              error:
+                'ese encargo falló y no se puede repetir en este mismo mensaje; no encargues otro dibujo',
             },
           };
         }
@@ -3857,6 +3934,12 @@ export class AgentService implements AgentToolPort {
           value: {
             jobId: job.id,
             status: job.status,
+            ...(variantIgnored
+              ? {
+                  variantIgnored:
+                    'la variante se ignoró: este mensaje no pidió varias imágenes distintas',
+                }
+              : {}),
             note: reused
               ? 'Ese dibujo ya estaba encargado: no lo pidas otra vez. Entrégalo con send_image cuando esté listo.'
               : 'El dibujo se está haciendo en segundo plano. No esperes la imagen aquí: avisa que ya lo estás haciendo y entrégalo con send_image cuando esté listo y el momento sea bueno.',
@@ -3893,7 +3976,13 @@ export class AgentService implements AgentToolPort {
           channel = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
           if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
         }
-        const destino = recipient ? `dm:${recipient}` : `channel:${channel!.id}`;
+        const destino = recipient ? `dm:${recipient}` : canonicalDestination(channel!, event);
+        const galleryAttachment = (id: string): MessageAttachment => ({
+          kind: 'image',
+          url: `/api/gallery/${encodeURIComponent(id)}`,
+          imageId: id,
+          name: 'dibujo',
+        });
         const resend = boolArg(args.resend, false);
         const initiative = event.type === 'scheduled' || event.autonomous === true;
         // Un intent programado por la propia persona puede llevar un imageId
@@ -3950,8 +4039,10 @@ export class AgentService implements AgentToolPort {
           }
         }
         // En iniciativa no existe una persona pidiendo «otra vez»: `resend`
-        // no salta la reserva ni la regla anterior.
-        const effectiveResend = resend && !initiative;
+        // no salta la reserva ni la regla anterior. Tampoco se autoautoriza:
+        // el mensaje actual de la persona debe pedir repetir la entrega.
+        const effectiveResend =
+          resend && !initiative && asksToResend(event.goal, event.reason);
 
         if (recipient) {
           const allowed = isDmAllowed(settings.access, recipient);
@@ -3990,7 +4081,23 @@ export class AgentService implements AgentToolPort {
             });
             if (line) caption = truncate(line, 400);
           }
-          let sent: { id: string };
+          const cleanedCaption = stripResidualDirectives(caption);
+          const captionHadDirectives = cleanedCaption !== caption;
+          caption = cleanedCaption;
+          // Última comprobación antes de publicar: otro camino pudo entregar
+          // esta imagen mientras se escribía el pie.
+          if (!effectiveResend && (await this.alreadyDeliveredAt(record.id, destino))) {
+            this.deps.image.releaseDelivery(record.id, destino);
+            return {
+              kind: 'read',
+              value: {
+                error:
+                  'ese dibujo ya se entregó a ese mismo destino; no lo reenvíes ni escribas otro mensaje anunciándolo',
+                alreadyDelivered: true,
+              },
+            };
+          }
+          let sent: { id: string; channelId?: string };
           try {
             sent = await user.send({ content: caption, files: [record.path] });
           } catch (error) {
@@ -4004,9 +4111,33 @@ export class AgentService implements AgentToolPort {
               }`,
             };
           }
+          if (captionHadDirectives) {
+            this.deps.logger.warn(
+              { messageId: sent.id, imageId: record.id, length: caption.length },
+              'Pie de imagen limpiado de directivas internas',
+            );
+          }
           await this.markImageDelivered(record.id, destino);
           this.forgetPendingCaption(record.id);
           this.linkDeliveredImage(sent.id, record.id);
+          // Se guarda igual que la rama de canal: el panel y el siguiente turno
+          // saben que esta imagen ya salió por MD.
+          if (sent.channelId) {
+            try {
+              this.deps.memory.ensureDmChannel(
+                sent.channelId,
+                user.globalName ?? user.username,
+              );
+            } catch {
+              // el canal se registra igual al guardar el mensaje
+            }
+          }
+          await this.recordDelivered(
+            { id: sent.channelId ?? event.channelId ?? 'dm' },
+            sent.id,
+            `[Envié un dibujo por MD: ${truncate(caption, 160)}]`,
+            [galleryAttachment(record.id)],
+          );
           if (recipient !== event.userId) {
             await this.confirmDelivery(event, {
               what: 'el dibujo',
@@ -4049,6 +4180,22 @@ export class AgentService implements AgentToolPort {
           });
           if (line) caption = truncate(line, 400);
         }
+        const cleanedCaption = stripResidualDirectives(caption);
+        const captionHadDirectives = cleanedCaption !== caption;
+        caption = cleanedCaption;
+        // Última comprobación antes de publicar: otro camino pudo entregar
+        // esta imagen mientras se escribía el pie.
+        if (!effectiveResend && (await this.alreadyDeliveredAt(record.id, destino))) {
+          this.deps.image.releaseDelivery(record.id, destino);
+          return {
+            kind: 'read',
+            value: {
+              error:
+                'ese dibujo ya se entregó a ese mismo destino; no lo reenvíes ni escribas otro mensaje anunciándolo',
+              alreadyDelivered: true,
+            },
+          };
+        }
         let sent: { id: string };
         try {
           sent = await channel!.send({ content: caption, files: [record.path] });
@@ -4063,10 +4210,21 @@ export class AgentService implements AgentToolPort {
             }`,
           };
         }
+        if (captionHadDirectives) {
+          this.deps.logger.warn(
+            { messageId: sent.id, imageId: record.id, length: caption.length },
+            'Pie de imagen limpiado de directivas internas',
+          );
+        }
         await this.markImageDelivered(record.id, destino);
         this.forgetPendingCaption(record.id);
         this.linkDeliveredImage(sent.id, record.id);
-        await this.recordDelivered(channel!, sent.id, `[Envié un dibujo: ${truncate(caption, 160)}]`);
+        await this.recordDelivered(
+          channel!,
+          sent.id,
+          `[Envié un dibujo: ${truncate(caption, 160)}]`,
+          [galleryAttachment(record.id)],
+        );
         if (channel!.id !== event.channelId) {
           await this.confirmDelivery(event, { what: 'el dibujo', channel: channel!, messageId: sent.id });
         }
@@ -4078,6 +4236,7 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'forward_files': {
+        const imageService = this.deps.image;
         if (!settings.agent.allowMedia) {
           return { kind: 'read', value: { error: 'medios desactivados' } };
         }
@@ -4101,7 +4260,11 @@ export class AgentService implements AgentToolPort {
           return { kind: 'read', value: { error: 'ese mensaje no tiene archivos que reenviar' } };
         }
         const knownImageId = this.deliveredImages.get(sourceId);
-        const note = truncate(stringArg(args.note) ?? '', 400);
+        const wantsResend = asksToResend(event.goal, event.reason);
+        const note = truncate(
+          this.cleanTextForSend(event, stringArg(args.note) ?? '', 'forward_files'),
+          400,
+        );
         const rawRecipient = args.recipientUserId;
         const recipient = idArg(rawRecipient);
         if (
@@ -4124,8 +4287,34 @@ export class AgentService implements AgentToolPort {
           }
           const user = await this.deps.client.users.fetch(recipient).catch(() => null);
           if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
-          const sent = await user.send({ ...(note ? { content: note } : {}), files });
-          if (knownImageId) await this.markImageDelivered(knownImageId, `dm:${recipient}`);
+          const destino = `dm:${recipient}`;
+          if (knownImageId && !wantsResend) {
+            if (imageService && !(await imageService.claimDelivery(knownImageId!, destino))) {
+              return {
+                kind: 'read',
+                value: {
+                  error:
+                    'ese dibujo ya se entregó a ese mismo destino; no lo reenvíes ni escribas otro mensaje anunciándolo',
+                  alreadyDelivered: true,
+                },
+              };
+            }
+          }
+          let sent: { id: string; channelId: string };
+          try {
+            sent = await user.send({ ...(note ? { content: note } : {}), files });
+          } catch (error) {
+            if (knownImageId && !wantsResend) imageService?.releaseDelivery(knownImageId!, destino);
+            return {
+              kind: 'read',
+              value: {
+                error: `no se pudo reenviar: ${
+                  error instanceof Error ? error.message : 'error de envío'
+                }`,
+              },
+            };
+          }
+          if (knownImageId) await this.markImageDelivered(knownImageId, destino);
           // Antes el reenvío por MD no dejaba rastro y después el bot negaba
           // haberlo mandado. Ahora queda en el hilo de MD con sus archivos.
           try {
@@ -4148,10 +4337,36 @@ export class AgentService implements AgentToolPort {
         }
         const target = await this.resolveTextChannel(stringArg(args.channelId) ?? event.channelId, event);
         if (!target) return { kind: 'read', value: { error: 'canal no disponible' } };
-        const sent = await target.send({ ...(note ? { content: note } : {}), files });
+        const forwardDestino = canonicalDestination(target, event);
+        if (knownImageId && !wantsResend) {
+          if (imageService && !(await imageService.claimDelivery(knownImageId!, forwardDestino))) {
+            return {
+              kind: 'read',
+              value: {
+                error:
+                  'ese dibujo ya se entregó a ese mismo destino; no lo reenvíes ni escribas otro mensaje anunciándolo',
+                alreadyDelivered: true,
+              },
+            };
+          }
+        }
+        let sent: { id: string };
+        try {
+          sent = await target.send({ ...(note ? { content: note } : {}), files });
+        } catch (error) {
+          if (knownImageId && !wantsResend) imageService?.releaseDelivery(knownImageId!, forwardDestino);
+          return {
+            kind: 'read',
+            value: {
+              error: `no se pudo reenviar: ${
+                error instanceof Error ? error.message : 'error de envío'
+              }`,
+            },
+          };
+        }
         // Si es una imagen generada conocida, el reenvío cuenta como entrega:
         // así no se ofrece otra vez como pendiente en ese destino.
-        if (knownImageId) await this.markImageDelivered(knownImageId, `channel:${target.id}`);
+        if (knownImageId) await this.markImageDelivered(knownImageId, forwardDestino);
         await this.recordDelivered(
           target,
           sent.id,
@@ -4371,129 +4586,6 @@ export class AgentService implements AgentToolPort {
           },
         };
       }
-      case 'send_image': {
-        if (!settings.agent.allowMedia) {
-          return { kind: 'write', sent: false, ok: false, error: 'medios desactivados' };
-        }
-        if (!this.deps.image) {
-          return { kind: 'write', sent: false, ok: false, error: 'la generación de dibujos no está disponible' };
-        }
-        const id = stringArg(args.imageId) ?? stringArg(args.id);
-        if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta el id del dibujo' };
-        let record = await this.deps.image.findImage(id);
-        if (!record) {
-          // A veces llega un id parcial o el de la imagen en vez del del registro:
-          // se busca en la galería por coincidencia antes de rendirse.
-          const gallery = await this.deps.image.gallery(80);
-          record =
-            gallery.find((entry) => entry.id === id) ??
-            gallery.find((entry) => entry.id.includes(id)) ??
-            gallery.find((entry) => id.includes(entry.id));
-        }
-        if (!record) {
-          return { kind: 'write', sent: false, ok: false, error: 'no encontré ese dibujo; usa my_drawings para ver los ids' };
-        }
-        const caption = truncate(stringArg(args.caption) ?? '', 400);
-        // Si este dibujo ya se entregó al mismo destino, no se repite: el
-        // usuario ve el mensaje original y el contexto no finge otro envío.
-        const destination = idArg(args.recipientUserId) ?? idArg(args.userId)
-          ? `dm:${idArg(args.recipientUserId) ?? idArg(args.userId)}`
-          : `channel:${stringArg(args.channelId) ?? event.channelId ?? 'unknown'}`;
-        if (record.id && (await this.deps.image.isDelivered(record.id, destination)) && args.resend !== true) {
-          return {
-            kind: 'write',
-            sent: false,
-            ok: true,
-            result: { alreadyDelivered: true, imageId: record.id, destination },
-            error: 'ese dibujo ya lo mandaste a ese destino; puedes referirte a él sin reenviarlo',
-          };
-        }
-        const attachment = new AttachmentBuilder(record.path, { name: 'dibujo.png' });
-        const payload = { content: caption, files: [attachment] };
-        const dmTargetId = idArg(args.recipientUserId) ?? idArg(args.userId);
-        try {
-          if (dmTargetId && this.deps.client) {
-            if (!isDmAllowed(settings.access, dmTargetId)) {
-              return { kind: 'write', sent: false, ok: false, error: 'no tengo permiso de MD con esa persona' };
-            }
-            const user = await this.deps.client.users.fetch(dmTargetId).catch(() => null);
-            if (!user) return { kind: 'write', sent: false, ok: false, error: 'no encontré a esa persona' };
-            const sentDm = await user.send(payload);
-            this.deps.memory.ensureDmChannel(sentDm.channelId, user.username);
-            this.deps.memory.recordMessage({
-              id: sentDm.id,
-              channelId: sentDm.channelId,
-              guildId: undefined,
-              userId: this.deps.client.user?.id ?? 'bot',
-              authorName: settings.identity.name,
-              role: 'assistant',
-              content: caption,
-              isDm: true,
-              attachments: [
-                {
-                  kind: 'image',
-                  url: `/api/gallery/${encodeURIComponent(record.id)}`,
-                  imageId: record.id,
-                  name: 'dibujo',
-                },
-              ],
-            });
-            return {
-              kind: 'write',
-              sent: true,
-              ok: true,
-              result: { messageId: sentDm.id, deliveredVia: 'dm', deliveredTo: { id: dmTargetId } },
-            };
-          }
-          const channelId = stringArg(args.channelId) ?? event.channelId;
-          if (!channelId || !this.deps.client) {
-            return { kind: 'write', sent: false, ok: false, error: 'no sé dónde enviarlo' };
-          }
-          const channel = await this.deps.client.channels.fetch(channelId).catch(() => null);
-          if (!channel || !('send' in channel)) {
-            return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
-          }
-          const mentionId = idArg(args.mentionUserId) ?? idArg(args.recipientUserId);
-          const sentChannel = await channel.send({
-            ...payload,
-            ...(mentionId ? { content: `<@${mentionId}> ${caption}`.trim() } : {}),
-            allowedMentions: { parse: mentionId ? ['users'] : [] },
-          });
-          // Se guarda el dibujo como adjunto real para que el panel lo muestre
-          // y para que el siguiente turno sepa que ya se envió.
-          this.deps.memory.recordMessage({
-            id: sentChannel.id,
-            channelId: channel.id,
-            guildId: this.guildIdOfChannel(channel as { id: string; guildId?: string | null }, event),
-            userId: this.deps.client.user?.id ?? 'bot',
-            authorName: settings.identity.name,
-            role: 'assistant',
-            content: caption,
-            isDm: !this.guildIdOfChannel(channel as { id: string; guildId?: string | null }, event),
-            attachments: [
-              {
-                kind: 'image',
-                url: `/api/gallery/${encodeURIComponent(record.id)}`,
-                imageId: record.id,
-                name: 'dibujo',
-              },
-            ],
-          });
-          return {
-            kind: 'write',
-            sent: true,
-            ok: true,
-            result: { messageId: sentChannel.id, deliveredVia: 'channel' },
-          };
-        } catch (error) {
-          return {
-            kind: 'write',
-            sent: false,
-            ok: false,
-            error: error instanceof Error ? error.message : 'no se pudo enviar el dibujo',
-          };
-        }
-      }
       case 'send_voice_note': {
         if (!settings.agent.allowMedia) {
           return { kind: 'write', sent: false, ok: false, error: 'notas de voz desactivadas' };
@@ -4514,7 +4606,7 @@ export class AgentService implements AgentToolPort {
             error: 'TTS no configurado; no puedo generar la nota de voz',
           };
         }
-        const text = stringArg(args.text);
+        const text = this.cleanTextForSend(event, stringArg(args.text) ?? '', 'send_voice_note');
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'falta text' };
 
         const rawUserId = args.userId;
@@ -5557,6 +5649,34 @@ export class AgentService implements AgentToolPort {
         error: error instanceof Error ? error.message : 'no se pudo entrar al canal de voz',
       };
     }
+  }
+
+  /**
+   * Comprueba justo antes de publicar que otro camino no entregó la imagen.
+   * Es una red extra sobre `claimDelivery`: si la lectura falla (o un doble de
+   * prueba no la implementa), la reserva ya tomada sigue protegiendo.
+   */
+  private async alreadyDeliveredAt(imageId: string, target: string): Promise<boolean> {
+    const check = this.deps.image?.isDelivered;
+    if (typeof check !== 'function') return false;
+    try {
+      return await check.call(this.deps.image, imageId, target);
+    } catch (error) {
+      this.deps.logger.debug({ err: error, imageId }, 'No se pudo comprobar la entrega previa');
+      return false;
+    }
+  }
+
+  private cleanTextForSend(event: AgentEvent, text: string, tool: string): string {
+    const base = cleanOutgoing(text);
+    const cleaned = stripResidualDirectives(base);
+    if (/\[\[/.test(base)) {
+      this.deps.logger.warn(
+        { messageId: event.messageId, tool, length: cleaned.length },
+        'Texto del agente limpiado de directivas internas',
+      );
+    }
+    return cleaned;
   }
 
   /** Guarda el pie pedido en `draw_image` para usarlo al entregar el dibujo. */

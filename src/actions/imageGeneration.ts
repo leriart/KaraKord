@@ -41,6 +41,12 @@ interface ImageRecord {
   providerId?: string;
   path: string;
   parentId?: string;
+  /**
+   * Pedido humano que originó el dibujo (`draw:<canal>:<mensaje>`, opcional en
+   * registros antiguos). Permite cerrar la entrega por pedido y no solo por
+   * imagen si un fallo futuro creara dos jobs para el mismo mensaje.
+   */
+  requestKey?: string;
   corrections: number;
   createdAt: number;
   /** Cuándo se entregó y a dónde, para no volver a ofrecerlo. */
@@ -69,6 +75,8 @@ export interface ImageGenerationRequest {
   userId: string;
   correctionOf?: string;
   caption?: string;
+  /** Pedido humano que originó el dibujo; se guarda en el registro. */
+  requestKey?: string;
   /** Entregar el resultado sin pasar por el modelo de texto. */
   autoDeliver?: boolean;
   /** Forzar un motor concreto (p. ej. SDXL para contenido adulto). */
@@ -211,9 +219,10 @@ export class ImageGenerationService {
       const seen = this.requestKeys.get(requestKey);
       if (seen) {
         const twin = this.jobs.get(seen.jobId);
-        // Solo se reutiliza si el trabajo anterior sigue vivo; si ya terminó
-        // y vuelven a pedir lo mismo, quieren otra versión.
-        if (twin && (twin.status === 'queued' || twin.status === 'running')) {
+        // La idempotencia por mensaje manda incluso con `force: true` y aunque
+        // el job ya esté `done`: el modelo debe entregar esa imagen, no
+        // encargar otra. Un job en `error` no se reutiliza para poder reintentar.
+        if (twin && twin.status !== 'error') {
           this.deps.logger.info(
             { jobId: twin.id, status: twin.status },
             'Encargo de dibujo duplicado: se reutiliza el existente',
@@ -364,6 +373,18 @@ export class ImageGenerationService {
       if (!record) return false;
       if (this.deliveredToTarget(record, target)) return false;
       if (this.hasActiveClaim(imageId, target)) return false;
+      // Cierre por PEDIDO: si otro dibujo del mismo mensaje ya se entregó (o
+      // se está entregando) a este destino, este tampoco sale. Protege ante un
+      // fallo futuro que creara dos jobs para un solo pedido humano.
+      if (record.requestKey) {
+        const siblings = state.records.filter(
+          (item) => item.id !== imageId && item.requestKey === record.requestKey,
+        );
+        for (const sibling of siblings) {
+          if (this.deliveredToTarget(sibling, target)) return false;
+          if (this.hasActiveClaim(sibling.id, target)) return false;
+        }
+      }
       this.pruneExpiredClaims();
       this.setClaim(imageId, target);
       return true;
@@ -533,6 +554,7 @@ export class ImageGenerationService {
       ...(providerId ? { providerId } : {}),
       path,
       ...(parent ? { parentId: parent.id } : {}),
+      ...(input.requestKey ? { requestKey: input.requestKey } : {}),
       corrections,
       createdAt: this.now(),
     };
