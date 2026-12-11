@@ -290,8 +290,10 @@ interface VoiceSession {
   lastBargeAt?: number;
   /** Nombres vistos en el VC, incluso después de que alguien se salga. */
   knownNames: Map<string, { names: string[]; seenAt: number }>;
-  /** Audio corto de relleno («mmm») ya sintetizado, para cubrir la espera. */
-  fillerPath?: string;
+  /** Muletillas de espera ya sintetizadas, para no repetir siempre la misma. */
+  fillerPaths?: Map<string, string>;
+  /** Rotación de muletillas por sesión. */
+  fillerIndex: number;
   /** Últimas frases dichas por el bot, para no repetirse. */
   recentSpoken: string[];
   /** Resumen rodante de la llamada para no perder el hilo en charlas largas. */
@@ -442,6 +444,7 @@ export class VoiceManager {
       bargeLevel: new Map(),
       knownNames: new Map(),
       recentSpoken: [],
+      fillerIndex: 0,
       turnsSinceSummary: 0,
       summarizing: false,
     };
@@ -556,23 +559,30 @@ export class VoiceManager {
   }
 
   /**
-   * Relleno de espera: sintetiza una vez «Mmm…» y lo reproduce si el
-   * reproductor está libre. No bloquea ni encola la respuesta real.
+   * Relleno de espera: rota entre varias muletillas cortas («Mmm…», «A ver…»,
+   * «Pues…», «Déjame ver…», «Este…») sintetizadas una vez por sesión. Repetir
+   * siempre la misma delataba al bot.
    */
   private async playFiller(session: VoiceSession, style?: SpeechStyle): Promise<void> {
     if (session.destroyed || !this.canSpeak) return;
     if (session.player.state.status === AudioPlayerStatus.Playing) return;
+    const options = ['Mmm…', 'A ver…', 'Pues…', 'Déjame ver…', 'Este…'];
+    const phrase = options[session.fillerIndex % options.length] as string;
+    session.fillerIndex += 1;
     try {
-      if (!session.fillerPath) {
-        const audio = await this.deps.tts.synthesize('Mmm…', undefined, {
+      session.fillerPaths ??= new Map<string, string>();
+      let path = session.fillerPaths.get(phrase);
+      if (!path) {
+        const audio = await this.deps.tts.synthesize(phrase, undefined, {
           skipWaveform: true,
           ...(style ? { style } : {}),
         });
-        session.fillerPath = audio.path;
+        path = audio.path;
+        session.fillerPaths.set(phrase, path);
       }
       // El reproductor pudo arrancar mientras se sintetizaba el relleno.
       if ((session.player.state.status as string) === AudioPlayerStatus.Playing) return;
-      session.player.play(createAudioResource(session.fillerPath, { inputType: StreamType.OggOpus }));
+      session.player.play(createAudioResource(path, { inputType: StreamType.OggOpus }));
       this.deps.metrics.counter('karakord_voice_filler_total');
     } catch (error) {
       this.deps.logger.debug({ err: error, guildId: session.guildId }, 'No se pudo reproducir el relleno');
