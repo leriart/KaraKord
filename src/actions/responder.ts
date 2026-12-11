@@ -713,9 +713,13 @@ export class ResponseService {
     if (systemMessage) {
       systemMessage.content += `\nFecha actual: ${currentDate} (año ${currentYear}). Para datos actuales, usa el año ${currentYear} en la búsqueda y no asumas años anteriores.`;
     }
-    if (systemMessage && attachedImages.some((part) => part.type === 'image')) {
+    if (systemMessage && allImages.some((part) => part.type === 'image')) {
       systemMessage.content +=
-        '\nEl usuario adjuntó una o más imágenes en este turno y las estás viendo. Úsalas como contexto: descríbelas, respóndelas o coméntalas cuando aporte; no digas que no puedes ver imágenes.';
+        '\nEl usuario adjunto una o mas imagenes en este turno y las estas viendo. ' +
+        'Miralas antes de responder y di lo que hay: que se ve, quien aparece, que texto dice, ' +
+        'que detalle salta. Si son capturas de una conversacion, leelas y opina sobre lo que dicen. ' +
+        'Nunca contestes que no puedes ver imagenes ni devuelvas la pregunta pidiendo que te ' +
+        'expliquen lo que ya esta en la imagen; si algo esta borroso, di que si alcanzas y que no.';
     }
     // Si el turno pregunta por sus propios dibujos, se consultan antes de
     // generar la respuesta: así no inventa ni encarga uno nuevo.
