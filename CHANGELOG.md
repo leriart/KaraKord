@@ -32,6 +32,10 @@ entre 2026-12-05 y 2026-12-09.
 - El eco del propio TTS se mide desde el fin real de la reproducción, no desde
   la síntesis; se descartan trozos casi idénticos y las respuestas repetidas,
   salvo que la persona pida «repítelo».
+- Las reglas de conversación evitan reutilizar el mismo personaje, chiste o
+  recurso en mensajes seguidos, piden no corregir con aritmética una cifra dicha
+  en broma, usar «ayer» cuando el historial lo marca y no forzar una conexión
+  con una referencia que no se entiende.
 
 
 - Catálogo de modelos de imagen de Replicate consultado por API desde el panel:
