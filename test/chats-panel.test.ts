@@ -71,3 +71,20 @@ describe('adjuntos entrantes', () => {
     expect(incomingAttachments({})).toEqual([]);
   });
 });
+
+describe('envíos fallidos en la auditoría', () => {
+  it('la consulta de fallos encuentra solo los de ese chat y con ok:false', () => {
+    env = createTestEnv();
+    env.memory.audit({ actor: 'Neisa', action: 'agent.send_image', target: CH, detail: { ok: false, error: 'canal no disponible' } });
+    env.memory.audit({ actor: 'Neisa', action: 'agent.send_message', target: CH, detail: { ok: true, sent: true } });
+    env.memory.audit({ actor: 'Neisa', action: 'agent.send_image', target: DM, detail: { ok: false, error: 'otro chat' } });
+    const rows = env.db
+      .prepare(
+        `SELECT action, detail FROM audit_log WHERE target = ? AND action LIKE 'agent.%' AND detail LIKE '%"ok":false%'`,
+      )
+      .all(CH) as Array<{ action: string; detail: string }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.action).toBe('agent.send_image');
+    expect(JSON.parse(rows[0]!.detail).error).toBe('canal no disponible');
+  });
+});

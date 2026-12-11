@@ -1962,8 +1962,31 @@ function describeMessageContent(content: string): {
       limit: query.data.limit,
       ...(query.data.q ? { query: query.data.q } : {}),
     });
+    // Envíos del agente a este chat que NO salieron (bloqueados o con error).
+    // Los mensajes enviados con éxito ya están en el historial; los fallidos
+    // solo viven en la auditoría y sin esto el panel no los mostraba.
+    const since = messages[0]?.createdAt ?? Date.now() - 7 * 24 * 3_600_000;
+    const failures = (
+      deps.db
+        .prepare(
+          `SELECT action, detail, created_at FROM audit_log
+            WHERE target = ? AND action LIKE 'agent.%' AND created_at >= ?
+              AND detail LIKE '%"ok":false%'
+            ORDER BY created_at DESC LIMIT 30`,
+        )
+        .all(params.data.channelId, since) as Array<{ action: string; detail: string | null; created_at: number }>
+    ).map((row) => {
+      let error = '';
+      try {
+        error = String((JSON.parse(row.detail ?? '{}') as { error?: unknown }).error ?? '');
+      } catch {
+        error = '';
+      }
+      return { action: row.action.replace(/^agent\./, ''), error, at: row.created_at };
+    });
     return {
       channelId: params.data.channelId,
+      failures,
       hasMore: messages.length >= query.data.limit,
       messages: messages.map((message) => {
         const described = describeMessageContent(message.content ?? '');

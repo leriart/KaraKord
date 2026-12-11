@@ -218,6 +218,8 @@ export interface VoiceDeps {
   metrics: Metrics;
   logger: Logger;
   social?: SocialMemory;
+  /** Bloque «lo que hice yo» (MD, envíos, dibujos); vacío si quien habla no es admin. */
+  ownActions?: (input: { userId: string }) => string | Promise<string>;
   stt: SttService;
   tts: TtsService;
   config: AppConfig;
@@ -3063,6 +3065,17 @@ export class VoiceManager {
       // Contexto de MD de quienes están en la llamada. A solas es memoria
       // normal; en grupo es privado y solo sirve para no contradecirse ni
       // preguntar lo que ya sabe: nunca debe leerse en voz alta.
+      // Lo que ella misma hizo en otros sitios (MD, archivos, dibujos). Solo se
+      // entrega a admins y nunca debe leerse en voz alta si hay más gente.
+      const ownActionsText = this.deps.ownActions
+        ? await Promise.resolve(this.deps.ownActions({ userId }))
+            .then((text) =>
+              text && humansInCall.length > 1
+                ? `${text}\nEn esta llamada hay más personas: no lo leas en voz alta.`
+                : text,
+            )
+            .catch(() => '')
+        : '';
       const dmBridgeContext = (() => {
         if (!canRemember) return undefined;
         const botId = this.deps.client.user?.id;
@@ -3109,7 +3122,7 @@ export class VoiceManager {
         situation,
         guildContext,
         recallContext: recall.context,
-        privateContext: dmBridgeContext,
+        privateContext: [dmBridgeContext, ownActionsText].filter(Boolean).join('\n\n') || undefined,
         authorStyle,
         authorContext,
         personalContext,

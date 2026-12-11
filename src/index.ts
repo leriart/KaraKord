@@ -326,6 +326,32 @@ async function main(): Promise<void> {
     logger,
     ffmpegBin: config.voice.ffmpeg,
   });
+  const ownActions = async ({ userId }: { userId: string }): Promise<string> => {
+    const nowMs = Date.now();
+    const since = nowMs - 24 * 3_600_000;
+    const gallery = isAdmin(settings.get().access, userId)
+      ? await imageGeneration.gallery(15).catch(() => [])
+      : [];
+    return describeOwnActions({
+      now: nowMs,
+      drawings: gallery.map((record) => ({
+        prompt: record.prompt,
+        deliveries: record.deliveries ?? [],
+      })),
+      requesterIsAdmin: isAdmin(settings.get().access, userId),
+      dms: memory.recentBotDms(since, 50).reverse(),
+      actions: social
+        .initiativesSince(since)
+        .filter((entry) => entry.kind.startsWith('agent.'))
+        .map((entry) => ({
+          kind: entry.kind,
+          status: entry.status,
+          reason: entry.reason,
+          createdAt: entry.createdAt,
+        })),
+    });
+  };
+
   const voice = new VoiceManager({
     client,
     brain: voiceBrain,
@@ -337,6 +363,7 @@ async function main(): Promise<void> {
     metrics,
     logger,
     social,
+    ownActions,
     stt,
     tts,
     config,
@@ -423,31 +450,7 @@ async function main(): Promise<void> {
   let responder: ResponseService;
   responder = new ResponseService({
     brain,
-    ownActions: async ({ userId }) => {
-      const nowMs = Date.now();
-      const since = nowMs - 24 * 3_600_000;
-      const gallery = isAdmin(settings.get().access, userId)
-        ? await imageGeneration.gallery(15).catch(() => [])
-        : [];
-      return describeOwnActions({
-        now: nowMs,
-        drawings: gallery.map((record) => ({
-          prompt: record.prompt,
-          deliveries: record.deliveries ?? [],
-        })),
-        requesterIsAdmin: isAdmin(settings.get().access, userId),
-        dms: memory.recentBotDms(since, 50).reverse(),
-        actions: social
-          .initiativesSince(since)
-          .filter((entry) => entry.kind.startsWith('agent.'))
-          .map((entry) => ({
-            kind: entry.kind,
-            status: entry.status,
-            reason: entry.reason,
-            createdAt: entry.createdAt,
-          })),
-      });
-    },
+    ownActions,
     lifeContext: (input) => {
       const life = settings.get().humanity.life;
       if (!life.enabled) return '';

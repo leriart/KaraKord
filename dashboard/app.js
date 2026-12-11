@@ -2973,7 +2973,7 @@ function renderChatMessage(message) {
   const isBot = message.role === 'assistant';
   const author = isBot ? (state.identityName ?? 'Bot') : message.authorName || 'Persona';
   return `<div class="dm-msg ${isBot ? 'bot' : 'human'} dm-${esc(kind)}" data-id="${esc(message.id)}">
-    <div class="dm-msg-meta">${esc(author)} · ${fmtTime(message.createdAt)}${message.surface === 'voice' ? ' · 🎧 voz' : ''}${message.replyToId ? ' · ↩ respuesta' : ''}</div>
+    <div class="dm-msg-meta">${esc(author)} · ${fmtTime(message.createdAt)}${message.surface === 'voice' ? ' · 🎧 voz' : ''}${message.replyToId ? ' · ↩ respuesta' : ''}${isBot ? ' · ✓ enviado' : ''}</div>
     ${media}${badge}${text}
   </div>`;
 }
@@ -3055,6 +3055,7 @@ async function loadChatThread(channelId, options = {}) {
         ${state.chatQuery ? '<button class="btn small" type="button" data-action="chat-clear-search">Limpiar</button>' : ''}
       </form>
     </div>
+    ${(thread.failures ?? []).length ? `<div class="notice warn chat-failures"><b>Envíos que no salieron (${thread.failures.length}):</b><ul>${thread.failures.slice(0, 8).map((item) => `<li>${fmtTime(item.at)} · ${esc(item.action)}${item.error ? ' — ' + esc(item.error) : ''}</li>`).join('')}</ul></div>` : ''}
     <div class="dm-messages">
       ${thread.hasMore ? `<button class="btn small" data-action="chat-older" data-id="${esc(channelId)}" data-before="${esc(messages[0]?.createdAt ?? '')}">Cargar mensajes anteriores</button>` : ''}
       ${messages.map(renderChatMessage).join('') || '<div class="empty">Sin mensajes guardados.</div>'}
