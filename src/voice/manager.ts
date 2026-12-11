@@ -112,7 +112,7 @@ const VOICE_SILENCE_BREAK_COOLDOWN_MS = 45_000;
 /** Si decide callar, se le da otro margen antes de volver a evaluar. */
 const VOICE_SILENCE_BREAK_RETRY_MS = 25_000;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
-const VOICE_MAX_CONCURRENT_UTTERANCES = 2;
+const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
 /** Fallback si la configuración no define el silencio de cierre. */
 const VOICE_STREAMING_END_SILENCE_MS = 1_200;
 /** Silencio extra tras el cierre del stream: el endpoint ya esperó el cierre. */
@@ -1007,7 +1007,7 @@ export class VoiceManager {
     try {
       const result = await this.deps.brain.chat({
         sessionKey: `karakord:voice-dm:${session.guildId}:${session.channelId}`,
-        maxTokens: 180,
+        maxTokens: 500,
         temperature: 0.7,
         timeoutMs: 4_000,
         maxRetries: 0,
@@ -2102,7 +2102,7 @@ export class VoiceManager {
     return this.deps.brain.chat({
       sessionKey: `karakord:voice-spec:${session.guildId}:${session.channelId}`,
       messages,
-      maxTokens: 160,
+      maxTokens: 600,
       temperature: 0.7,
       maxRetries: 0,
       timeoutMs: 8_000,
@@ -2180,7 +2180,7 @@ export class VoiceManager {
     try {
       const result = await this.deps.brain.chat({
         sessionKey: `karakord:voice-action:${session.guildId}:${session.channelId}`,
-        maxTokens: 40,
+        maxTokens: 400,
         temperature: 0,
         timeoutMs: 3_000,
         maxRetries: 0,
@@ -3060,7 +3060,7 @@ export class VoiceManager {
       const request = {
         sessionKey: `karakord:voice:${session.guildId}:${session.channelId}`,
         messages,
-        maxTokens: 320,
+        maxTokens: 700,
         temperature: 0.8,
         ...(voiceTools.length > 0
           ? { tools: voiceTools, toolChoice: 'auto' as const }
@@ -3571,7 +3571,7 @@ export class VoiceManager {
         ...request,
         messages: conversation,
         ...(request.tools ? { tools: request.tools, toolChoice: 'auto' as const } : {}),
-        maxTokens: 320,
+        maxTokens: 700,
       });
     }
 
@@ -3588,7 +3588,7 @@ export class VoiceManager {
         ...request,
         messages: conversation,
         ...(request.tools ? { tools: request.tools, toolChoice: 'none' as const } : {}),
-        maxTokens: 200,
+        maxTokens: 600,
       });
     }
     return reply;
@@ -3871,7 +3871,7 @@ export class VoiceManager {
     try {
       const result = await (this.deps.judgeBrain ?? this.deps.brain).chat({
         sessionKey: `karakord:voice-silence:${session.guildId}:${session.channelId}`,
-        maxTokens: 110,
+        maxTokens: 500,
         temperature: 0.8,
         timeoutMs: 4_000,
         maxRetries: 0,
@@ -4066,7 +4066,7 @@ export class VoiceManager {
     try {
       const result = await (this.deps.judgeBrain ?? this.deps.brain).chat({
         sessionKey: `karakord:voice-presence:${session.guildId}:${session.channelId}`,
-        maxTokens: 120,
+        maxTokens: 500,
         temperature: 0.5,
         timeoutMs: 4_000,
         maxRetries: 0,
