@@ -45,6 +45,7 @@ const TABS = [
   ['gallery', 'Galería'],
   ['access', 'Acceso'],
   ['privacy', 'Privacidad'],
+  ['chats', 'Chats'],
   ['dms', 'MDs'],
   ['channels', 'Canales'],
   ['memory', 'Memoria'],
@@ -59,18 +60,18 @@ const TABS = [
 ];
 
 const TAB_GROUPS = [
-  ['Operación', ['overview', 'insights', 'servers', 'jobs', 'channels', 'dms']],
+  ['Operación', ['overview', 'insights', 'servers', 'jobs', 'channels', 'chats', 'dms']],
   ['Contenido', ['gallery']],
   ['Comportamiento', ['settings', 'humanity', 'voice', 'access', 'privacy']],
   ['Sistema', ['connections', 'models', 'capabilities', 'memory', 'security', 'system']],
   ['Avanzado', ['logs', 'playground', 'audit', 'users']],
 ];
 
-const SCOPED_TABS = new Set(['overview', 'insights', 'servers', 'channels', 'memory', 'voice', 'access']);
+const SCOPED_TABS = new Set(['overview', 'insights', 'servers', 'channels', 'chats', 'memory', 'voice', 'access']);
 
 const TAB_ICONS = {
   overview: 'overview', insights: 'insights', jobs: 'jobs', privacy: 'privacy', servers: 'servers', connections: 'connections', models: 'models', settings: 'settings', humanity: 'humanity', gallery: 'gallery',
-  access: 'access', dms: 'dms', channels: 'channels', memory: 'memory', capabilities: 'capabilities', voice: 'voice', security: 'security', system: 'system',
+  access: 'access', chats: 'dms', dms: 'dms', channels: 'channels', memory: 'memory', capabilities: 'capabilities', voice: 'voice', security: 'security', system: 'system',
   logs: 'logs', playground: 'playground', audit: 'audit', users: 'users',
 };
 
@@ -86,6 +87,7 @@ const TAB_META = {
   humanity: ['Humanidad', 'Ritmo, atención, iniciativa, relación, acciones, voz y divulgación.'],
   gallery: ['Galería', 'Dibujos que ha hecho, con su petición y su fecha.'],
   access: ['Acceso', 'Servidores, DMs y personas con permisos.'],
+  chats: ['Chats', 'Todo lo que se habla con el bot en servidores y MD, con adjuntos, búsqueda y paginación.'],
   dms: ['Mensajes directos', 'Conversaciones privadas del bot, en solo lectura, para supervisión.'],
   channels: ['Canales', 'Política de participación por canal.'],
   memory: ['Memoria', 'Hechos, personas, resúmenes y búsqueda.'],
@@ -1102,6 +1104,7 @@ async function loadTab() {
       case 'connections': await renderConnections(main); break;
       case 'models': await renderModels(main); break;
       case 'access': await renderAccess(main); break;
+      case 'chats': await renderChats(main); break;
       case 'dms': await renderDms(main); break;
       case 'channels': await renderChannels(main); break;
       case 'memory': await renderMemory(main); break;
@@ -2947,6 +2950,132 @@ async function loadDmThread(channelId, options = {}) {
   }
 }
 
+// ------------------------------------------------------------------- chats
+
+function renderChatMedia(file) {
+  const url = file.url || '';
+  if (file.kind === 'image' || file.kind === 'gif' || file.kind === 'sticker') {
+    return `<a class="dm-attach-image" href="${esc(url)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(url)}" alt="${esc(file.name || 'imagen')}" /></a>`;
+  }
+  if (file.kind === 'audio') return `<audio class="dm-attach-audio" controls preload="none" src="${esc(url)}"></audio>`;
+  if (file.kind === 'video') return `<video class="dm-attach-video" controls preload="metadata" src="${esc(url)}"></video>`;
+  return `<a class="dm-attach-file" href="${esc(url)}" target="_blank" rel="noopener">📎 ${esc(file.name || 'archivo')}</a>`;
+}
+
+function renderChatMessage(message) {
+  const kind = message.kind ?? 'text';
+  const body = message.body ?? message.content ?? '';
+  const files = Array.isArray(message.attachments) ? message.attachments : [];
+  const media = files.map(renderChatMedia).join('');
+  const label = kind === 'voice' ? '🎙️' : kind === 'image' ? '🖼️' : kind === 'poll' ? '📊' : '';
+  const text = body ? `<div class="dm-msg-text">${esc(body)}</div>` : '';
+  const badge = !media && label ? `<div class="dm-bubble-media"><span>${label}</span><span>${esc(message.label || '')}</span></div>` : '';
+  const isBot = message.role === 'assistant';
+  const author = isBot ? (state.identityName ?? 'Bot') : message.authorName || 'Persona';
+  return `<div class="dm-msg ${isBot ? 'bot' : 'human'} dm-${esc(kind)}" data-id="${esc(message.id)}">
+    <div class="dm-msg-meta">${esc(author)} · ${fmtTime(message.createdAt)}${message.surface === 'voice' ? ' · 🎧 voz' : ''}${message.replyToId ? ' · ↩ respuesta' : ''}</div>
+    ${media}${badge}${text}
+  </div>`;
+}
+
+async function renderChats(main) {
+  await ensureServerList();
+  const filter = state.chatFilter ?? 'all';
+  const search = (state.chatSearch ?? '').trim().toLowerCase();
+  const params = new URLSearchParams({ limit: '300' });
+  if (state.guildId) params.set('guildId', state.guildId);
+  if (filter === 'dm') params.set('dmOnly', 'true');
+  const data = await api('/api/chats?' + params.toString());
+  let chats = data.chats ?? [];
+  if (filter === 'guild') chats = chats.filter((chat) => !chat.isDm);
+  if (search) {
+    chats = chats.filter((chat) =>
+      [chat.name, chat.guildName, chat.channelId, chat.lastPreview].some((value) => String(value ?? '').toLowerCase().includes(search)));
+  }
+  const selected = chats.find((chat) => chat.channelId === state.chatChannelId)?.channelId ?? chats[0]?.channelId ?? '';
+  state.chatChannelId = selected;
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Chats</h2>
+      <p class="hint">Todo lo que se habla con el bot, en servidores y por MD: texto, imágenes, GIFs, stickers, videos, notas de voz y lo que ella envía. Solo lectura.</p>
+      <form data-form="chat-filter" class="inline chat-filter">
+        <label class="field"><span>Buscar chat</span><input name="q" value="${esc(state.chatSearch ?? '')}" placeholder="nombre, servidor o texto" /></label>
+        <label class="field"><span>Tipo</span>
+          <select name="filter">
+            <option value="all" ${filter === 'all' ? 'selected' : ''}>Todos</option>
+            <option value="guild" ${filter === 'guild' ? 'selected' : ''}>Servidores</option>
+            <option value="dm" ${filter === 'dm' ? 'selected' : ''}>MD</option>
+          </select>
+        </label>
+        <button class="btn small primary" type="submit">Filtrar</button>
+      </form>
+      <div class="dm-layout">
+        <div class="dm-list">
+          ${chats.map((chat) => `<button class="dm-row ${chat.channelId === selected ? 'active' : ''}" data-action="chat-open" data-id="${esc(chat.channelId)}">
+            <div class="dm-row-top"><strong>${esc(chat.name)}</strong><span class="pill ${chat.isDm ? 'warn' : 'ok'}">${chat.isDm ? 'MD' : 'canal'}</span></div>
+            <div class="dm-meta">${esc(chat.guildName ?? (chat.isDm ? 'mensaje directo' : ''))}</div>
+            <div class="dm-meta">${fmtTime(chat.lastAt)} · ${chat.messages} mensajes</div>
+            <div class="dm-preview">${chat.lastRole === 'assistant' ? esc(state.identityName ?? 'Bot') + ': ' : ''}${esc(chat.lastPreview)}</div>
+          </button>`).join('') || '<div class="empty">No hay chats con ese filtro.</div>'}
+        </div>
+        <div id="chat-thread" class="dm-thread"><div class="empty">Elige un chat.</div></div>
+      </div>
+    </div>`;
+  if (selected) await loadChatThread(selected, { force: true }).catch((error) => {
+    const box = document.getElementById('chat-thread');
+    if (box) box.innerHTML = `<div class="notice error">${esc(error.message || String(error))}</div>`;
+  });
+  clearInterval(state.timer);
+  state.timer = setInterval(() => {
+    if (state.tab === 'chats' && state.chatChannelId && !state.chatQuery) {
+      void loadChatThread(state.chatChannelId).catch(() => undefined);
+    }
+  }, 6000);
+}
+
+async function loadChatThread(channelId, options = {}) {
+  const box = document.getElementById('chat-thread');
+  if (!box) return;
+  const query = state.chatQuery ? '&q=' + encodeURIComponent(state.chatQuery) : '';
+  const thread = await api('/api/chats/' + encodeURIComponent(channelId) + '?limit=80' + query);
+  const messages = thread.messages ?? [];
+  const signature = [channelId, state.chatQuery ?? '', messages.length, messages[messages.length - 1]?.id ?? ''].join('|');
+  if (!options.force && state.chatSignature === signature && box.dataset.channel === channelId) return;
+  state.chatSignature = signature;
+  const previous = box.querySelector('.dm-messages');
+  const nearBottom = previous ? previous.scrollHeight - previous.scrollTop - previous.clientHeight < 48 : true;
+  const prevTop = previous ? previous.scrollTop : 0;
+  box.dataset.channel = channelId;
+  box.innerHTML = `
+    <div class="dm-thread-head">
+      <div><h3>${esc(channelId)}</h3><div class="mono dm-meta">${messages.length} mensajes cargados${thread.hasMore ? ' · hay más antiguos' : ''}</div></div>
+      <form data-form="chat-search" class="inline">
+        <input name="q" value="${esc(state.chatQuery ?? '')}" placeholder="buscar en este chat" />
+        <button class="btn small" type="submit">Buscar</button>
+        ${state.chatQuery ? '<button class="btn small" type="button" data-action="chat-clear-search">Limpiar</button>' : ''}
+      </form>
+    </div>
+    <div class="dm-messages">
+      ${thread.hasMore ? `<button class="btn small" data-action="chat-older" data-id="${esc(channelId)}" data-before="${esc(messages[0]?.createdAt ?? '')}">Cargar mensajes anteriores</button>` : ''}
+      ${messages.map(renderChatMessage).join('') || '<div class="empty">Sin mensajes guardados.</div>'}
+    </div>`;
+  const list = box.querySelector('.dm-messages');
+  if (list) list.scrollTop = options.force || nearBottom ? list.scrollHeight : prevTop;
+}
+
+async function loadOlderChat(channelId, before, button) {
+  const thread = await api('/api/chats/' + encodeURIComponent(channelId) + '?limit=80&before=' + encodeURIComponent(before) + (state.chatQuery ? '&q=' + encodeURIComponent(state.chatQuery) : ''));
+  const list = document.querySelector('#chat-thread .dm-messages');
+  if (!list || !button) return;
+  const older = thread.messages ?? [];
+  const height = list.scrollHeight;
+  button.insertAdjacentHTML('afterend', older.map(renderChatMessage).join(''));
+  if (older.length && thread.hasMore) button.dataset.before = String(older[0].createdAt);
+  else button.remove();
+  list.scrollTop = list.scrollHeight - height;
+  state.chatSignature = '';
+}
+
 async function renderSecurity(main) {
   const sessionsData = await api('/api/security/sessions');
   const hasIpAllowlist = sessionsData.security?.ipAllowlistEnabled === true;
@@ -3815,6 +3944,22 @@ app.addEventListener('click', async (event) => {
       flash('Añadido al formulario. Guarda para aplicar.');
       return;
     }
+    if (action === 'chat-open') {
+      state.chatChannelId = id;
+      state.chatQuery = '';
+      document.querySelectorAll('.dm-row').forEach((row) => row.classList.toggle('active', row.dataset.id === id));
+      await loadChatThread(id, { force: true });
+      return;
+    }
+    if (action === 'chat-older') {
+      await loadOlderChat(id, button.dataset.before, button);
+      return;
+    }
+    if (action === 'chat-clear-search') {
+      state.chatQuery = '';
+      await loadChatThread(state.chatChannelId, { force: true });
+      return;
+    }
     if (action === 'dm-open') {
       state.dmChannelId = id;
       document.querySelectorAll('.dm-row').forEach((row) => {
@@ -3948,6 +4093,18 @@ app.addEventListener('submit', async (event) => {
     if (kind === 'access') {
       await saveSettings(form);
       flash('Whitelists y administradores guardados.');
+      return;
+    }
+    if (kind === 'chat-filter') {
+      const values = new FormData(form);
+      state.chatSearch = String(values.get('q') ?? '').trim();
+      state.chatFilter = String(values.get('filter') ?? 'all');
+      await loadTab();
+      return;
+    }
+    if (kind === 'chat-search') {
+      state.chatQuery = String(new FormData(form).get('q') ?? '').trim();
+      await loadChatThread(state.chatChannelId, { force: true });
       return;
     }
     if (kind === 'dm-allow') {

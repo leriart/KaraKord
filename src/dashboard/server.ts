@@ -1919,6 +1919,65 @@ function describeMessageContent(content: string): {
     };
   });
 
+  // ------------------------------------------------------------ chat (todo)
+  app.get('/api/chats', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const query = z
+      .object({
+        guildId: z.string().min(1).max(32).optional(),
+        dmOnly: z.coerce.boolean().optional(),
+        limit: z.coerce.number().int().min(1).max(500).default(200),
+      })
+      .safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
+    const chats = deps.memory.listChatSummaries({
+      ...(query.data.guildId ? { guildId: query.data.guildId } : {}),
+      ...(query.data.dmOnly ? { dmOnly: true } : {}),
+      limit: query.data.limit,
+    });
+    return {
+      chats: chats.map((chat) => ({
+        ...chat,
+        name: chat.name ?? (chat.isDm ? 'MD' : chat.channelId),
+        guildName: chat.guildId ? (deps.memory.getGuild?.(chat.guildId)?.name ?? undefined) : undefined,
+      })),
+    };
+  });
+
+  app.get('/api/chats/:channelId', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = z.object({ channelId: z.string().regex(/^\d{10,25}$/) }).safeParse(request.params);
+    const query = z
+      .object({
+        before: z.coerce.number().int().positive().optional(),
+        limit: z.coerce.number().int().min(1).max(300).default(80),
+        q: z.string().max(200).optional(),
+      })
+      .safeParse(request.query);
+    if (!params.success || !query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
+    const messages = deps.memory.messagesPage(params.data.channelId, {
+      ...(query.data.before ? { before: query.data.before } : {}),
+      limit: query.data.limit,
+      ...(query.data.q ? { query: query.data.q } : {}),
+    });
+    return {
+      channelId: params.data.channelId,
+      hasMore: messages.length >= query.data.limit,
+      messages: messages.map((message) => {
+        const described = describeMessageContent(message.content ?? '');
+        return {
+          ...message,
+          ...described,
+          ...(message.attachments && message.attachments.length > 0
+            ? { attachments: message.attachments, kind: message.attachments[0]?.kind === 'image' ? 'image' : described.kind }
+            : {}),
+        };
+      }),
+    };
+  });
+
   app.post('/api/dms/allow', async (request, reply) => {
     const session = requireMutation(request, reply, auth, 'admin');
     if (!session) return;

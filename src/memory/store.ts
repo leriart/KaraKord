@@ -760,6 +760,82 @@ export class MemoryStore {
     return rows.reverse().map(mapMessage);
   }
 
+  /**
+   * Chats con actividad (servidores y MD) para el panel, del más reciente al
+   * más antiguo. Incluye el último mensaje y cuántos adjuntos hay guardados.
+   */
+  listChatSummaries(options: { guildId?: string; limit?: number; dmOnly?: boolean } = {}): Array<{
+    channelId: string;
+    guildId?: string;
+    name?: string;
+    isDm: boolean;
+    messages: number;
+    lastAt: number;
+    lastRole: string;
+    lastPreview: string;
+  }> {
+    const limit = Math.max(1, Math.min(500, options.limit ?? 200));
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (options.guildId) {
+      conditions.push('m.guild_id = ?');
+      params.push(options.guildId);
+    }
+    if (options.dmOnly) conditions.push('m.is_dm = 1');
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(
+        `SELECT m.channel_id AS channel_id, MAX(m.guild_id) AS guild_id, MAX(m.is_dm) AS is_dm,
+                COUNT(*) AS messages, MAX(m.created_at) AS last_at, c.name AS name
+           FROM messages m LEFT JOIN channels c ON c.id = m.channel_id
+           ${where}
+          GROUP BY m.channel_id ORDER BY last_at DESC LIMIT ?`,
+      )
+      .all(...params, limit) as Array<{
+      channel_id: string;
+      guild_id: string | null;
+      is_dm: number;
+      messages: number;
+      last_at: number;
+      name: string | null;
+    }>;
+    const lastStmt = this.db.prepare(
+      'SELECT role, content FROM messages WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1',
+    );
+    return rows.map((row) => {
+      const last = lastStmt.get(row.channel_id) as { role: string; content: string } | undefined;
+      return {
+        channelId: row.channel_id,
+        ...(row.guild_id ? { guildId: row.guild_id } : {}),
+        ...(row.name ? { name: row.name } : {}),
+        isDm: row.is_dm === 1,
+        messages: row.messages,
+        lastAt: row.last_at,
+        lastRole: last?.role ?? 'user',
+        lastPreview: (last?.content ?? '').replace(/\s+/g, ' ').slice(0, 140),
+      };
+    });
+  }
+
+  /** Página de mensajes de un chat: los `limit` anteriores a `before` (o los últimos). */
+  messagesPage(channelId: string, options: { before?: number; limit?: number; query?: string } = {}): MessageRecord[] {
+    const limit = Math.max(1, Math.min(300, options.limit ?? 80));
+    const conditions = ['channel_id = ?'];
+    const params: unknown[] = [channelId];
+    if (typeof options.before === 'number' && Number.isFinite(options.before)) {
+      conditions.push('created_at < ?');
+      params.push(options.before);
+    }
+    if (options.query && options.query.trim()) {
+      conditions.push("content LIKE ? ESCAPE '\\'");
+      params.push(`%${options.query.trim().replace(/[\\%_]/g, (char) => '\\' + char)}%`);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM messages WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params, limit) as MessageRow[];
+    return rows.reverse().map(mapMessage);
+  }
+
   /** Último mensaje de una persona en cualquier canal (servidor o MD). */
   lastMessageOfUser(userId: string, excludeId?: string): MessageRecord | null {
     const rows = this.db

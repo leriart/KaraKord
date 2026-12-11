@@ -10,6 +10,7 @@ import {
 import { formatParticipationHistory, summarizeChannelActivity } from '../filter/conversation.js';
 import { analyzeConversationDynamics } from '../filter/dynamics.js';
 import { enrichMessage } from '../actions/attachments.js';
+import { incomingAttachments } from '../util/incomingAttachments.js';
 import { describeMentions, mentionAudience } from '../actions/mentions.js';
 import { referenceContext } from '../actions/reference.js';
 import {
@@ -841,6 +842,10 @@ export async function handleMessageCreate(
       isDm: isDM,
       createdAt: message.createdTimestamp,
       ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
+      ...(() => {
+        const attachments = incomingAttachments(message as never);
+        return attachments.length > 0 ? { attachments } : {};
+      })(),
     });
     if (!isNew && !options.force) {
       deps.logger.debug({ messageId: message.id }, 'Mensaje ya procesado; se ignora duplicado');
