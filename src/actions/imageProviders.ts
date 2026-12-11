@@ -14,7 +14,13 @@ import { fetchPublicResource } from './links.js';
  * - El resultado debe ser una imagen real (firma PNG/JPEG/WEBP/GIF).
  */
 
-export type ImageApiStyle = 'openai-images' | 'gemini' | 'openrouter-chat' | 'aihorde' | 'pollinations';
+export type ImageApiStyle =
+  | 'openai-images'
+  | 'gemini'
+  | 'openrouter-chat'
+  | 'aihorde'
+  | 'pollinations'
+  | 'replicate';
 
 export interface CloudImageTarget {
   /** Id del catálogo: 'openai', 'google', 'xai', 'together', 'fireworks', 'openrouter', ... */
@@ -86,6 +92,8 @@ export function imageApiStyleFor(providerId: string, _model: string): ImageApiSt
   if (provider === 'openrouter' || provider === 'abacus') return 'openrouter-chat';
   if (provider === 'aihorde') return 'aihorde';
   if (provider === 'pollinations') return 'pollinations';
+  // Replicate usa su propia API de predicciones (modelo + polling).
+  if (provider === 'replicate') return 'replicate';
   if (provider === 'google' || provider === 'gemini') return 'gemini';
   return 'openai-images';
 }
@@ -101,6 +109,9 @@ export function imageStyleAcceptsReferences(
   providerId = '',
 ): boolean {
   // OpenAI y Copilot admiten referencias por `/images/edits`.
+  // Replicate recibe las referencias en el `input` del modelo, que aquí no se
+  // usa: no se promete edición con imágenes de referencia.
+  if (style === 'replicate') return false;
   if (style === 'openai-images') return supportsImageEdits(providerId);
   if (style === 'gemini') return !/^imagen/i.test(model.trim().replace(/^models\//i, ''));
   return true;
@@ -119,6 +130,9 @@ export async function generateCloudImage(
 
   if (style === 'aihorde') {
     return generateHordeImage(target, request, fetchImpl, timeoutMs, signal);
+  }
+  if (style === 'replicate') {
+    return generateReplicateImage(target, request, fetchImpl, timeoutMs, signal);
   }
   if (style === 'pollinations') {
     return generatePollinationsImage(target, request, fetchImpl, timeoutMs, signal);
@@ -229,6 +243,84 @@ async function generatePollinationsImage(
  * AI Horde: API asíncrona y comunitaria. Se crea el trabajo, se sondea hasta
  * que termina y se descarga la imagen. La clave anónima es 0000000000.
  */
+/**
+ * Replicate: se crea una predicción del modelo y se espera a que termine.
+ * El identificador es `owner/modelo` y el prompt va en `input`. Los modelos
+ * de la comunidad permiten contenido adulto; el filtro depende del modelo
+ * elegido, no de la API.
+ */
+async function generateReplicateImage(
+  target: CloudImageTarget,
+  request: CloudImageRequest,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<CloudImageResult> {
+  const base = (target.baseUrl || 'https://api.replicate.com/v1').replace(/\/+$/, '');
+  const model = target.model.trim();
+  if (!/^[\w.-]+\/[\w.-]+/.test(model)) {
+    throw new ImageProviderError('el modelo de Replicate debe ser owner/modelo');
+  }
+  if (!target.apiKey?.trim()) {
+    throw new ImageProviderError('falta la clave de Replicate');
+  }
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${target.apiKey.trim()}`,
+    'content-type': 'application/json',
+  };
+  const match = /^(\d+)x(\d+)$/.exec(request.size ?? '');
+  const input: Record<string, unknown> = {
+    prompt: request.prompt,
+    num_outputs: 1,
+    ...(match ? { width: Number(match[1]), height: Number(match[2]) } : {}),
+  };
+
+  const created = await fetchImpl(`${base}/models/${model}/predictions`, {
+    method: 'POST',
+    headers: { ...headers, prefer: 'wait' },
+    body: JSON.stringify({ input }),
+    signal,
+  });
+  if (!created.ok) {
+    const detail = sanitize(await readErrorBody(created), target.apiKey);
+    throw new ImageProviderError(
+      detail ? `HTTP ${created.status}: ${detail}` : `HTTP ${created.status}`,
+      { status: created.status, retryable: created.status === 429 || created.status >= 500 },
+    );
+  }
+
+  let prediction = (await created.json()) as Record<string, unknown>;
+  const getUrl = firstString(asRecord(prediction.urls).get);
+  const deadline = Date.now() + timeoutMs;
+  while (
+    ['starting', 'processing'].includes(String(prediction.status)) &&
+    getUrl &&
+    Date.now() < deadline
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const poll = await fetchImpl(getUrl, { headers, signal });
+    if (!poll.ok) break;
+    prediction = (await poll.json()) as Record<string, unknown>;
+  }
+
+  if (String(prediction.status) !== 'succeeded') {
+    const reason = sanitize(
+      String(prediction.error ?? `estado ${String(prediction.status)}`),
+      target.apiKey,
+    );
+    throw new ImageProviderError(`Replicate: ${reason}`, { retryable: true });
+  }
+
+  const output = prediction.output;
+  const url = Array.isArray(output) ? firstString(...output) : firstString(output);
+  if (!url) throw new ImageProviderError('Replicate no devolvió ninguna imagen');
+  // Algunos modelos devuelven base64 en vez de URL.
+  const image = url.startsWith('data:')
+    ? decodeBase64Image(stripDataUrl(url))
+    : await downloadImage(url, timeoutMs);
+  return { mime: image.mime, data: image.data, model };
+}
+
 async function generateHordeImage(
   target: CloudImageTarget,
   request: CloudImageRequest,
