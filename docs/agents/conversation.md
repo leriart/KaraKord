@@ -190,7 +190,9 @@ El modelo puede devolver texto normal o un sobre JSON de respaldo
 (`{"text": "...", "voice": false, "mention": false, "mentions": []}`) cuando el
 proveedor no soporta herramientas. El sistema:
 
-- elimina marcadores internos (`[[...]]`) antes de publicar;
+- extrae primero las directivas legítimas (`[[send:...]]`, `[[voice]]`,
+  `[[split]]`, `[[poll:...]]`, `[[edit_last]]`, `[[delete_last]]`) y solo después
+  elimina cualquier marcador interno (`[[...]]`) que haya quedado;
 - descarta `NO_REPLY` y silencios meta;
 - evita repetir la última respuesta con Jaccard > 0.92;
 - divide el texto en mensajes de hasta 1.900 caracteres (o `maxResponseChars`);
@@ -201,6 +203,13 @@ proveedor no soporta herramientas. El sistema:
 
 - **El modelo no ve secretos ni tokens.** El contexto solo contiene datos de
   conversación y configuración pública.
+- **Ninguna sintaxis interna `[[...]]` llega a Discord.** Las directivas se
+  extraen antes de publicar y el último filtro (`sanitizeOutgoingText`) se aplica
+  en el punto único de salida de `src/actions/discordActions.ts` para mensajes,
+  citas, ediciones, encuestas, hilos y fragmentos. Los textos que no pasan por
+  ese módulo (respuesta normal del respondedor, segunda parte, autocorrección,
+  `[[send:...]]`) aplican el mismo filtro antes de enviar. Si al limpiar un texto
+  queda vacío, no se publica; un medio se envía sin pie.
 - **El idioma del canal manda**, salvo que el autor escriba claramente en otro.
 - **La hora sale de `currentTime`**, nunca de cálculos del modelo.
 - **Un fallo del cerebro produce silencio**, no una respuesta inventada.

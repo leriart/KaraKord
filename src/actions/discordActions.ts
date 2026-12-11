@@ -10,6 +10,7 @@ import {
   type ThreadAutoArchiveDuration,
 } from 'discord.js';
 import { isSafeMediaUrl } from './media.js';
+import { stripResidualDirectives } from './toolDirectives.js';
 
 /**
  * Acciones de Discord tolerantes a fallos.
@@ -252,6 +253,18 @@ const INTERNAL_DIRECTIVE_PATTERN =
   /\[\[\s*[a-zA-Z_][\w-]*(?:\s+[^\]\n]*|:[^\]\n]*)?\]\]/g;
 
 /**
+ * Ultimo filtro antes de llamar a discord.js: ninguna sintaxis `[[...]]`
+ * interna puede llegar al usuario. Ademas de las directivas completas,
+ * descarta una directiva cortada al final del texto (`"hola [[reply_to"`),
+ * que de otro modo quedaria visible.
+ */
+export function sanitizeOutgoingText(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  const stripped = stripResidualDirectives(text);
+  return stripped.replace(/\[\[\s*[a-zA-Z_][\w-]*(?:\s[^\]\n]*)?$/g, '').trim();
+}
+
+/**
  * Quita directivas internas del texto que se guarda en el prompt. El historial
  * es contenido de usuarios y nunca debe actuar como instrucciones ejecutables.
  */
@@ -273,7 +286,7 @@ export interface ThreadForReplyOptions {
 export function sanitizeThreadName(name: unknown): string {
   const clean =
     typeof name === 'string'
-      ? name
+      ? sanitizeOutgoingText(name)
           .replace(/[\u0000-\u001f\u007f]+/g, ' ')
           .replace(/\s+/g, ' ')
           .trim()
@@ -325,7 +338,7 @@ export async function sendInThread(
       return { ok: false, sent, error: 'hilo no disponible' };
     }
     for (const chunk of chunks) {
-      const content = String(chunk ?? '').trim();
+      const content = sanitizeOutgoingText(chunk);
       if (!content) continue;
       await thread.send({ content, allowedMentions: { parse: [] } });
       sent += 1;
@@ -362,11 +375,15 @@ export async function createNativePoll(
   options: NativePollOptions,
 ): Promise<{ id: string } | null> {
   try {
-    const question = typeof options?.question === 'string' ? options.question.trim() : '';
+    const question = sanitizeOutgoingText(
+      typeof options?.question === 'string' ? options.question : '',
+    );
     if (question.length < 1 || question.length > POLL_QUESTION_MAX) return null;
 
     const answers = Array.isArray(options?.answers)
-      ? options.answers.map((answer) => String(answer ?? '').trim())
+      ? options.answers
+          .map((answer) => sanitizeOutgoingText(String(answer ?? '')))
+          .filter(Boolean)
       : [];
     if (answers.length < POLL_MIN_ANSWERS || answers.length > POLL_MAX_ANSWERS) return null;
     if (answers.some((answer) => answer.length < 1 || answer.length > POLL_ANSWER_MAX)) return null;
@@ -599,7 +616,7 @@ export async function sendSoloMedia(
 
 /** Edita un mensaje propio sin permitir menciones accidentales. */
 export async function safeEditMessage(message: Message, content: string): Promise<ActionResult> {
-  const clean = typeof content === 'string' ? content.trim() : '';
+  const clean = sanitizeOutgoingText(content);
   if (!clean) return { ok: false, error: 'contenido vacio' };
   try {
     await message.edit({ content: clean, allowedMentions: { parse: [] } });

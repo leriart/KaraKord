@@ -21,7 +21,7 @@ import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import type { HumanStateService } from '../human/state.js';
 import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate } from '../util/text.js';
 import { humanizeReplyText, stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
-import { parseTextualToolCalls, stripResidualDirectives } from './toolDirectives.js';
+import { parseTextualToolCalls } from './toolDirectives.js';
 import { safeTimezone } from '../util/ids.js';
 import { startTyping } from '../util/typing.js';
 import { channelLanguage, ttsVoiceForText } from '../util/language.js';
@@ -46,6 +46,7 @@ import {
   forwardMessage,
   lastActorActionAt,
   pinMessage,
+  sanitizeOutgoingText,
   stripActionDirectives,
   type ActionPolicyDecision,
   type GatedAction,
@@ -1561,14 +1562,18 @@ export class ResponseService {
         : 'No puedo abrir un hilo aquí; necesitas permiso para crear hilos.';
     }
 
-    const withoutDirectives = stripResidualDirectives(text);
-    if (withoutDirectives !== text) {
+    // `[[split]]` es una directiva legítima que se procesa más abajo. Se
+    // protege para que el filtro residual no la elimine antes de tiempo.
+    const SPLIT_TOKEN = '\uE000karakord-split\uE000';
+    const protectedSplit = text.replace(/\[\[\s*split\s*\]\]/gi, SPLIT_TOKEN);
+    const withoutDirectives = sanitizeOutgoingText(protectedSplit);
+    if (withoutDirectives !== protectedSplit) {
       this.deps.logger.warn(
         { channelId, sample: truncate(text, 180) },
         'Se descartaron directivas crudas del mensaje',
       );
-      text = withoutDirectives;
     }
+    text = withoutDirectives.replaceAll(SPLIT_TOKEN, '[[split]]');
     const withoutMeta = stripMetaSilence(text);
     if (withoutMeta !== text) {
       this.deps.logger.info(
@@ -1748,6 +1753,12 @@ export class ResponseService {
     if (splitParts.length > 1) {
       text = splitParts.join('\n');
     }
+    // Cinturón y tirantes: si el marcador de split quedó sin procesar (p. ej.
+    // al final del texto), nunca debe llegar a Discord.
+    text = sanitizeOutgoingText(text);
+    if (!text.trim() && !hasMedia && !pollDirective.poll) {
+      return unfinished({ acted: toolsUsed.length > 0 });
+    }
     const pauseBetweenParts = Math.max(300, Number(timing.segmentPauseMs) || 650);
     const plannedSegments =
       splitParts.length > 1
@@ -1783,7 +1794,7 @@ export class ResponseService {
       typingMs: 0,
       pauseAfterMs: 0,
     };
-    const first = firstSegment.text;
+    const first = sanitizeOutgoingText(firstSegment.text);
     const messageIds: string[] = [];
     const allowed = allowedMentions(verdict, authorId, allowMention, [...resolvedMentions.keys()]);
     const channel = message.channel;
@@ -1847,7 +1858,7 @@ export class ResponseService {
     }
 
     const firstPayload: MessageReplyOptions = { allowedMentions: allowed };
-    if (first) firstPayload.content = first;
+    if (first) firstPayload.content = sanitizeOutgoingText(first);
     if (stickerId) firstPayload.stickers = [stickerId];
     else if (mediaFile) {
       firstPayload.files = [new AttachmentBuilder(mediaFile.path, { name: mediaFile.name })];
@@ -1886,7 +1897,7 @@ export class ResponseService {
             userId: message.client.user?.id ?? 'bot',
             authorName: message.client.user?.username ?? settings.identity.name,
             role: 'assistant',
-            content: `[Encuesta] ${pollDirective.poll.question}`,
+            content: `[Encuesta] ${sanitizeOutgoingText(pollDirective.poll.question)}`,
             isDm: isDM,
           });
           this.deps.memory.audit({
@@ -1974,8 +1985,10 @@ export class ResponseService {
         for (const segment of plannedSegments) {
           await sleep(pauseBeforeNext + segment.typingMs);
           if (options.abortSignal?.aborted || held()) break;
+          const content = sanitizeOutgoingText(segment.text);
+          if (!content) continue;
           const extra = await this.sendQueue.send(target.id, () =>
-            target.send({ content: segment.text, allowedMentions: { parse: [] } }),
+            target.send({ content, allowedMentions: { parse: [] } }),
           );
           messageIds.push(extra.id);
           pauseBeforeNext = segment.pauseAfterMs;
@@ -2144,7 +2157,9 @@ export class ResponseService {
         { role: 'user', content: original },
       ],
     });
-    const corrected = review.text.trim().replace(/^["'`]+|["'`]+$/g, '');
+    const corrected = sanitizeOutgoingText(
+      review.text.trim().replace(/^["'`]+|["'`]+$/g, ''),
+    );
     if (!corrected || /^OK$/i.test(corrected) || corrected === original) return;
     if (corrected.length < 2 || corrected.length > original.length * 1.8) return;
     // El mapa es por canal: sin poda crecería con cada canal visto para siempre.
@@ -2338,8 +2353,8 @@ export class ResponseService {
         denied('sin-permiso-del-bot', target.id);
         continue;
       }
-      const content = stripActionDirectives(send.content);
-      if (!content.trim()) continue;
+      const content = sanitizeOutgoingText(send.content);
+      if (!content) continue;
       if (this.mentionsPrivateDm(message.author.id, content)) {
         denied('contenido-privado', target.id);
         continue;
@@ -2406,7 +2421,7 @@ export class ResponseService {
       return { sent: true, text: '', latencyMs: 0, messageIds: [target.id], voiceNote: false, proposals: 0 };
     }
 
-    const content = action.text.trim();
+    const content = sanitizeOutgoingText(action.text);
     if (!content) return null;
     await target.edit({ content, allowedMentions: { parse: [] } });
     this.deps.memory.updateMessageContent(target.id, content);
@@ -2717,7 +2732,8 @@ function toolOutcomePayload(tool: string, outcome: ToolOutcome): string {
 }
 
 function threadName(text: string, botName = 'Bot'): string {
-  const firstLine = text.split('\n').find((line) => line.trim().length > 0) ?? botName;
+  const firstLine =
+    sanitizeOutgoingText(text).split('\n').find((line) => line.trim().length > 0) ?? botName;
   const clean = firstLine.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || botName;
   return truncate(clean, 80);
 }

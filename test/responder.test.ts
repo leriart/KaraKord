@@ -1266,8 +1266,28 @@ describe('marcadores de voz', () => {
 describe('directivas de respuesta', () => {
   it('quita los tags de reply del texto', () => {
     expect(stripReplyDirectives('[[reply_to_current]] Hola')).toBe('Hola');
+    expect(stripReplyDirectives('[[reply_to_current]]Hola')).toBe('Hola');
     expect(stripReplyDirectives('[[reply_to:123456789]] Hola')).toBe('Hola');
     expect(stripReplyDirectives('Hola [[reply_to_current]]')).toBe('Hola');
+  });
+
+  it('no publica la directiva reply al inicio de una respuesta real', async () => {
+    const { responder } = build('[[reply_to_current]] Hola, ¿qué tal?');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]?.content).toBe('Hola, ¿qué tal?');
+    expect(fake.sent[0]?.content).not.toContain('[[');
+  });
+
+  it('no publica directivas en medio ni una incompleta al final', async () => {
+    const { responder } = build('Hola [[reply_to_current]] mundo [[reply_to');
+    const fake = createFakeMessage({ mentioned: true });
+    await responder.respond(fake.message, 'reply', { isMentioned: true });
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]?.content).toBe('Hola mundo');
+    expect(fake.sent[0]?.content).not.toContain('[[');
+    expect(fake.sent[0]?.content).not.toContain('reply_to');
   });
 
   it('detecta edit_last y delete_last', () => {
