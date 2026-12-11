@@ -112,7 +112,7 @@ const VOICE_SILENCE_BREAK_COOLDOWN_MS = 45_000;
 /** Si decide callar, se le da otro margen antes de volver a evaluar. */
 const VOICE_SILENCE_BREAK_RETRY_MS = 25_000;
 /** Transcripciones concurrentes permitidas mientras otra espera turno. */
-const VOICE_MAX_CONCURRENT_UTTERANCES = 4;
+const VOICE_MAX_CONCURRENT_UTTERANCES = 2;
 /** Fallback si la configuración no define el silencio de cierre. */
 const VOICE_STREAMING_END_SILENCE_MS = 1_200;
 /** Silencio extra tras el cierre del stream: el endpoint ya esperó el cierre. */
@@ -288,6 +288,8 @@ interface VoiceSession {
   bargeLevel: Map<string, number>;
   /** Nombres vistos en el VC, incluso después de que alguien se salga. */
   knownNames: Map<string, { names: string[]; seenAt: number }>;
+  /** Últimas frases dichas por el bot, para no repetirse. */
+  recentSpoken: string[];
   /** Resumen rodante de la llamada para no perder el hilo en charlas largas. */
   callSummary?: string;
   /** Turnos desde el último resumen. */
@@ -435,6 +437,7 @@ export class VoiceManager {
       bargeVoice: new Map(),
       bargeLevel: new Map(),
       knownNames: new Map(),
+      recentSpoken: [],
       turnsSinceSummary: 0,
       summarizing: false,
     };
@@ -546,6 +549,47 @@ export class VoiceManager {
     } catch {
       // ya destruida
     }
+  }
+
+  /** Guarda lo que acaba de decir y actualiza el reloj de su última frase. */
+  private noteSpoken(session: VoiceSession, text: string): void {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    session.recentSpoken.push(clean);
+    if (session.recentSpoken.length > 5) session.recentSpoken.shift();
+    session.lastSpokenText = clean;
+    session.lastSpokenAt = Date.now();
+  }
+
+  /**
+   * ¿Se parece demasiado a algo que ya dijo hace poco? Compara palabras de 3+
+   * letras (Jaccard) y también saludos: repetir el mismo "mucho gusto" dos
+   * veces en una llamada delata al bot.
+   */
+  private looksRepeated(session: VoiceSession, text: string): boolean {
+    const words = (value: string): Set<string> =>
+      new Set(
+        value
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/\p{M}+/gu, '')
+          .replace(/[^\p{L}\p{N} ]+/gu, ' ')
+          .split(/\s+/)
+          .filter((word) => word.length >= 3),
+      );
+    const current = words(text);
+    if (current.size === 0) return false;
+    const greeting = /\b(hola|buenas|mucho gusto|encantad[ao]|gusto en conocerte)\b/i.test(text);
+    for (const previous of session.recentSpoken.slice(-4)) {
+      const before = words(previous);
+      if (before.size === 0) continue;
+      let common = 0;
+      for (const word of current) if (before.has(word)) common += 1;
+      const union = current.size + before.size - common;
+      if (union > 0 && common / union >= 0.5) return true;
+      if (greeting && /\b(hola|buenas|mucho gusto|encantad[ao])\b/i.test(previous)) return true;
+    }
+    return false;
   }
 
   /**
@@ -2570,7 +2614,10 @@ export class VoiceManager {
         // la persona ya está hablando con ella y el coste de dudar se nota.
         // En grupo sí se consulta al jurado para no interrumpir charlas ajenas.
         if (soloCall && !addressedToOther) {
-          respond = true;
+          // En 1:1 no contesta cada "es ella" o "ahí va": una persona escucha
+          // y solo entra cuando hay algo que decir. Las preguntas sí van.
+          const words = query.trim().split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
+          respond = kind === 'question' || words >= 4;
         } else {
           const judged = await this.decideVoiceParticipation(session, {
             speakerId: userId,
@@ -3169,13 +3216,32 @@ export class VoiceManager {
       const leaveRequested = /\[\[\s*(?:leave|voice_leave|salir)\s*\]\]/i.test(reply.text);
       const spokenReply = cleanVoiceReply(reply.text);
       if (!spokenReply && !leaveRequested) return;
+      // No encadenar: si acaba de hablar y nadie la llamó, no vuelve a entrar
+      // (antes saludó cuatro veces seguidas en la misma presentación).
+      const sinceSpoke = Date.now() - (session.lastSpokenAt ?? 0);
+      if (spokenReply && !addressed && !leaveRequested && sinceSpoke < 15_000) {
+        this.deps.metrics.counter('karakord_voice_chain_skips_total');
+        this.deps.logger.debug(
+          { guildId: session.guildId, sinceSpoke, text: spokenReply.slice(0, 100) },
+          'Respuesta de voz descartada: acaba de hablar',
+        );
+        return;
+      }
+      // Anti-repetición: si el contenido se solapa con lo último que dijo, calla.
+      if (spokenReply && this.looksRepeated(session, spokenReply)) {
+        this.deps.metrics.counter('karakord_voice_repeat_skips_total');
+        this.deps.logger.debug(
+          { guildId: session.guildId, text: spokenReply.slice(0, 120) },
+          'Respuesta de voz repetida: se descarta',
+        );
+        return;
+      }
       // La decisión de salir es del modelo: si no emitió [[leave]], un
       // planificador separado evalúa el turno y decide. El código solo ejecuta.
       const leaveDecision = leaveRequested
         ? Promise.resolve(true)
         : this.decideVoiceLeave(session, query, spokenReply);
-      session.lastSpokenText = spokenReply;
-      session.lastSpokenAt = Date.now();
+      this.noteSpoken(session, spokenReply);
       const botMessageId = newId('voice_bot');
       let delivered = false;
       if (!streamingHandled) {
@@ -4100,6 +4166,9 @@ export class VoiceManager {
       `Llamada ${input.soloCall ? '1:1' : `grupal con ${input.humanParticipants} humanos`}${input.addressedToOther ? '; el turno menciona a otra persona' : ''}.`,
       panorama,
       `Turno actual de ${input.speakerName}: "${input.query.slice(0, 300)}" (${input.kind}).`,
+      session.lastSpokenText
+        ? `Lo último que dijiste tú: "${session.lastSpokenText.slice(0, 220)}". No lo repitas ni vuelvas a saludar si ya saludaste.`
+        : '',
       profile ? `Perfil del hablante: intereses ${profile.interests.join(', ') || 'sin datos'}; estilo ${profile.communicationStyle ?? 'sin datos'}.` : '',
       relationship ? `Relacion: calidez ${relationship.warmth.toFixed(2)}, familiaridad ${relationship.familiarity.toFixed(2)}.` : '',
       input.soloCall
