@@ -33,7 +33,7 @@ import {
 import { buildDiscordMessages, formatClock } from '../brain/context.js';
 import type { AppConfig } from '../config.js';
 import type { Logger } from '../logger.js';
-import type { MemoryStore } from '../memory/store.js';
+import type { MemoryStore, VoiceCallRecord } from '../memory/store.js';
 import { buildAuthorContext } from '../memory/authorContext.js';
 import { buildPersonalContext } from '../memory/personalContext.js';
 import { extractFacts } from '../memory/facts.js';
@@ -60,7 +60,7 @@ import {
 } from './callMemory.js';
 import { detectSpeechSilero } from './sileroVad.js';
 import { predictTurnComplete } from './smartTurn.js';
-import { isLikelyEcho } from './echo.js';
+import { asksToRepeatQuery, isLikelyEcho } from './echo.js';
 import { MusicLibrary } from './music.js';
 import { runCommand } from './process.js';
 import { detectStyle, type SpeechStyle } from './prosody.js';
@@ -76,6 +76,7 @@ import { planVoiceDelivery, type VoicePlan } from './delivery.js';
 import {
   AsyncTextQueue,
   SpeechChunker,
+  isRepeatedVoiceChunk,
   speakIncrementally,
   type IncrementalSpeechResult,
 } from './stream.js';
@@ -96,10 +97,49 @@ import { listGuildStickers } from '../actions/stickers.js';
  * respuesta: solo evita cargar el bucle de tools en charla casual, donde la
  * velocidad importa más que un dato que el modelo ya tiene en contexto.
  */
-const VOICE_TOOL_HINT_RE = /(?:https?:\/\/|www\.|\b(?:busca|buscá|buscame|búscame|google|internet|noticias?|clima|precio|cuánto cuesta|cuanto cuesta|traduce|traducir|quién es|quien es|qué es|que es|cuándo|cuando|dónde|donde|meme|sticker|gif|imagen|foto|manda|envía|envia|publica|pon|reproduce|música|musica|canción|cancion|play|pausa|siguiente|cola|volumen|encuesta|vota|recuérdame|recuerdame|recordatorio|avísame|avisame|agenda|recuerda|acuérdate|acuerdate|qué hablamos|que hablamos|qué te dije|que te dije|guarda|anota|memoria|salte|salir|colgar|desconéctate|desconectate|vete|quiénes están|quienes estan|quién está|quien esta|presentes|integrantes|miembros|roles|canales)\b)/iu;
+const VOICE_TOOL_HINT_RE = /(?:https?:\/\/|www\.|\b(?:busca|buscá|buscame|búscame|encuentra|google|internet|noticias?|clima|precio|cuánto cuesta|cuanto cuesta|traduce|traducir|quién es|quien es|qué es|que es|cuándo|cuando|dónde|donde|meme|sticker|gif|imagen|foto|manda|mándame|mandame|envía|envia|envíame|enviame|publica|pon|reproduce|música|musica|canción|cancion|play|pausa|siguiente|cola|volumen|encuesta|vota|recuérdame|recuerdame|recordatorio|avísame|avisame|agenda|recuerda|acuérdate|acuerdate|te acuerdas|qué hablamos|que hablamos|qué te dije|que te dije|qué dijimos|que dijimos|qué pasó|que paso|ayer|la otra vez|guarda|anota|apunta|memoria|dict[ée]|dicto|resume|resumen|resúmeme|resumeme|escribe|escríbeme|escribeme|escríbame|escribame|privado|dm|mensaje directo|por escrito|salte|salir|colgar|desconéctate|desconectate|vete|quiénes están|quienes estan|quién está|quien esta|presentes|integrantes|miembros|roles|canales)\b)/iu;
 
 export function looksLikeVoiceToolRequest(query: string): boolean {
   return VOICE_TOOL_HINT_RE.test(query);
+}
+
+/**
+ * Señales de que el turno pregunta por una llamada anterior o por algo dicho en
+ * un chat. Solo habilita una búsqueda acotada en memoria; no decide la
+ * respuesta ni carga herramientas.
+ */
+const VOICE_LOOKUP_RE =
+  /\b(?:resumen|resume|resumeme|que hablamos|que dijimos|que paso|ayer|antes|la otra vez|busca|buscame|encuentra|te acuerdas|llamada)\b/u;
+
+export function looksLikeVoiceLookup(query: string): boolean {
+  const text = query
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase();
+  return VOICE_LOOKUP_RE.test(text);
+}
+
+/** Tope del bloque completo de llamadas anteriores y búsqueda. */
+const CALL_HISTORY_MAX_CHARS = 1_800;
+
+/** Palabras útiles de la consulta para buscar dentro de una llamada. */
+function callQueryTokens(query: string): string[] {
+  const words = query
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length >= 3);
+  return [...new Set(words)];
+}
+
+/** true si el texto contiene alguna palabra de la consulta, sin acentos. */
+function callTextMatches(text: string, tokens: readonly string[]): boolean {
+  const clean = text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase();
+  return tokens.some((token) => clean.includes(token));
 }
 
 export const VOICE_FOLLOW_COOLDOWN_MS = 10_000;
@@ -254,6 +294,10 @@ interface VoiceSession {
   connection: VoiceConnection;
   player: AudioPlayer;
   startedAt: number;
+  /** Cabecera de la llamada en `voice_calls`; estable durante la sesión. */
+  callId: string;
+  /** Participantes registrados de la llamada: id → nombre visible. */
+  callParticipants: Map<string, string>;
   lastActivityAt: number;
   idleTimer?: NodeJS.Timeout;
   maxTimer?: NodeJS.Timeout;
@@ -290,9 +334,16 @@ interface VoiceSession {
   lastDmVoiceAt?: number;
   /** Respuesta adelantada mientras la persona todavía está hablando. */
   speculation?: VoiceSpeculation;
-  /** Último texto reproducido por TTS, para descartar eco del propio bot. */
+  /** Último texto dicho por TTS, para anti-repetición de respuestas. */
   lastSpokenText?: string;
   lastSpokenAt?: number;
+  /** Último audio terminado de reproducir: ancla el filtro de eco. */
+  lastPlaybackText?: string;
+  lastPlaybackAt?: number;
+  /** Audio que está sonando ahora mismo (para filtrar su eco en vuelo). */
+  playingText?: string;
+  /** Trozos de voz recientes; descarta repeticiones casi literales. */
+  recentChunks: string[];
   /** Parciales de STT por hablante para confirmar barge-in real. */
   bargePartial: Map<string, string>;
   /** Inicio de energía de voz por hablante cuando no hay STT parcial. */
@@ -479,13 +530,18 @@ export class VoiceManager {
       behaviors: { noSubscriber: NoSubscriberBehavior.Pause },
     });
     connection.subscribe(player);
+    // Se captura una sola vez: la cabecera de `voice_calls` y el id de la
+    // llamada comparten el mismo instante de inicio.
+    const startedAt = Date.now();
     const session: VoiceSession = {
       guildId: guild.id,
       channelId,
       connection,
       player,
-      startedAt: Date.now(),
-      lastActivityAt: Date.now(),
+      startedAt,
+      callId: `vc:${guild.id}:${startedAt}`,
+      callParticipants: new Map(),
+      lastActivityAt: startedAt,
       speakingListener: (userId: string) => {
         void this.onSpeaking(session, userId);
       },
@@ -509,6 +565,7 @@ export class VoiceManager {
       bargeLevel: new Map(),
       knownNames: new Map(),
       recentSpoken: [],
+      recentChunks: [],
       turnsSinceSummary: 0,
       summarizing: false,
     };
@@ -518,6 +575,9 @@ export class VoiceManager {
     for (const state of guild.voiceStates.cache.values()) {
       if (state.channelId === channelId) this.rememberParticipant(session, guild, state.id);
     }
+    // La cabecera se escribe solo cuando la sesión ya existe y el join llegó a
+    // Ready: un join fallido o la voz apagada no dejan una fila huérfana.
+    this.persistCallHeader(session, { topics: ['llamada de voz'], messageCount: 0 });
     connection.receiver.speaking.on('start', session.speakingListener);
     connection.receiver.speaking.on('end', session.speakingEndListener);
     player.on('error', (error) => {
@@ -682,6 +742,77 @@ export class VoiceManager {
   }
 
   /**
+   * El eco se ancla al fin de la reproducción, no a la síntesis: una respuesta
+   * larga puede tardar en sonar y su ventana de eco debe empezar al oírse.
+   */
+  private notePlayback(session: VoiceSession, text: string): void {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    session.lastPlaybackText = clean;
+    session.lastPlaybackAt = Date.now();
+  }
+
+  private beginPlayback(session: VoiceSession, text: string): void {
+    session.playingText = text.replace(/\s+/g, ' ').trim();
+  }
+
+  private endPlayback(session: VoiceSession): void {
+    session.playingText = undefined;
+  }
+
+  /**
+   * Referencia para `isLikelyEcho`. Si hay audio sonando ahora, se compara con
+   * ese texto (edad 0): el eco se capta mientras suena. Si no, con el último
+   * audio terminado; `lastSpokenText` queda solo como respaldo cuando todavía
+   * no se reprodujo nada.
+   */
+  private echoReference(session: VoiceSession): { text?: string; at?: number } {
+    if (session.playingText) return { text: session.playingText, at: Date.now() };
+    if (session.lastPlaybackText && session.lastPlaybackAt) {
+      return { text: session.lastPlaybackText, at: session.lastPlaybackAt };
+    }
+    return { text: session.lastSpokenText, at: session.lastSpokenAt };
+  }
+
+  private logEchoSkip(
+    session: VoiceSession,
+    source: 'barge-in' | 'transcription',
+    ageMs: number,
+    extra: Record<string, unknown> = {},
+  ): void {
+    this.deps.metrics.counter('karakord_voice_echo_skips_total');
+    this.deps.logger.debug(
+      { guildId: session.guildId, source, ageMs, ...extra },
+      'Eco del TTS descartado',
+    );
+  }
+
+  /**
+   * Encola un trozo de voz salvo que repita casi literalmente uno de los dos
+   * anteriores. La respuesta completa no streaming se comprueba aparte.
+   */
+  private enqueueSpeechChunk(
+    session: VoiceSession,
+    queue: AsyncTextQueue,
+    chunk: string,
+  ): void {
+    const text = chunk.replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    const recent = session.recentChunks.slice(-2);
+    if (recent.some((previous) => isRepeatedVoiceChunk(previous, text))) {
+      this.deps.metrics.counter('karakord_voice_repeated_chunk_skips_total');
+      this.deps.logger.debug(
+        { guildId: session.guildId, chars: text.length, recentChunks: session.recentChunks.length },
+        'Trozo de voz repetido: no se encola',
+      );
+      return;
+    }
+    session.recentChunks.push(text);
+    if (session.recentChunks.length > 6) session.recentChunks.shift();
+    queue.push(text);
+  }
+
+  /**
    * ¿Se parece demasiado a algo que ya dijo hace poco? Compara palabras de 3+
    * letras (Jaccard) y también saludos: repetir el mismo "mucho gusto" dos
    * veces en una llamada delata al bot.
@@ -710,6 +841,33 @@ export class VoiceManager {
       if (greeting && /\b(hola|buenas|mucho gusto|encantad[ao])\b/i.test(previous)) return true;
     }
     return false;
+  }
+
+  /**
+   * Si el turno pide repetir, no se compara con los trozos de la respuesta
+   * anterior: se limpia `recentChunks` y la deduplicación empieza de cero.
+   * Así se mantiene el filtro interno de trozos repetidos de esta respuesta.
+   */
+  private prepareRepeatRequest(session: VoiceSession, query: string): boolean {
+    const requested = asksToRepeatQuery(query);
+    if (requested) {
+      session.recentChunks.length = 0;
+      this.deps.logger.debug(
+        { guildId: session.guildId },
+        'Petición de repetir: se reinicia la deduplicación de trozos',
+      );
+    }
+    return requested;
+  }
+
+  /** Anti-repetición, salvo que la persona haya pedido repetir explícitamente. */
+  private skipsRepeatedReply(
+    session: VoiceSession,
+    query: string,
+    text: string,
+  ): boolean {
+    if (asksToRepeatQuery(query)) return false;
+    return this.looksRepeated(session, text);
   }
 
   /**
@@ -754,7 +912,8 @@ export class VoiceManager {
       });
       const summary = reply.text.trim();
       if (summary) {
-        session.callSummary = summary.slice(0, 1_200);
+        const rollup = summary.slice(0, 1_200);
+        session.callSummary = rollup;
         // Se guarda como episodio del día: si la llamada sigue o se corta, el
         // texto de después ya sabe de qué se habló.
         try {
@@ -763,58 +922,85 @@ export class VoiceManager {
             channelId: session.channelId,
             guildId: session.guildId,
             day: dayKey(new Date(), timeZone),
-            summary: `[Llamada en curso] ${session.callSummary}`,
+            summary: `[Llamada en curso] ${rollup}`,
             topics: ['llamada de voz'],
             messageCount: all.length,
           });
         } catch (error) {
           this.deps.logger.debug({ err: error }, 'No se pudo guardar el resumen de la llamada');
         }
+        // El resumen rodante también queda en la cabecera consultable: una
+        // llamada cortada a mitad conserva de qué se habló.
+        this.persistCallHeader(session, {
+          summary: rollup,
+          topics: ['llamada de voz'],
+          messageCount: all.length,
+        });
       }
     } finally {
       session.summarizing = false;
     }
   }
 
-  /** Guarda un resumen de la llamada para poder recordarla en texto después. */
+  /**
+   * Guarda el resumen final y cierra la cabecera de la llamada. El cierre se
+   * hace en `finally`: aunque el modelo falle o devuelva vacío, `voice_calls`
+   * queda con `ended_at` y participantes en vez de una llamada abierta.
+   */
   private async summarizeCall(session: VoiceSession): Promise<void> {
+    const endedAt = Date.now();
+    const participants = this.callParticipantsSnapshot(session);
     const messages = this.deps.memory
       .messagesSince(session.channelId, session.startedAt, 500)
       .filter((entry) => entry.content.trim().length > 0);
-    if (messages.length < 6) return;
-    const transcript = messages
-      .map((entry) => `${entry.role === 'assistant' ? 'BOT' : entry.authorName ?? entry.userId}: ${entry.content}`)
-      .join('\n')
-      .slice(0, 8_000);
-    const reply = await this.deps.brain.chat({
-      sessionKey: `karakord:voice-summary:${session.channelId}`,
-      maxTokens: 450,
-      temperature: 0.3,
-      timeoutMs: 20_000,
-      maxRetries: 1,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'Resume esta conversación de voz en 3 a 5 frases, en el idioma dominante. Incluye de qué hablaron, qué sintió o pidió la persona y cualquier plan o compromiso. Sin listas, sin opiniones tuyas, sin inventar.',
-        },
-        { role: 'user', content: transcript },
-      ],
-    });
-    const summary = reply.text.trim();
-    if (!summary) return;
-    const timeZone = this.deps.settings.get().participation.quietHours.timezone;
-    const episode = this.deps.memory.saveEpisode({
-      channelId: session.channelId,
-      guildId: session.guildId,
-      day: dayKey(new Date(), timeZone),
-      summary: `[Llamada de voz] ${summary}`,
-      topics: ['llamada de voz'],
-      messageCount: messages.length,
-    });
-    await this.deps.memory
-      .indexText('episode', episode.id, episode.summary)
-      .catch(() => undefined);
+    if (messages.length < 6) {
+      // Sin material suficiente no hay resumen, pero la llamada sí se cierra.
+      this.finishCall(session, { endedAt, participants, messageCount: messages.length });
+      return;
+    }
+    let summary = '';
+    try {
+      const transcript = messages
+        .map((entry) => `${entry.role === 'assistant' ? 'BOT' : entry.authorName ?? entry.userId}: ${entry.content}`)
+        .join('\n')
+        .slice(0, 8_000);
+      const reply = await this.deps.brain.chat({
+        sessionKey: `karakord:voice-summary:${session.channelId}`,
+        maxTokens: 450,
+        temperature: 0.3,
+        timeoutMs: 20_000,
+        maxRetries: 1,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Resume esta conversación de voz en 3 a 5 frases, en el idioma dominante. Incluye de qué hablaron, qué sintió o pidió la persona y cualquier plan o compromiso. Sin listas, sin opiniones tuyas, sin inventar.',
+          },
+          { role: 'user', content: transcript },
+        ],
+      });
+      summary = reply.text.trim();
+      if (!summary) return;
+      const timeZone = this.deps.settings.get().participation.quietHours.timezone;
+      const episode = this.deps.memory.saveEpisode({
+        channelId: session.channelId,
+        guildId: session.guildId,
+        day: dayKey(new Date(), timeZone),
+        summary: `[Llamada de voz] ${summary}`,
+        topics: ['llamada de voz'],
+        messageCount: messages.length,
+      });
+      await this.deps.memory
+        .indexText('episode', episode.id, episode.summary)
+        .catch(() => undefined);
+    } finally {
+      this.finishCall(session, {
+        endedAt,
+        participants,
+        ...(summary ? { summary } : {}),
+        messageCount: messages.length,
+      });
+    }
   }
 
   async leaveAll(): Promise<void> {
@@ -1192,10 +1378,20 @@ export class VoiceManager {
     }
     if (!spokenText) return;
     spokenText = truncate(spokenText, 240);
+    // La respuesta a un MD no debe repetir lo que se acaba de decir en voz.
+    if (this.looksRepeated(session, spokenText)) {
+      this.deps.metrics.counter('karakord_voice_repeat_skips_total');
+      this.deps.logger.debug(
+        { guildId: session.guildId, userId: input.userId, chars: spokenText.length },
+        'Respuesta de MD repetida: se descarta',
+      );
+      return;
+    }
     session.lastDmVoiceAt = Date.now();
     const startedAt = Date.now();
     const spoken = await this.speakText(session.guildId, spokenText, 'warm');
     if (!spoken) return;
+    this.noteSpoken(session, spokenText);
     session.timeline.noteBotSpeech(startedAt, Date.now());
     this.deps.memory.recordMessage({
       id: newId('voice_dm'),
@@ -1222,18 +1418,26 @@ export class VoiceManager {
   async speakFile(
     guildId: string,
     path: string,
-    options: { waitForEnd?: boolean; timeoutMs?: number } = {},
+    options: { waitForEnd?: boolean; timeoutMs?: number; spokenText?: string } = {},
   ): Promise<boolean> {
     const session = this.sessions.get(guildId);
     if (!session) return false;
     const play = async (): Promise<boolean> => {
       if (session.destroyed) return false;
+      // Solo la voz hablada ancla el eco; música, soundboard y muletillas no.
+      const trackText =
+        options.spokenText && options.waitForEnd !== false ? options.spokenText : undefined;
+      let finished = false;
+      if (trackText) this.beginPlayback(session, trackText);
       try {
         session.player.play(createAudioResource(path, { inputType: StreamType.OggOpus }));
         await entersState(session.player, AudioPlayerStatus.Playing, 5_000);
         // La música se lanza y se devuelve el control: no debe bloquear una
         // respuesta de voz durante minutos. La siguiente frase la interrumpe.
-        if (options.waitForEnd === false) return true;
+        if (options.waitForEnd === false) {
+          finished = true;
+          return true;
+        }
         let cleanup = (): void => undefined;
         await withTimeout(
           new Promise<void>((resolve, reject) => {
@@ -1249,10 +1453,16 @@ export class VoiceManager {
           options.timeoutMs ?? 60_000,
           'reproduccion de voz',
         ).finally(() => cleanup());
+        finished = true;
         return true;
       } catch (error) {
         this.deps.logger.warn({ err: error, guildId }, 'No se pudo reproducir audio');
         return false;
+      } finally {
+        if (trackText) {
+          this.endPlayback(session);
+          if (finished) this.notePlayback(session, trackText);
+        }
       }
     };
     // Serializa las frases por guild: dos respuestas concurrentes no deben
@@ -1273,17 +1483,19 @@ export class VoiceManager {
   ): Promise<boolean> {
     if (!this.canSpeak) return false;
     const prosody = this.deps.settings.get().humanity.voice.prosody;
-    if (!prosody) {
-      const audio = await this.deps.tts.synthesize(text, undefined, { skipWaveform: true });
-      return this.speakFile(guildId, audio.path);
-    }
-    const audio = await this.deps.tts.synthesize(text, undefined, {
-      style: style ?? detectStyle(text),
-      speed,
-      prosody: true,
-      skipWaveform: true,
-    });
-    return this.speakFile(guildId, audio.path);
+    const audio = prosody
+      ? await this.deps.tts.synthesize(text, undefined, {
+          style: style ?? detectStyle(text),
+          speed,
+          prosody: true,
+          skipWaveform: true,
+        })
+      : await this.deps.tts.synthesize(text, undefined, { skipWaveform: true });
+    const played = await this.speakFile(guildId, audio.path, { spokenText: text });
+    // speakFile ya ancla el eco al terminar; se refresca por si la cola esperó.
+    const session = this.sessions.get(guildId);
+    if (played && session && !session.playingText) this.notePlayback(session, text);
+    return played;
   }
 
   /**
@@ -1308,17 +1520,25 @@ export class VoiceManager {
         chunks,
         maxBuffered: 2,
         synthesize: async (text, context) => {
-          session.lastSpokenText = text;
-          session.lastSpokenAt = Date.now();
-          return this.deps.tts.synthesize(text, undefined, {
+          const audio = await this.deps.tts.synthesize(text, undefined, {
             ...(prosody ? { style: plan?.style, speed: plan?.speed, prosody: true } : {}),
             ...(context?.previousText ? { previousText: context.previousText } : {}),
             skipWaveform: true,
           });
+          // El texto viaja pegado al audio para anclar el eco a su reproducción.
+          return { ...audio, text };
         },
         play: async (audio) => {
           if (cancelled()) return;
-          await this.playResourceAndWait(session, audio.path, audio.durationMs);
+          this.beginPlayback(session, audio.text);
+          let played = false;
+          try {
+            await this.playResourceAndWait(session, audio.path, audio.durationMs);
+            played = true;
+          } finally {
+            this.endPlayback(session);
+            if (played) this.notePlayback(session, audio.text);
+          }
         },
         cancelled,
         onSynthesisError: (error, text) => {
@@ -1973,12 +2193,16 @@ export class VoiceManager {
     const substantive =
       strongInterrupt || (distinct.size >= 3 && clean.length >= 12) || words.length >= 4;
     if (!substantive) return false;
-    const echo = isLikelyEcho(
-      clean,
-      session.lastSpokenText,
-      Date.now() - (session.lastSpokenAt ?? 0),
-    );
-    if (echo) return false;
+    const reference = this.echoReference(session);
+    const echoAgeMs = Date.now() - (reference.at ?? 0);
+    const echo = isLikelyEcho(clean, reference.text, echoAgeMs);
+    if (echo) {
+      this.logEchoSkip(session, 'barge-in', echoAgeMs, {
+        userId,
+        chars: clean.length,
+      });
+      return false;
+    }
     session.bargeTimers.get(userId) && clearTimeout(session.bargeTimers.get(userId));
     session.bargeTimers.delete(userId);
     session.lastBargeAt = Date.now();
@@ -2040,6 +2264,88 @@ export class VoiceManager {
     if (names.length > 0) {
       session.knownNames.set(userId, { names, seenAt: Date.now() });
     }
+    // Cada persona nueva entra a la cabecera de la llamada en cuanto aparece,
+    // aunque se vaya después: así el resumen final no pierde a nadie.
+    if (!session.callParticipants.has(userId)) {
+      session.callParticipants.set(userId, member.displayName ?? member.user.username ?? userId);
+      this.persistCallHeader(session);
+    }
+  }
+
+  /**
+   * Escribe la cabecera de la llamada en `voice_calls`. Los campos omitidos
+   * conservan su valor anterior, así actualizar participantes no borra el
+   * resumen ni el cierre. Un fallo de memoria nunca tumba la llamada.
+   */
+  private persistCallHeader(
+    session: VoiceSession,
+    extra: { summary?: string; topics?: string[]; messageCount?: number } = {},
+  ): void {
+    try {
+      this.deps.memory.upsertVoiceCall({
+        id: session.callId,
+        guildId: session.guildId,
+        channelId: session.channelId,
+        startedAt: session.startedAt,
+        participants: [...session.callParticipants].map(([id, name]) => ({ id, name })),
+        ...(extra.summary !== undefined ? { summary: extra.summary } : {}),
+        ...(extra.topics !== undefined ? { topics: extra.topics } : {}),
+        ...(extra.messageCount !== undefined ? { messageCount: extra.messageCount } : {}),
+      });
+    } catch (error) {
+      this.deps.logger.debug(
+        { err: error, guildId: session.guildId },
+        'No se pudo guardar la cabecera de la llamada',
+      );
+    }
+  }
+
+  /** Cierra la cabecera; un fallo de memoria solo deja un debug. */
+  private finishCall(
+    session: VoiceSession,
+    input: {
+      endedAt: number;
+      participants: { id: string; name?: string }[];
+      summary?: string;
+      messageCount?: number;
+    },
+  ): void {
+    try {
+      this.deps.memory.finishVoiceCall({
+        id: session.callId,
+        endedAt: input.endedAt,
+        participants: input.participants,
+        topics: ['llamada de voz'],
+        ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        ...(input.messageCount !== undefined ? { messageCount: input.messageCount } : {}),
+      });
+    } catch (error) {
+      this.deps.logger.debug(
+        { err: error, guildId: session.guildId },
+        'No se pudo cerrar la cabecera de la llamada',
+      );
+    }
+  }
+
+  /**
+   * Participantes de la llamada para la cabecera: los registrados durante la
+   * sesión más quienes siguen presentes ahora, sin duplicados y con tope 50.
+   */
+  private callParticipantsSnapshot(
+    session: VoiceSession,
+  ): { id: string; name?: string }[] {
+    const people = new Map<string, string>(session.callParticipants);
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    if (guild) {
+      for (const member of this.presentHumans(session, guild)) {
+        if (people.has(member.id)) continue;
+        people.set(member.id, member.displayName ?? member.user?.username ?? member.id);
+      }
+    }
+    return [...people].slice(0, 50).map(([id, name]) => {
+      const clean = name.replace(/\s+/g, ' ').trim();
+      return clean ? { id, name: clean } : { id };
+    });
   }
 
   private onSpeakingEnd(session: VoiceSession, userId: string): void {
@@ -2734,17 +3040,13 @@ export class VoiceManager {
       const groupCall = humanParticipants > 1;
       const kind = classifyUserUtterance(query);
       const backchannel = isBackchannelTranscript(query);
-      if (
-        isLikelyEcho(
-          query,
-          session.lastSpokenText,
-          Date.now() - (session.lastSpokenAt ?? 0),
-        )
-      ) {
-        this.deps.logger.debug(
-          { userId, text: query.slice(0, 120) },
-          'Transcripción descartada por eco del TTS',
-        );
+      const echoReference = this.echoReference(session);
+      const echoAgeMs = Date.now() - (echoReference.at ?? 0);
+      if (isLikelyEcho(query, echoReference.text, echoAgeMs)) {
+        this.logEchoSkip(session, 'transcription', echoAgeMs, {
+          userId,
+          chars: query.length,
+        });
         return;
       }
       // La actividad de voz de Discord llega con userId; lo resolvemos a la
@@ -3018,6 +3320,14 @@ export class VoiceManager {
               humansInCall,
             )
           : undefined;
+      // Llamadas anteriores y búsqueda acotada: una sola lectura por turno y
+      // solo con la audiencia real de la llamada.
+      const callHistory = this.buildCallHistoryContext(
+        session,
+        humansInCall,
+        visibleChannelIds,
+        query,
+      );
       const recall = canRemember
         ? await this.deps.memory.recall({
             query,
@@ -3128,6 +3438,7 @@ export class VoiceManager {
           : '',
         panorama,
         textContext,
+        callHistory,
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -3279,8 +3590,9 @@ export class VoiceManager {
             ? '\n- Si alguien avisó que te mandaba algo por privado y el MD ya aparece en el panorama, puedes comentarlo con naturalidad; no leas el mensaje entero en voz alta ni reveles datos privados.'
             : '') +
           '\n- Si te preguntan por algo que pasó en otro canal de texto o en el servidor, usa el contexto de canales, el resumen de días y los datos recordados; si no está ahí, di con naturalidad que no lo tienes a mano y que lo mirarás luego; no inventes.' +
+          '\n- Si te preguntan por una llamada anterior o por algo que se dijo en un chat, usa «Llamadas anteriores» y «Resultados de la búsqueda»: di la fecha cuando la tengas y no inventes. Si no aparece ahí, di que no lo tienes guardado.' +
           (humanParticipants > 1
-            ? '\n- En esta llamada hay más de una persona: el contexto de canales también es privado. Úsalo para no contradecirte, pero no leas datos privados en voz alta.'
+            ? '\n- En esta llamada hay más de una persona: el contexto de canales, las llamadas anteriores y los resultados de la búsqueda también son privados. Úsalos para no contradecirte, pero no leas datos privados en voz alta.'
             : '') +
           '\n- No atribuyas a esta persona lo que dijeron otros participantes. Si no entendiste algo, pide que lo repita en vez de inventar.' +
           '\n- Si el pedido nombra a otra persona, no lo tomes como tuyo: no salgas del VC, no hables ni ejecutes acciones que iban dirigidas a ella.' +
@@ -3294,6 +3606,7 @@ export class VoiceManager {
           '\n- Tienes herramientas nativas (busqueda web, memoria, personas y medios). Usalas si necesitas un dato actual o un recurso; no inventes. Si mandas un sticker, meme o GIF, se publica en el canal de texto del servidor.' +
           '\n\nAGENTE EN LLAMADA:' +
           '\n- Tienes funciones reales. Usalas cuando necesites un dato, una accion o un recurso; no inventes lo que puedas verificar.' +
+          '\n- Puedes escribir por privado con send_message cuando te lo pidan. Si piden privado, no lo digas en voz alta: mandalo y confirma en una frase cuando ya lo enviaste.' +
           '\n- No narres la llamada ni digas "voy a buscar": actua y despues comenta el resultado.' +
           '\n- No repitas una funcion con los mismos argumentos. Si una funcion falla, dilo con naturalidad.' +
           '\n- Cuando tengas lo necesario, responde en voz en una o dos frases; no sigas llamando funciones por inercia.' +
@@ -3336,6 +3649,8 @@ export class VoiceManager {
           : {}),
       };
       const prosody = this.deps.settings.get().humanity.voice.prosody;
+      // «Repítelo» desactiva la anti-repetición y libera los trozos previos.
+      const repeatRequested = this.prepareRepeatRequest(session, query);
       const streaming =
         this.deps.settings.get().voice.streaming && this.canSpeak && voiceTools.length === 0;
       // Se decide una sola vez, con la transcripción final del turno. El plan
@@ -3369,6 +3684,7 @@ export class VoiceManager {
       let reply: BrainReply | undefined;
       let firstAudioMs: number | null = null;
       let turnLatencyMs: number | null = null;
+      let chunksPlayed = 0;
       let streamingHandled = false;
       let streamPlayback: Promise<IncrementalSpeechResult> | null = null;
       let botSpeechStartedAtRef: number | null = null;
@@ -3391,8 +3707,8 @@ export class VoiceManager {
         playback.catch(() => undefined);
         if (precomputedReply) {
           reply = precomputedReply;
-          for (const chunk of chunker.push(reply.text)) queue.push(chunk);
-          for (const chunk of chunker.flush()) queue.push(chunk);
+          for (const chunk of chunker.push(reply.text)) this.enqueueSpeechChunk(session, queue, chunk);
+          for (const chunk of chunker.flush()) this.enqueueSpeechChunk(session, queue, chunk);
           queue.close();
         } else {
           let streamedChars = 0;
@@ -3405,7 +3721,7 @@ export class VoiceManager {
               reply = await this.deps.brain.stream(request, (token) => {
                 streamedChars += token.length;
                 streamedText += token;
-                for (const chunk of chunker.push(token)) queue.push(chunk);
+                for (const chunk of chunker.push(token)) this.enqueueSpeechChunk(session, queue, chunk);
               });
             } catch (error) {
               if (streamedChars > 0) {
@@ -3427,7 +3743,7 @@ export class VoiceManager {
                   maxTokens: 900,
                   temperature: 0.6,
                 });
-                for (const chunk of chunker.push(reply.text)) queue.push(chunk);
+                for (const chunk of chunker.push(reply.text)) this.enqueueSpeechChunk(session, queue, chunk);
                 replyQueued = true;
               } else {
                 throw error;
@@ -3437,13 +3753,13 @@ export class VoiceManager {
             // Un proveedor puede ignorar stream=true o tenerlo apagado: no llama
             // a onToken y hay que encolar la respuesta completa de una vez.
             if (streamedChars === 0 && !replyQueued && reply.text) {
-              for (const chunk of chunker.push(reply.text)) queue.push(chunk);
+              for (const chunk of chunker.push(reply.text)) this.enqueueSpeechChunk(session, queue, chunk);
             }
           } catch (error) {
             failure = error;
             failed = true;
           } finally {
-            for (const chunk of chunker.flush()) queue.push(chunk);
+            for (const chunk of chunker.flush()) this.enqueueSpeechChunk(session, queue, chunk);
             queue.close();
           }
           if (failed) {
@@ -3519,11 +3835,26 @@ export class VoiceManager {
         return;
       }
       // Anti-repetición: si el contenido se solapa con lo último que dijo, calla.
-      if (spokenReply && this.looksRepeated(session, spokenReply)) {
+      if (spokenReply && this.skipsRepeatedReply(session, query, spokenReply)) {
         this.deps.metrics.counter('karakord_voice_repeat_skips_total');
         this.deps.logger.debug(
           { guildId: session.guildId, text: spokenReply.slice(0, 120) },
           'Respuesta de voz repetida: se descarta',
+        );
+        return;
+      }
+      // Respuesta completa de golpe: no repetir casi literalmente el último audio.
+      if (
+        spokenReply &&
+        !streamingHandled &&
+        !repeatRequested &&
+        session.lastPlaybackText &&
+        isRepeatedVoiceChunk(session.lastPlaybackText, spokenReply)
+      ) {
+        this.deps.metrics.counter('karakord_voice_repeat_skips_total');
+        this.deps.logger.debug(
+          { guildId: session.guildId, chars: spokenReply.length },
+          'Respuesta de voz casi idéntica a la última: se descarta',
         );
         return;
       }
@@ -3544,6 +3875,7 @@ export class VoiceManager {
           speechPlan?.style,
           speechPlan?.speed,
         );
+        if (delivered) chunksPlayed = 1;
         session.timeline.noteBotSpeech(botSpeechStartedAt, Date.now());
       } else if (streamPlayback) {
         const result = await streamPlayback.catch((error: unknown) => {
@@ -3556,6 +3888,7 @@ export class VoiceManager {
         session.timeline.noteBotSpeech(botSpeechStartedAtRef ?? Date.now(), Date.now());
         if (result) {
           delivered = true;
+          chunksPlayed = result.chunksPlayed;
           firstAudioMs = result.firstAudioMs;
           turnLatencyMs = result.firstAudioAt
             ? Math.max(0, result.firstAudioAt - timing.endedAt)
@@ -3612,6 +3945,10 @@ export class VoiceManager {
           streamed: streamingHandled,
           firstAudioMs,
           turnLatencyMs,
+          chunksPlayed,
+          playbackAgeMs: session.lastPlaybackAt
+            ? Date.now() - session.lastPlaybackAt
+            : undefined,
         },
         'El bot respondio por voz',
       );
@@ -3680,6 +4017,140 @@ export class VoiceManager {
       visible.add(channel.id);
     }
     return visible;
+  }
+
+  /**
+   * Llamadas anteriores relevantes para este turno y, si la consulta lo pide,
+   * resultados de búsqueda en llamadas y chats visibles. Solo entra una llamada
+   * cuyos participantes son un subconjunto de los presentes: una conversación
+   * con alguien que no está ahora no se filtra al grupo. Sin consentimiento de
+   * todos los presentes, o sin humanos resolubles, el bloque queda vacío.
+   */
+  private buildCallHistoryContext(
+    session: VoiceSession,
+    humans: readonly GuildMember[],
+    visibleChannelIds: ReadonlySet<string> | undefined,
+    query: string,
+  ): string {
+    if (!visibleChannelIds || humans.length === 0) return '';
+    const social = this.deps.social;
+    if (social && humans.some((member) => !social.canRemember(member.id, session.guildId))) {
+      return '';
+    }
+    const guild = this.deps.client.guilds.cache.get(session.guildId);
+    if (!guild) return '';
+    const present = new Set(humans.map((member) => member.id));
+    const now = Date.now();
+    const timeZone = this.deps.settings.get().participation.quietHours.timezone;
+    const dateOf = (at: number): string => dayKey(new Date(at), timeZone);
+    const channelName = (id: string): string => {
+      const channel = guild.channels.cache.get(id) as { name?: string } | undefined;
+      return channel?.name?.trim() || id;
+    };
+    // Subconjunto, no intersección: si falta uno de los participantes, la
+    // llamada se considera de otra audiencia y no se cita.
+    const allowed = (call: VoiceCallRecord): boolean =>
+      call.id !== session.callId &&
+      call.participants.length > 0 &&
+      call.participants.every((person) => present.has(person.id));
+    const lines: string[] = [];
+
+    const recent = this.deps.memory
+      .listVoiceCalls({ guildId: session.guildId, since: now - 60 * 86_400_000, limit: 20 })
+      .filter((call) => allowed(call) && Boolean(call.summary?.trim()))
+      .sort((a, b) => b.startedAt - a.startedAt)
+      .slice(0, 3);
+    if (recent.length > 0) {
+      lines.push('Llamadas anteriores (contexto privado; no lo leas literal salvo que te lo pidan):');
+      for (const call of recent) {
+        const summary = truncate((call.summary ?? '').replace(/\s+/g, ' ').trim(), 300);
+        if (!summary) continue;
+        lines.push(`- ${dateOf(call.startedAt)} en #${channelName(call.channelId)}: ${summary}`);
+      }
+    }
+
+    if (!looksLikeVoiceLookup(query)) return this.capCallHistoryBlock(lines);
+
+    const searchLines: string[] = [];
+    const voiceHits = this.deps.memory
+      .searchVoiceCalls({
+        guildId: session.guildId,
+        query,
+        since: now - 30 * 86_400_000,
+        limit: 8,
+      })
+      .filter((call) => allowed(call) && Boolean(call.summary?.trim()))
+      .slice(0, 3);
+    for (const call of voiceHits) {
+      const summary = truncate((call.summary ?? '').replace(/\s+/g, ' ').trim(), 300);
+      searchLines.push(`- [llamada ${dateOf(call.startedAt)}] ${summary}`);
+    }
+
+    // Fragmentos de la primera llamada encontrada: lo que de verdad se dijo,
+    // solo si menciona alguna palabra de la consulta.
+    const tokens = callQueryTokens(query);
+    const firstCall = voiceHits[0];
+    if (firstCall && tokens.length > 0) {
+      const fragments = this.deps.memory
+        .listVoiceCallMessages(firstCall.id, 60)
+        .map((entry) => ({
+          entry,
+          text: entry.content.replace(/^\[voz\]\s*/i, '').replace(/\s+/g, ' ').trim(),
+        }))
+        .filter(({ text }) => text.length > 0 && callTextMatches(text, tokens))
+        .slice(-3);
+      for (const { entry, text } of fragments) {
+        const who =
+          entry.role === 'assistant'
+            ? this.deps.settings.get().identity.name
+            : entry.authorName ?? entry.userId;
+        searchLines.push(`- ${who}: ${truncate(text, 180)}`);
+      }
+    }
+
+    // Chats recientes: solo mensajes de texto de canales que todos los
+    // presentes ven. MD, voz y canales privados quedan fuera.
+    let fromChannels = 0;
+    for (const entry of this.deps.memory.searchChannelMessages({
+      query,
+      guildId: session.guildId,
+      since: now - 7 * 86_400_000,
+      limit: 12,
+    }).messages) {
+      if (fromChannels >= 4) break;
+      if (entry.isDm) continue;
+      if ((entry.surface ?? 'text') !== 'text') continue;
+      if (!visibleChannelIds.has(entry.channelId)) continue;
+      const text = entry.content.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const who =
+        entry.role === 'assistant'
+          ? this.deps.settings.get().identity.name
+          : entry.authorName ?? entry.userId;
+      searchLines.push(
+        `- #${channelName(entry.channelId)} · ${dateOf(entry.createdAt)} · ${who}: ${truncate(text, 180)}`,
+      );
+      fromChannels += 1;
+    }
+
+    if (searchLines.length > 0) {
+      lines.push('Resultados de la búsqueda:');
+      lines.push(...searchLines);
+    }
+    return this.capCallHistoryBlock(lines);
+  }
+
+  /** Recorta el bloque por líneas sin partir una a la mitad. */
+  private capCallHistoryBlock(lines: readonly string[]): string {
+    const kept: string[] = [];
+    let size = 0;
+    for (const line of lines) {
+      const extra = line.length + (kept.length > 0 ? 1 : 0);
+      if (size + extra > CALL_HISTORY_MAX_CHARS) break;
+      kept.push(line);
+      size += extra;
+    }
+    return kept.join('\n');
   }
 
   /** Contexto de lo que pasa en otros canales de texto mientras hay llamada. */
@@ -3910,7 +4381,7 @@ export class VoiceManager {
         let outcome: Awaited<ReturnType<AgentToolPort['executeTool']>>;
         try {
           outcome = await this.agent.executeTool(call.name, args, {
-            type: 'after_reply',
+            type: 'voice',
             guildId: event.guildId,
             channelId: event.channelId,
             userId: event.userId,
@@ -4279,14 +4750,27 @@ export class VoiceManager {
         this.resetSilenceTimer(session);
         return;
       }
+      // Romper el silencio no debe repetir lo último que ya dijo el bot.
+      const repeated =
+        this.looksRepeated(session, spoken) ||
+        (session.lastPlaybackText !== undefined &&
+          isRepeatedVoiceChunk(session.lastPlaybackText, spoken));
+      if (repeated) {
+        this.deps.metrics.counter('karakord_voice_repeat_skips_total');
+        this.deps.logger.debug(
+          { guildId: session.guildId, chars: spoken.length },
+          'Silencio no roto: el comentario repetía lo último dicho',
+        );
+        this.resetSilenceTimer(session, VOICE_SILENCE_BREAK_RETRY_MS);
+        return;
+      }
       const startedAt = Date.now();
-      session.lastSpokenText = spoken;
-      session.lastSpokenAt = startedAt;
       const played = await this.speakText(session.guildId, spoken, 'warm', 1.05);
       if (!played) {
         this.resetSilenceTimer(session, VOICE_SILENCE_BREAK_RETRY_MS);
         return;
       }
+      this.noteSpoken(session, spoken);
       spoke = true;
       session.lastSilenceBreakAt = Date.now();
       session.timeline.noteBotSpeech(startedAt, Date.now());

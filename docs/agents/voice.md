@@ -149,6 +149,8 @@ por lotes.
 - La transcripción de un turno no dirigido que llega después de 8 s se guarda
   como contexto pero no se responde; un turno dirigido conserva 45 s de margen.
 
+La cabecera consultable de cada llamada (fecha, participantes, resumen y temas) vive en `voice_calls`; ver [`memory.md`](memory.md#llamadas-de-voz).
+
 ### Memoria del servidor en llamadas
 
 `buildTextChannelsContext` arma, en cada turno, un bloque con lo que pasó fuera
@@ -172,6 +174,48 @@ resolver quedan fuera. También se descartan los hechos de personas sin
 consentimiento de memoria (`canRemember`). Si no hay humanos resolubles, no se
 arma contexto en vez de filtrar a ciegas.
 
+### Llamadas guardadas
+
+Cada llamada deja una cabecera en `voice_calls` (ver
+[`memory.md`](memory.md#llamadas-de-voz)) además de sus transcripciones:
+
+- Al entrar, `join` fija `startedAt` y un id estable
+  (`vc:<guild-id>:<startedAt>`) y crea la fila con los participantes que ya
+  están en el canal y el tema `llamada de voz`. Solo se escribe cuando la
+  conexión llegó a `Ready`: un join fallido o la voz apagada no dejan filas.
+- Cada persona nueva que aparece o habla se añade a `participants` con su
+  nombre visible; las actualizaciones no borran el resumen ni los temas.
+- Cada ~10 turnos, el resumen rodante (`refreshCallSummary`) actualiza
+  `summary`, `topics` y `message_count` en la cabecera, además del episodio.
+- Al salir, `summarizeCall` cierra la fila con `ended_at`, la unión de los
+  participantes registrados y los presentes en ese momento (máximo 50) y el
+  resumen final si hay 6 o más mensajes. El cierre va en `finally`: si el
+  modelo falla o no hay material, la llamada queda cerrada sin resumen, no
+  abierta para siempre.
+
+Las llamadas anteriores entran al prompt en cada turno
+(`buildCallHistoryContext`) solo si todas las personas presentes dieron
+consentimiento (`canRemember`) y sus participantes son un **subconjunto** de
+quienes están ahora: una llamada con alguien que ya no está no se cita a este
+grupo. Se listan hasta 3 llamadas de los últimos 60 días con fecha, canal de
+voz y resumen recortado a 300 caracteres.
+
+Cuando la consulta suena a pregunta sobre el pasado («resumen», «qué
+hablamos», «ayer», «la otra vez», «busca», «te acuerdas», «llamada»;
+`looksLikeVoiceLookup`), se añaden:
+
+- Hasta 3 coincidencias de `searchVoiceCalls` de los últimos 30 días.
+- Hasta 3 fragmentos de la primera coincidencia (`listVoiceCallMessages`, 60
+  mensajes) que mencionen palabras de la consulta; cada línea va como
+  `Autor: texto`.
+- Hasta 4 mensajes de `searchChannelMessages` de los últimos 7 días, solo de
+  canales que todos los presentes ven y con `surface = 'text'`: se descartan
+  MD y voz.
+
+El bloque completo se corta por líneas a 1.800 caracteres. La lista de
+llamadas anteriores se lee en cada turno; la búsqueda acotada solo cuando la
+consulta la pide.
+
 ### Barge-in
 
 - `KARAKORD_VOICE_BARGE_IN=true` permite interrumpir al bot.
@@ -182,6 +226,30 @@ arma contexto en vez de filtrar a ciegas.
   terminar la frase y escuchar después.
 - Al ceder el turno se incrementa `speechEpoch` y se cancela el audio pendiente.
 - `planVoiceFloor()` espera si hay otro hablante o si el bot acaba de hablar.
+
+### Anti-repetición y eco
+
+- **La ventana de eco se ancla al fin de la reproducción**, no a la síntesis.
+  `lastPlaybackText`/`lastPlaybackAt` se actualizan cuando `playResourceAndWait`
+  o `speakFile` terminan; mientras un trozo suena, `playingText` compara el eco
+  en vuelo. `lastSpokenText` queda como respaldo solo si todavía no sonó nada.
+- `isLikelyEcho()` descarta transcripciones y barge-ins que coinciden con lo que
+  el bot acaba de decir en los últimos 2,5 s. Cada descarte suma
+  `karakord_voice_echo_skips_total` y deja un debug con `ageMs` y origen.
+- **Deduplicación de trozos**: `isRepeatedVoiceChunk()` normaliza mayúsculas,
+  diacríticos y puntuación y compara palabras (Jaccard ≥ 0,9). Exige 12+
+  caracteres, así que no bloquea «sí, sí» ni coletillas cortas. Los últimos 2
+  trozos de `recentChunks` filtran la cola en streaming
+  (`karakord_voice_repeated_chunk_skips_total`).
+- Antes de hablar se comprueba `looksRepeated()`: romper el silencio y responder
+  un MD no repiten lo último dicho; si el texto es casi idéntico al último
+  audio completo (`isRepeatedVoiceChunk`), tampoco se reproduce.
+- **Pedir que lo repita manda.** `asksToRepeatQuery()` reconoce «repítelo»,
+  «otra vez», «de nuevo», «no te oí», «no entendí» y similares: ese turno salta
+  `looksRepeated`, se reinicia `recentChunks` para no comparar con la respuesta
+  anterior y se conserva solo la deduplicación interna de trozos de ese turno.
+- `speakText` y `speakStreamed` comparten `speechQueue`: un mismo turno usa uno
+  u otro, nunca ambos, y la cola serializa el audio por guild.
 
 ### Llamadas multi-hablante
 
@@ -213,6 +281,21 @@ arma contexto en vez de filtrar a ciegas.
 - Requiere `humanity.voice.music`; soundboard requiere permiso **Usar soundboard**
   y `humanity.voice.soundboard`.
 - El bot no descarga música de terceros.
+
+### Herramientas en llamada
+
+1. `looksLikeVoiceToolRequest()` detecta pedidos de acción (“escríbeme en
+   privado lo que te dicté”, “mándame el enlace”, “resume lo de ayer”); la charla
+   casual no carga el bucle.
+2. `voiceTools()` ofrece el subconjunto válido en llamada (lecturas, memoria,
+   `send_message`, `request_dm`, medios, encuestas, control de la sesión).
+3. `resolveVoiceTools()` ejecuta cada llamada con un evento `type: 'voice'` y
+   acota a 3 rondas y 1-2 entregas por turno.
+4. Las guardas de retomes no aplican a voz: el turno nace de una persona
+   hablando, no de una iniciativa propia.
+5. **DM explícito:** si el pedido dice “por privado”, “por MD”, “mensaje
+   directo” o “por escrito”, `send_message` manda el MD de verdad y no lo dice en
+   voz alta. Sin esa petición, en 1:1 se conserva el habla en voz alta.
 
 ## Configuración relevante
 

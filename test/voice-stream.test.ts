@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AsyncTextQueue,
   SpeechChunker,
+  isRepeatedVoiceChunk,
   speakIncrementally,
 } from '../src/voice/stream.js';
 import type { TtsResult } from '../src/voice/tts.js';
@@ -190,5 +191,33 @@ describe('speakIncrementally', () => {
     expect(played).toEqual(['bueno']);
     expect(result.chunksFailed).toBe(1);
     expect(result.chunksPlayed).toBe(1);
+  });
+});
+
+describe('isRepeatedVoiceChunk', () => {
+  it('detecta una repetición casi literal', () => {
+    expect(
+      isRepeatedVoiceChunk('La verdad es que no lo sé.', 'la verdad es que no lo se'),
+    ).toBe(true);
+  });
+
+  it('no bloquea coletillas cortas', () => {
+    expect(isRepeatedVoiceChunk('Sí, sí.', 'Sí, sí.')).toBe(false);
+    expect(isRepeatedVoiceChunk('Claro', 'Claro.')).toBe(false);
+  });
+
+  it('no bloquea frases parecidas con contenido distinto', () => {
+    expect(
+      isRepeatedVoiceChunk(
+        'La verdad es que no lo sé.',
+        'La verdad es que no lo sabía.',
+      ),
+    ).toBe(false);
+    expect(
+      isRepeatedVoiceChunk(
+        'Mañana podemos quedar para cenar.',
+        'Mañana podemos quedar para comer.',
+      ),
+    ).toBe(false);
   });
 });

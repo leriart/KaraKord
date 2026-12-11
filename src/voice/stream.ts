@@ -280,20 +280,49 @@ function isSpeakable(text: string): boolean {
   return /[\p{L}\p{N}]/u.test(clean);
 }
 
-export interface IncrementalSpeechOptions {
+/** Palabras normalizadas para comparar repeticiones de voz. */
+function repeatWords(text: string): string[] {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/**
+ * ¿`current` repite casi literalmente un trozo anterior? Compara el conjunto de
+ * palabras (Jaccard) tras normalizar mayúsculas, diacríticos y puntuación.
+ * Exige 12+ caracteres en el trozo nuevo y 0.9 de similitud: así no bloquea
+ * coletillas cortas («sí, sí») ni frases parecidas con contenido distinto.
+ */
+export function isRepeatedVoiceChunk(previous: string, current: string): boolean {
+  const now = repeatWords(current);
+  const before = repeatWords(previous);
+  if (now.join(' ').length < 12 || before.length === 0 || now.length === 0) return false;
+  const previousSet = new Set(before);
+  const currentSet = new Set(now);
+  let common = 0;
+  for (const word of currentSet) if (previousSet.has(word)) common += 1;
+  const union = previousSet.size + currentSet.size - common;
+  return union > 0 && common / union >= 0.9;
+}
+
+export interface IncrementalSpeechOptions<T extends TtsResult = TtsResult> {
   /** Trozos de texto en orden, normalmente desde AsyncTextQueue. */
   chunks: AsyncIterable<string>;
   synthesize: (
     text: string,
     context?: { previousText?: string; nextText?: string },
-  ) => Promise<TtsResult>;
-  play: (audio: TtsResult) => Promise<void>;
+  ) => Promise<T>;
+  play: (audio: T) => Promise<void>;
   /** Se consulta antes de sintetizar y antes de reproducir cada trozo. */
   cancelled?: () => boolean;
   /** Cuantos audios ya sintetizados se guardan por delante de la reproduccion. */
   maxBuffered?: number;
   onSynthesisError?: (error: unknown, text: string) => void;
-  onPlayError?: (error: unknown, audio: TtsResult) => void;
+  onPlayError?: (error: unknown, audio: T) => void;
   onStreamError?: (error: unknown) => void;
 }
 
@@ -312,11 +341,11 @@ export interface IncrementalSpeechResult {
  * Sintetiza y reproduce en pipeline. La sintesis del trozo N+1 ocurre
  * mientras suena el trozo N, asi que no hay una pausa de TTS entre frases.
  */
-export async function speakIncrementally(
-  options: IncrementalSpeechOptions,
+export async function speakIncrementally<T extends TtsResult = TtsResult>(
+  options: IncrementalSpeechOptions<T>,
 ): Promise<IncrementalSpeechResult> {
   const startedAt = Date.now();
-  const buffered: TtsResult[] = [];
+  const buffered: T[] = [];
   const maxBuffered = Math.max(1, options.maxBuffered ?? 2);
   let consumerWaiter: (() => void) | null = null;
   let producerWaiter: (() => void) | null = null;
