@@ -70,4 +70,33 @@ describe('imágenes con Replicate', () => {
       generateCloudImage({ ...target, apiKey: '' }, { prompt: 'x', fetchImpl: fetch }),
     ).rejects.toThrow(/clave de Replicate/);
   });
+
+  it('reintenta por versión cuando el modelo comunitario devuelve 404', async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url);
+      calls.push(href);
+      if (href.endsWith('/models/acme/estilo/predictions') && init?.method === 'POST') {
+        return jsonResponse({ detail: 'not found' }, 404);
+      }
+      if (href.endsWith('/models/acme/estilo')) {
+        return jsonResponse({ latest_version: { id: 'ver-123' } });
+      }
+      if (href.endsWith('/predictions') && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body)).version).toBe('ver-123');
+        return jsonResponse({
+          status: 'succeeded',
+          output: ['data:image/png;base64,' + Buffer.from(PNG).toString('base64')],
+        });
+      }
+      return jsonResponse({ detail: 'no esperado' }, 404);
+    }) as unknown as typeof fetch;
+
+    const result = await generateCloudImage(
+      { ...target, model: 'acme/estilo' },
+      { prompt: 'x', fetchImpl, timeoutMs: 5_000 },
+    );
+    expect(result.mime).toBe('image/png');
+    expect(calls.some((c) => c.endsWith('/v1/predictions'))).toBe(true);
+  });
 });

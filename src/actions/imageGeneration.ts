@@ -9,6 +9,7 @@ import {
   generateCloudImage,
   imageApiStyleFor,
   imageStyleAcceptsReferences,
+  pickImageModel,
   sniffImageMime,
   type CloudImageTarget,
 } from './imageProviders.js';
@@ -573,8 +574,17 @@ export class ImageGenerationService {
     const acceptedReferences = imageStyleAcceptsReferences(style, target.model, target.providerId)
       ? references
       : [];
+    // El modelo se elige por el tipo de petición, no solo por el panel.
+    const picked = pickImageModel(target.providerId, prompt, target.model);
+    const effective = picked === target.model ? target : { ...target, model: picked };
+    if (picked !== target.model) {
+      this.deps.logger.info(
+        { providerId: target.providerId, model: picked },
+        'Modelo de imagen elegido por el tipo de petición',
+      );
+    }
     try {
-      const result = await generateCloudImage(target, {
+      const result = await generateCloudImage(effective, {
         prompt,
         timeoutMs: config.timeoutMs,
         ...(acceptedReferences.length > 0 ? { references: acceptedReferences } : {}),
@@ -583,7 +593,7 @@ export class ImageGenerationService {
       return {
         data: { bytes: result.data, contentType: result.mime },
         model: result.model,
-        providerId: target.providerId,
+        providerId: effective.providerId,
       };
     } catch (error) {
       const retryable = error instanceof ImageProviderError && error.retryable;

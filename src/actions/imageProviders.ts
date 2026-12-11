@@ -103,6 +103,26 @@ export function imageApiStyleFor(providerId: string, _model: string): ImageApiSt
  * petición. `/images/generations` no las admite (las ediciones van por
  * `/images/edits` multipart), Imagen tampoco y Gemini/OpenRouter sí.
  */
+const NSFW_RE =
+  /(?:^|\b)(nsfw|desnud[oa]?|tetas|pechos|culo|nalgas|pene|vagina|sexo|sexual|erotic[oa]?|sensual|lencer[ií]a|bikini|ropa interior|hentai|lewd|explicit|topless|nude)(?:\b|$)/i;
+const ANIME_RE =
+  /(?:^|\b)(anime|manga|ilustraci[oó]n|chibi|waifu|dibujo|cel.?shad|caricatura|kawaii)(?:\b|$)/i;
+
+/**
+ * En Replicate, cada tarea tiene su mejor modelo:
+ * - anime/ilustración: Anything V4 (estética anime, admite NSFW)
+ * - NSFW fotorrealista: Realistic Vision 5.1
+ * - todo lo demás: el modelo configurado (FLUX 1.1 Pro por defecto)
+ * En otros proveedores se respeta el modelo del panel.
+ */
+export function pickImageModel(providerId: string, prompt: string, configuredModel: string): string {
+  if (providerId.trim().toLowerCase() !== 'replicate') return configuredModel;
+  const text = String(prompt || '');
+  if (ANIME_RE.test(text)) return 'cjwbw/anything-v4.0';
+  if (NSFW_RE.test(text)) return 'lucataco/realistic-vision-v5.1';
+  return configuredModel;
+}
+
 export function imageStyleAcceptsReferences(
   style: ImageApiStyle,
   model = '',
@@ -275,12 +295,28 @@ async function generateReplicateImage(
     ...(match ? { width: Number(match[1]), height: Number(match[2]) } : {}),
   };
 
-  const created = await fetchImpl(`${base}/models/${model}/predictions`, {
-    method: 'POST',
-    headers: { ...headers, prefer: 'wait' },
-    body: JSON.stringify({ input }),
-    signal,
-  });
+  const create = (url: string, body: Record<string, unknown>) =>
+    fetchImpl(url, {
+      method: 'POST',
+      headers: { ...headers, prefer: 'wait' },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+  // Los modelos oficiales aceptan /models/{owner}/{name}/predictions; los de
+  // la comunidad suelen exigir la version concreta en /predictions.
+  const explicit = model.includes(':') ? model.split(':') : null;
+  let created = explicit
+    ? await create(`${base}/predictions`, { version: explicit[1], input })
+    : await create(`${base}/models/${model}/predictions`, { input });
+
+  if (created.status === 404 && !explicit) {
+    const infoRes = await fetchImpl(`${base}/models/${model}`, { headers, signal });
+    const info = infoRes.ok ? ((await infoRes.json()) as Record<string, unknown>) : {};
+    const version = firstString(asRecord(info.latest_version).id);
+    if (version) created = await create(`${base}/predictions`, { version, input });
+  }
+
   if (!created.ok) {
     const detail = sanitize(await readErrorBody(created), target.apiKey);
     throw new ImageProviderError(
