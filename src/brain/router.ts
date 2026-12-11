@@ -1,9 +1,11 @@
 import type { AppConfig } from '../config.js';
+import { logger } from '../logger.js';
 import type { SecretStore } from '../security/secrets.js';
 import type { SettingsService } from '../settings/service.js';
 import { sha256 } from '../util/text.js';
 import { AnthropicBrain } from './anthropic.js';
 import { CopilotBrain } from './copilot.js';
+import { FallbackBrain } from './fallback.js';
 import { OpenClawBrain } from './openclaw.js';
 import { resolveConnection, type BrainRole, type ResolvedConnection } from './roles.js';
 import type { Brain, BrainReply, ChatRequest } from './types.js';
@@ -21,6 +23,8 @@ export type { BrainRole };
  */
 export class BrainRouter implements Brain {
   private current: { fingerprint: string; brain: Brain } | null = null;
+  /** Proveedor de la última resolución, para aplicar sus reglas a cada petición. */
+  private activeProviderId = '';
 
   constructor(
     private readonly settings: SettingsService,
@@ -30,14 +34,67 @@ export class BrainRouter implements Brain {
   ) {}
 
   private resolve(): Brain {
-    const connection = resolveConnection(this.settings.get(), this.role);
+    const settings = this.settings.get();
+    const connection = resolveConnection(settings, this.role);
     const apiKey = this.apiKeyFor(connection);
-    const fingerprint = this.fingerprint(connection, apiKey);
+    // Un rol con proveedor propio conserva la conexion heredada (DeepSeek)
+    // como respaldo: si el proveedor falla, Neisa sigue contestando.
+    const fallback = connection.source === 'role' ? this.fallbackConnection(settings) : null;
+    const fallbackKey = fallback ? this.apiKeyFor(fallback) : undefined;
+    const fingerprint =
+      this.fingerprint(connection, apiKey) +
+      (fallback ? `|fallback:${this.fingerprint(fallback, fallbackKey)}` : '');
     if (this.current?.fingerprint === fingerprint) return this.current.brain;
 
-    const brain = this.build(connection, apiKey);
+    const primary = this.build(connection, apiKey);
+    const brain =
+      fallback && !sameTarget(connection, fallback)
+        ? new FallbackBrain(primary, this.build(fallback, fallbackKey), this.role)
+        : primary;
+    logger.debug(
+      {
+        role: this.role,
+        provider: connection.providerId || connection.api,
+        model: connection.model,
+        source: connection.source,
+        ...(fallback && !sameTarget(connection, fallback)
+          ? { fallbackProvider: fallback.providerId || fallback.api, fallbackModel: fallback.model }
+          : {}),
+      },
+      'Cerebro resuelto',
+    );
     this.current = { fingerprint, brain };
+    this.activeProviderId = connection.providerId;
     return brain;
+  }
+
+  /**
+   * Reglas que dependen del proveedor y del turno, no solo del cliente:
+   * Kimi Code rechaza cualquier `temperature` distinta de 1, y el respondedor
+   * manda la suya en cada petición, así que hay que corregirla aquí.
+   */
+  private withProviderRules(request: ChatRequest): ChatRequest {
+    if (this.activeProviderId !== 'kimi-code') return request;
+    if (request.temperature === 1) return request;
+    return { ...request, temperature: 1 };
+  }
+
+  /**
+   * Conexion heredada (la de `AI_*` o `judgeAi`) para usar como respaldo: se
+   * resuelve el mismo rol con la asignacion vacia.
+   */
+  private fallbackConnection(
+    settings: ReturnType<SettingsService['get']>,
+  ): ResolvedConnection {
+    const cleared = {
+      ...settings,
+      connections: {
+        ...settings.connections,
+        roles: { ...settings.connections.roles, [this.role]: { provider: '', model: '' } },
+      },
+    };
+    // El modelo de respaldo puede no estar asignado a un rol propio.
+    return resolveConnection(cleared as ReturnType<SettingsService['get']>, this.role);
   }
 
   private apiKeyFor(connection: ResolvedConnection): string | undefined {
@@ -69,7 +126,7 @@ export class BrainRouter implements Brain {
   }
 
   private build(connection: ResolvedConnection, apiKey: string | undefined): Brain {
-    const params = connection.params;
+    const params = this.providerParams(connection);
 
     if (connection.api === 'anthropic') {
       return new AnthropicBrain({
@@ -140,12 +197,36 @@ export class BrainRouter implements Brain {
       stop: params.stop,
       seed: params.seed,
       maxTokens: params.maxTokens,
+      ...(this.reasoningEffortFor(connection)
+        ? { reasoningEffort: this.reasoningEffortFor(connection) }
+        : {}),
       openclawHeaders: false,
       sessionHeader: false,
       requireToken: false,
       healthPath: base.endsWith('/v1') ? '/models' : '/v1/models',
       providerName: 'openai-compatible',
     });
+  }
+
+  /**
+   * Algunos proveedores rechazan los parámetros generales del dashboard:
+   * Kimi Code exige temperature=1 y top_p=0.95 exactos. Se ajusta por
+   * proveedor sin tocar la configuración compartida del resto de roles.
+   */
+  private providerParams(connection: ResolvedConnection): ResolvedConnection['params'] {
+    if (connection.providerId !== 'kimi-code') return connection.params;
+    return {
+      ...connection.params,
+      temperature: 1,
+      topP: 0.95,
+      frequencyPenalty: 0,
+      presencePenalty: 0,
+    };
+  }
+
+  /** Los modelos de Kimi Code razonan antes de escribir; en chat basta «low». */
+  private reasoningEffortFor(connection: ResolvedConnection): 'low' | 'high' | 'max' | undefined {
+    return connection.providerId === 'kimi-code' ? 'low' : undefined;
   }
 
   private safeSecret(name: string): string | undefined {
@@ -168,11 +249,13 @@ export class BrainRouter implements Brain {
   }
 
   async chat(request: ChatRequest): Promise<BrainReply> {
-    return this.resolve().chat(request);
+    const brain = this.resolve();
+    return brain.chat(this.withProviderRules(request));
   }
 
   async stream(request: ChatRequest, onToken: (token: string) => void): Promise<BrainReply> {
-    return this.resolve().stream(request, onToken);
+    const brain = this.resolve();
+    return brain.stream(this.withProviderRules(request), onToken);
   }
 
   async health(): Promise<boolean> {
@@ -182,4 +265,13 @@ export class BrainRouter implements Brain {
   invalidate(): void {
     this.current = null;
   }
+}
+
+/** true si dos conexiones apuntan al mismo endpoint y modelo (no habría respaldo real). */
+function sameTarget(a: ResolvedConnection, b: ResolvedConnection): boolean {
+  return (
+    a.api === b.api &&
+    a.baseUrl.replace(/\/+$/, '') === b.baseUrl.replace(/\/+$/, '') &&
+    a.model === b.model
+  );
 }

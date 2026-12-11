@@ -53,8 +53,9 @@ export const MODEL_PROVIDERS: ModelProvider[] = [
   { id: 'cerebras', name: 'Cerebras', api: 'openai-compatible', baseUrl: 'https://api.cerebras.ai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://cloud.cerebras.ai' },
   { id: 'perplexity', name: 'Perplexity', api: 'openai-compatible', baseUrl: 'https://api.perplexity.ai', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://www.perplexity.ai/settings/api', notes: 'Sonar sigue aceptando Chat Completions; la Agent API nueva usa presets de esfuerzo en /v1.' },
   { id: 'cohere', name: 'Cohere', api: 'openai-compatible', baseUrl: 'https://api.cohere.ai/compatibility/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://dashboard.cohere.com/api-keys' },
-  { id: 'moonshot', name: 'Moonshot / Kimi', api: 'openai-compatible', baseUrl: 'https://api.moonshot.ai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://platform.moonshot.ai/console/api-keys' },
-  { id: 'minimax', name: 'MiniMax', api: 'openai-compatible', baseUrl: 'https://api.minimax.io/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://platform.minimax.io/user-center/basic-information/interface-key' },
+  { id: 'moonshot', name: 'Moonshot / Kimi (API Platform)', api: 'openai-compatible', baseUrl: 'https://api.moonshot.ai/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://platform.moonshot.ai/console/api-keys', notes: 'Pay-as-you-go. No acepta claves de la suscripción Kimi Code.' },
+  { id: 'kimi-code', name: 'Kimi Code (suscripción)', api: 'openai-compatible', baseUrl: 'https://api.kimi.ai/coding/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://www.kimi.ai/code/console', notes: 'API de la suscripción Kimi Code (kimi.com/code), no la API Platform. Claves en kimi.ai/code/console. Exige temperature=1 y top_p=0.95 exactos; el uso va contra la cuota del plan. Fuera de Asia usa api.kimi.ai/coding/v1.' },
+  { id: 'minimax', name: 'MiniMax', api: 'openai-compatible', baseUrl: 'https://api.minimax.io/v1', auth: 'apiKey', kinds: ['chat', 'image'], docsUrl: 'https://platform.minimax.io/user-center/basic-information/interface-key', notes: 'Chat OpenAI-compatible (M3.1-Flash es el más barato con visión y herramientas). Imagen por /v1/images/generations (H3-Image), compatible con OpenAI.' },
   { id: 'zhipu', name: 'Z.ai / Zhipu (GLM)', api: 'openai-compatible', baseUrl: 'https://api.z.ai/api/paas/v4', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://docs.z.ai/guides/overview/quick-start', notes: 'Endpoint internacional de Z.ai; en China usa https://open.bigmodel.cn/api/paas/v4.' },
   { id: 'alibaba', name: 'Alibaba Cloud (Qwen / DashScope)', api: 'openai-compatible', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://www.alibabacloud.com/help/en/model-studio/get-api-key' },
   { id: 'nvidia', name: 'NVIDIA NIM', api: 'openai-compatible', baseUrl: 'https://integrate.api.nvidia.com/v1', auth: 'apiKey', kinds: ['chat'], docsUrl: 'https://build.nvidia.com' },
@@ -186,15 +187,25 @@ export const MODEL_CATALOG: ModelInfo[] = [
   { id: 'command-a-vision-07-2025', name: 'Command A Vision', provider: 'cohere', kind: 'chat', context: 128_000, maxOutput: 8_000, vision: true, reasoning: false, tools: false, pricing: { inputPerMTok: 2.5, outputPerMTok: 10 } },
   { id: 'command-a-03-2025', name: 'Command A', provider: 'cohere', kind: 'chat', context: 256_000, maxOutput: 8_000, vision: false, reasoning: false, tools: true, pricing: { inputPerMTok: 2.5, outputPerMTok: 10 } },
 
-  // Moonshot / Kimi
-  { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', provider: 'moonshot', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
-  { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed', provider: 'moonshot', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 4, outputPerMTok: 20 } },
+  // Kimi Code (suscripción kimi.com/code)
+  { id: 'k3.1-pro', name: 'Kimi K3.1 Pro (Code)', provider: 'kimi-code', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: true, reasoning: true, tools: true, notes: 'Flagship de la suscripción; 1M de contexto en planes superiores. Consume 1x de cuota.' },
+  { id: 'k3', name: 'Kimi K3 (Code)', provider: 'kimi-code', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: true, reasoning: true, tools: true, notes: 'Se retira el 2026-12-18: usa k3.1-pro.' },
+  { id: 'k3-256k', name: 'Kimi K3 256K (Code)', provider: 'kimi-code', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: true, reasoning: true, tools: true, notes: 'Consume ~la mitad de cuota que k3. Se retira el 2026-12-18.' },
+  { id: 'kimi-for-coding', name: 'Kimi K2.8 Preview (Code)', provider: 'kimi-code', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, notes: '1M de contexto; el más rápido de los disponibles en planes básicos.' },
+  { id: 'kimi-for-coding-highspeed', name: 'Kimi K2.7 Code Highspeed', provider: 'kimi-code', kind: 'chat', context: 262_144, maxOutput: 262_144, vision: true, reasoning: false, tools: true, notes: 'Requiere plan Allegretto/Pro.' },
+  { id: 'k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed (Code)', provider: 'kimi-code', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, notes: '2x de cuota; requiere plan Allegretto/Pro.' },
+
+  // Moonshot / Kimi (API Platform, pay-as-you-go)
+  { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro (API)', provider: 'moonshot', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 2, outputPerMTok: 10 } },
+  { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed (API)', provider: 'moonshot', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 4, outputPerMTok: 20 } },
   { id: 'kimi-k3', name: 'Kimi K3', provider: 'moonshot', kind: 'chat', context: 1_048_576, maxOutput: 1_048_576, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 3, outputPerMTok: 15 } },
 
   // MiniMax
   { id: 'MiniMax-M4', name: 'MiniMax-M4', provider: 'minimax', kind: 'chat', context: 1_000_000, maxOutput: 262_144, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.8, outputPerMTok: 3.1 } },
-  { id: 'MiniMax-M3.1-Flash', name: 'MiniMax-M3.1-Flash', provider: 'minimax', kind: 'chat', context: 1_000_000, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 } },
+  { id: 'MiniMax-M3.1-Flash', name: 'MiniMax-M3.1-Flash', provider: 'minimax', kind: 'chat', context: 1_000_000, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.15, outputPerMTok: 0.6 }, notes: 'El más barato de MiniMax con visión y herramientas; 1M de contexto.' },
   { id: 'MiniMax-M3', name: 'MiniMax-M3', provider: 'minimax', kind: 'chat', context: 1_000_000, maxOutput: 524_288, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 0.3, outputPerMTok: 1.2 } },
+  { id: 'MiniMax-H3-Image', name: 'MiniMax H3 Image', provider: 'minimax', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Texto a imagen compatible con /v1/images/generations; hasta 10 por petición y 4K. El servidor puede tardar hasta 600 s.' },
+  { id: 'MiniMax-H3-Image-Highspeed', name: 'MiniMax H3 Image Highspeed', provider: 'minimax', kind: 'image', context: 0, maxOutput: 0, vision: true, reasoning: false, tools: false, notes: 'Variante rápida de MiniMax H3 Image, mismos parámetros y límites.' },
 
   // Z.ai / Zhipu (GLM)
   { id: 'glm-5.4', name: 'GLM-5.4', provider: 'zhipu', kind: 'chat', context: 1_000_000, maxOutput: 131_072, vision: true, reasoning: true, tools: true, pricing: { inputPerMTok: 1.4, outputPerMTok: 4.4 } },

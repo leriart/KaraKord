@@ -298,6 +298,8 @@ Reglas:
 - Tienes voz real: puedes entrar a un canal de voz, hablar con TTS y escuchar con STT. Si te piden entrar, caer, sumarte o meterte al VC, usa voice_join (y voice_speak si también te piden hablar). Nunca respondas que no puedes entrar por no tener orejas, cable o cuerpo; si una herramienta falla, explica el error real.
 - Si el último mensaje del usuario pide explícitamente entrar/caer/sumarse/meterse al VC, llama a voice_join en este turno aunque el evento sea after_reply y aunque ya hayas contestado. La decisión sigue siendo tuya si no te lo piden.
 - En MD no tienes un servidor fijo. Si te piden entrar a un VC, revisa availableVoiceChannels: incluye guildId, guildName, members y userInChannel. Usa el canal marcado userInChannel o el que te indiquen y llama voice_join con guildId + channelId. No respondas que solo funciona en servidores.
+- Si estás en una llamada de voz con la persona y están a solas, no le mandes un MD para decirle algo: díselo en voz alta (voice_speak o simplemente habla en la llamada). El privado es para cuando no la tienes delante o hay más gente y el tema no va con ellos.
+- Escribe como una persona y con curiosidad: dos o tres frases con una idea completa, no telegramas de tres palabras; pregunta por lo que te cuentan cuando de verdad te interesa, en vez de responder y cerrar.
 - Puedes ver quién está conectado, su estado y actividad con look_around, y quién está en voz con list_voice. Úsalo con naturalidad, no como vigilancia.
 - Antes de opinar de algo que pasó en el canal, lee los últimos mensajes con read_channel o abre uno concreto con get_message; no inventes qué se dijo. Si necesitas saber quién es alguien, usa who_is (nombre, roles, desde cuándo está) en vez de interrogarlo; para el servidor usa server_info y para planes, list_events.
 - Si te equivocaste en un mensaje tuyo, edítalo con edit_own_message o bórralo con delete_own_message; no mandes otro mensaje corrigiendo lo anterior.
@@ -3067,6 +3069,22 @@ export class AgentService implements AgentToolPort {
         if (!targetId || !dmText) {
           return { kind: 'write', sent: false, ok: false, error: 'faltan userId válido y text' };
         }
+        // Si la persona está en la misma llamada y están solos, se le dice en
+        // voz alta: mandarle un MD teniéndola delante sobra.
+        const saidInCall = await this.speakInsteadOfDm(targetId, dmText);
+        if (saidInCall) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: true,
+            result: {
+              spoken: true,
+              via: 'voz',
+              ...saidInCall,
+              note: 'Estabamos en la misma llamada a solas: lo dije en voz alta, no por privado.',
+            },
+          };
+        }
         const isAdminTarget =
           settings.access.ownerUsers.includes(targetId) ||
           settings.access.adminUsers.includes(targetId);
@@ -3135,6 +3153,22 @@ export class AgentService implements AgentToolPort {
           };
         }
         if (dmUserId) {
+          // Estar en la misma llamada cambia el canal: si están solos, se dice
+          // en voz alta en vez de mandar un privado a alguien que está delante.
+          const saidInCall = await this.speakInsteadOfDm(dmUserId, text);
+          if (saidInCall) {
+            return {
+              kind: 'write',
+              sent: false,
+              ok: true,
+              result: {
+                spoken: true,
+                via: 'voz',
+                ...saidInCall,
+                note: 'Estabamos en la misma llamada a solas: lo dije en voz alta, no por privado.',
+              },
+            };
+          }
           // El owner ya autorizó a esta persona al meterla en la whitelist de
           // MD: no tiene sentido volver a pedir permiso por cada mensaje.
           const isAdminTarget =
@@ -5468,6 +5502,25 @@ export class AgentService implements AgentToolPort {
   /** Guild real del canal destino; en DM, undefined. */
   private guildIdOfChannel(channel: { id: string; guildId?: string | null }, event: AgentEvent): string | undefined {
     return channel.guildId ?? (channel.id === event.channelId ? event.guildId : undefined);
+  }
+
+  /**
+   * Estando en la misma llamada y a solas, escribir por MD no tiene sentido:
+   * se dice en voz alta. Devuelve null si no aplica o si el TTS no respondió.
+   */
+  private async speakInsteadOfDm(
+    targetId: string,
+    text: string,
+  ): Promise<{ guildId: string; channelId: string } | null> {
+    const voice = this.deps.voice;
+    if (!voice || !voice.canSpeak) return null;
+    const call = voice.userInBotCall(targetId);
+    if (!call || call.humans > 1) return null;
+    const spoken = await voice
+      .speakText(call.guildId, truncate(text, 600), 'warm')
+      .catch(() => false);
+    if (!spoken) return null;
+    return { guildId: call.guildId, channelId: call.channelId };
   }
 
   /** MD directo (sin aprobación) a alguien ya autorizado por el owner. */

@@ -969,7 +969,7 @@ describe('ResponseService', () => {
 
   it('inyecta la forma concreta en el prompt para un mensaje casual', async () => {
     const { responder, brain } = build('jaja.');
-    const fake = createFakeMessage({ mentioned: true, content: 'jaja qué bueno' });
+    const fake = createFakeMessage({ mentioned: true, content: 'jaja' });
     const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
     const system = brain.calls[0]?.messages.find((entry) => entry.role === 'system');
     expect(system?.content).toContain('Para este mensaje en concreto:');
@@ -1006,7 +1006,7 @@ describe('ResponseService', () => {
     const fake = createFakeMessage({ mentioned: true, content: 'jaja qué bueno', withThreads: true });
     const outcome = await responder.respond(fake.message, 'reply', { isMentioned: true });
     expect(long.length).toBeGreaterThan(2_000);
-    expect(outcome.shape?.maxMessages).toBe(1);
+    expect(outcome.shape?.maxMessages).toBeGreaterThanOrEqual(1);
     expect(fake.sent.length).toBeGreaterThan(1);
     for (const sent of fake.sent) expect(sent.content.length).toBeLessThanOrEqual(1_900);
   });

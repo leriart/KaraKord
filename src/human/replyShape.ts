@@ -69,20 +69,21 @@ const REGISTER_ORDER: ReplyRegister[] = ['one_liner', 'short', 'medium', 'long']
 
 /** Tope de longitud por registro. Para one_liner y short también es el espejo máximo. */
 const TARGET_BY_REGISTER: Record<ReplyRegister, number> = {
-  one_liner: 60,
-  short: 160,
-  medium: 380,
-  long: 800,
+  one_liner: 110,
+  short: 320,
+  medium: 650,
+  long: 1_100,
 };
 
-const LONG_TARGET_CHARS = 800;
+const LONG_TARGET_CHARS = 1_100;
 const MIN_TARGET_CHARS = 50;
 const MAX_CHARS_FACTOR = 1.5;
 
 // Espejo del registro.
-const MIRROR_FACTOR = 1.6;
-const MEDIUM_FACTOR = 0.9;
-const MEDIUM_MIN_CHARS = 200;
+// Espejo ampliado: una persona escribe más que el mensaje que recibe.
+const MIRROR_FACTOR = 2.2;
+const MEDIUM_FACTOR = 1.1;
+const MEDIUM_MIN_CHARS = 260;
 
 // Ajustes dinámicos.
 const OVERTALK_PRESSURE = 0.5;
@@ -108,7 +109,7 @@ const DEEP_LENGTH = 220;
 const DEEP_REASONING_LENGTH = 120;
 const DEEP_QUESTION_MARKS = 2;
 const CASUAL_MAX_LENGTH = 80;
-const ONE_LINER_MAX_LENGTH = 25;
+const ONE_LINER_MAX_LENGTH = 12;
 const MAX_NOTES = 5;
 
 const INTERROGATIVE_START =
@@ -259,8 +260,8 @@ function buildGuidance(
   } else if (register === 'short') {
     text =
       maxMessages > 1
-        ? 'Responde breve: una o dos frases, y si hace falta sepáralo en dos mensajes cortos. No expliques de más.'
-        : 'Responde breve: una o dos frases en un solo mensaje. No expliques de más.';
+        ? 'Responde como en una charla real: dos o tres frases con una idea completa, y si hace falta sepáralo en dos mensajes. Comenta, opina o añade un detalle; nada de telegramas de tres palabras.'
+        : 'Responde como en una charla real: dos o tres frases con una idea completa, en un solo mensaje. Comenta, opina o añade un detalle concreto; evita el estilo telegráfico y el relleno.';
   } else if (register === 'medium') {
     text =
       'La pregunta es de fondo: desarrolla una idea central en un solo mensaje de uno o dos párrafos. ' +

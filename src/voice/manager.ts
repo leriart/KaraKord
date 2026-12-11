@@ -284,6 +284,8 @@ interface VoiceSession {
   bargePartial: Map<string, string>;
   /** Inicio de energía de voz por hablante cuando no hay STT parcial. */
   bargeVoice: Map<string, number>;
+  /** RMS máximo observado en el turno de cada hablante (filtra ruido y eco). */
+  bargeLevel: Map<string, number>;
   /** Nombres vistos en el VC, incluso después de que alguien se salga. */
   knownNames: Map<string, { names: string[]; seenAt: number }>;
 }
@@ -426,6 +428,7 @@ export class VoiceManager {
       dmExpectations: new Map(),
       bargePartial: new Map(),
       bargeVoice: new Map(),
+      bargeLevel: new Map(),
       knownNames: new Map(),
     };
     this.sessions.set(guild.id, session);
@@ -675,6 +678,26 @@ export class VoiceManager {
   }
 
   /**
+   * Si el bot y esta persona están en la misma llamada, devuelve dónde y
+   * cuántos humanos hay. Sirve para preferir la voz al MD cuando están solos.
+   */
+  userInBotCall(userId: string): { guildId: string; channelId: string; humans: number } | null {
+    for (const session of this.sessions.values()) {
+      if (session.destroyed) continue;
+      const guild = this.deps.client.guilds.cache.get(session.guildId);
+      if (!guild) continue;
+      const state = guild.voiceStates.cache.get(userId);
+      if (!state || state.channelId !== session.channelId) continue;
+      return {
+        guildId: session.guildId,
+        channelId: session.channelId,
+        humans: this.presentHumans(session, guild).length,
+      };
+    }
+    return null;
+  }
+
+  /**
    * Permite que el agente decida cuándo escuchar. Al desactivarlo, el bot sigue
    * conectado y puede hablar o reproducir audio, pero no transcribe ni responde
    * a lo que dicen los humanos.
@@ -692,6 +715,7 @@ export class VoiceManager {
       session.bargeTimers.clear();
       session.bargePartial.clear();
       session.bargeVoice.clear();
+      session.bargeLevel.clear();
       session.turnEpoch += 1;
     } else {
       this.resetSilenceTimer(session);
@@ -1573,6 +1597,12 @@ export class VoiceManager {
       }
       accumulator.add(chunk);
       liveStt?.write(chunk);
+      // Nivel máximo del turno: sirve para descartar barge-in nacido de ruido
+      // o del eco del propio bot (Scribe Live inventa palabras en silencio).
+      {
+        const level = computeRms(chunk);
+        if (level > (session.bargeLevel.get(userId) ?? 0)) session.bargeLevel.set(userId, level);
+      }
       // Sin STT en streaming no hay parciales para confirmar barge-in. La
       // energía sostenida del micrófono sirve como respaldo razonable.
       if (
@@ -1614,39 +1644,46 @@ export class VoiceManager {
   private confirmBargeIn(session: VoiceSession, userId: string, partial: string): boolean {
     if (session.player.state.status !== AudioPlayerStatus.Playing) return false;
     const clean = partial.replace(/\s+/g, ' ').trim();
-    // "No", "oye", "espera" ya son una interrupción; los ruidos y muletillas no.
-    const energyStart = session.bargeVoice.get(userId);
-    const energySubstantive =
-      energyStart !== undefined && Date.now() - energyStart >= 1_000;
-    const ackOnly =
-      /^(?:sí|si|no|ok|okay|ya|claro|dale|ajá|aja|mmm|entiendo|exacto|cierto|bueno)\b/i.test(
-        clean,
-      );
+    const voiceSettings = this.deps.settings.get().voice;
+    // Sin energía real en el micrófono no hay interrupción. Scribe Live inventa
+    // palabras cortas sobre silencio ("¡Ah!", "Largo. Largo.") y eso cortaba a
+    // Neisa a media frase.
+    const level = session.bargeLevel.get(userId) ?? 0;
+    if (level < voiceSettings.minRms) return false;
     const strongInterrupt =
       /^(?:no,?\s+(?:espera|para|así no|eso no)|oye|espera|para|alto|un momento|déjame|dejame|escucha)\b/i.test(
         clean,
       );
+    const ackOnly =
+      /^(?:sí|si|no|ok|okay|ya|claro|dale|ajá|aja|mmm|entiendo|exacto|cierto|bueno)\b/i.test(clean);
     if (ackOnly && !strongInterrupt) return false;
+    // Una interrupción de verdad necesita al menos dos palabras con cuerpo
+    // (>=3 letras) o tres palabras: "Zack-", "¡Ah!" o "Largo. Largo." no valen.
+    const words = clean
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter((word) => word.length >= 3);
+    const distinct = new Set(words);
     const substantive =
-      (clean.length >= 4 &&
-        !/^(?:eh|uh|ah|oh|hm|hmm|mmm|aja|ajam|jaja(?:ja)*)$/i.test(clean)) ||
-      strongInterrupt ||
-      (clean.length === 0 && energySubstantive);
+      strongInterrupt || (distinct.size >= 2 && clean.length >= 10) || words.length >= 3;
+    if (!substantive) return false;
     const echo = isLikelyEcho(
       clean,
       session.lastSpokenText,
       Date.now() - (session.lastSpokenAt ?? 0),
     );
-    if (!substantive || echo) return false;
+    if (echo) return false;
     session.bargeTimers.get(userId) && clearTimeout(session.bargeTimers.get(userId));
     session.bargeTimers.delete(userId);
     this.deps.logger.debug(
-      { guildId: session.guildId, userId, partial: clean.slice(0, 80) },
+      { guildId: session.guildId, userId, partial: clean.slice(0, 80), level: Number(level.toFixed(4)) },
       'Barge-in confirmado: el bot se calla',
     );
     session.speechEpoch += 1;
     session.turnEpoch += 1;
     session.bargeVoice.delete(userId);
+    session.bargeLevel.delete(userId);
     session.player.stop(true);
     this.deps.metrics.counter('karakord_voice_barge_in_total');
     return true;
@@ -1922,6 +1959,7 @@ export class VoiceManager {
       guildId: session.guildId,
       guildName: guild?.name,
       isDM: false,
+      isOwner: this.deps.settings.get().access.ownerUsers.includes(userId),
       isMentioned: true,
       replyToBot: false,
       history,
@@ -2606,12 +2644,14 @@ export class VoiceManager {
       // Sin consentimiento no se recuperan ni se inyectan recuerdos personales.
       // La audiencia de una llamada es quien está presente: solo entran canales
       // de texto que TODOS los presentes pueden ver.
+      // La audiencia real de la llamada decide qué contexto privado puede entrar.
+      const humansInCall = guild ? this.presentHumans(session, guild) : [];
       const visibleChannelIds =
         canRemember && guild
           ? this.textChannelsVisibleToPresentHumans(
               session,
               guild,
-              this.presentHumans(session, guild),
+              humansInCall,
             )
           : undefined;
       const recall = canRemember
@@ -2727,6 +2767,37 @@ export class VoiceManager {
               .map((fact) => '- ' + fact.text.replace(/^\[kara:[^\]]+\]\s*/i, ''))
               .join('\n')
           : undefined;
+      // Contexto de MD de quienes están en la llamada. A solas es memoria
+      // normal; en grupo es privado y solo sirve para no contradecirse ni
+      // preguntar lo que ya sabe: nunca debe leerse en voz alta.
+      const dmBridgeContext = (() => {
+        if (!canRemember) return undefined;
+        const botId = this.deps.client.user?.id;
+        const others = humansInCall
+          .filter((member) => member.id !== botId)
+          .slice(0, 5)
+          .map((member) => ({
+            id: member.id,
+            name: member.displayName ?? member.user?.username ?? member.id,
+          }));
+        const targets = others.length > 0 ? others : [{ id: userId, name: authorName }];
+        const blocks: string[] = [];
+        for (const person of targets) {
+          const entries = this.deps.memory.recentDmMessages(person.id, 4);
+          if (entries.length === 0) continue;
+          const lines = entries.map((entry) => {
+            const who = entry.role === 'assistant' ? runtime.identity.name : person.name;
+            return `${who}: ${truncate(entry.content.replace(/\s+/g, ' ').trim(), 180)}`;
+          });
+          blocks.push(`[${person.name}]\n${lines.join('\n')}`);
+        }
+        if (blocks.length === 0) return undefined;
+        const scope =
+          targets.length > 1
+            ? 'Lo que estas personas hablaron conmigo por privado. Es privado y en la llamada hay más gente: úsalo solo para no contradecirme ni preguntar lo que ya sé, y NUNCA lo digas en voz alta.'
+            : 'Lo que hablamos por privado hace poco.';
+        return truncate(`${scope}\n${blocks.join('\n')}`, 1_800);
+      })();
       const messages = buildDiscordMessages({
         authorId: userId,
         authorName,
@@ -2737,6 +2808,7 @@ export class VoiceManager {
         guildName: guild?.name,
         guildDescription: guild?.description ?? undefined,
         isDM: false,
+        isOwner: this.deps.settings.get().access.ownerUsers.includes(userId),
         isMentioned: true,
         replyToBot: false,
         history,
@@ -2744,6 +2816,7 @@ export class VoiceManager {
         situation,
         guildContext,
         recallContext: recall.context,
+        privateContext: dmBridgeContext,
         authorStyle,
         authorContext,
         personalContext,
@@ -3968,9 +4041,11 @@ export class VoiceManager {
     try {
       const result = await (this.deps.judgeBrain ?? this.deps.brain).chat({
         sessionKey: `karakord:voice-judge:${session.guildId}:${session.channelId}`,
-        maxTokens: 80,
+        // El modelo razona antes de emitir el JSON: con 80 tokens la respuesta
+        // llegaba vacía o cortada y el jurado "fallaba" en cada turno.
+        maxTokens: 700,
         temperature: 0.3,
-        timeoutMs: 2_500,
+        timeoutMs: 4_000,
         maxRetries: 0,
         messages: [{ role: 'system', content: prompt }],
       });

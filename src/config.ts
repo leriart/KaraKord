@@ -156,6 +156,7 @@ export const envSchema = z.object({
   KARAKORD_TTS_ELEVENLABS_API_KEY: z.string().optional(),
   KARAKORD_TTS_ELEVENLABS_VOICE_ID: z.string().optional(),
   KARAKORD_TTS_ELEVENLABS_MODEL: z.string().default('eleven_multilingual_v2'),
+  KARAKORD_TTS_PITCH_SEMITONES: z.coerce.number().min(-12).max(12).default(0),
   KARAKORD_TTS_ELEVENLABS_STABILITY: z.coerce.number().min(0).max(1).default(0.55),
   KARAKORD_TTS_ELEVENLABS_SIMILARITY: z.coerce.number().min(0).max(1).default(0.9),
   KARAKORD_TTS_ELEVENLABS_STYLE: z.coerce.number().min(0).max(1).default(0.35),
@@ -346,6 +347,8 @@ export interface TtsConfig {
   readonly elevenLabsOptimize?: number;
   readonly elevenLabsSpeed?: number;
   readonly elevenLabsLanguage?: string;
+  /** Desplazamiento de tono en semitonos aplicado tras sintetizar (0 = sin cambio). */
+  readonly pitchSemitones?: number;
   readonly edgePitch: string;
   readonly edgeRate: string;
   readonly httpUrl?: string;
@@ -779,6 +782,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       elevenLabsOptimize: raw.KARAKORD_TTS_ELEVENLABS_OPTIMIZE,
       elevenLabsSpeed: raw.KARAKORD_TTS_ELEVENLABS_SPEED,
       elevenLabsLanguage: raw.KARAKORD_TTS_ELEVENLABS_LANGUAGE,
+      pitchSemitones: raw.KARAKORD_TTS_PITCH_SEMITONES,
       edgePitch: raw.KARAKORD_TTS_EDGE_PITCH,
       edgeRate: raw.KARAKORD_TTS_EDGE_RATE,
       httpUrl: raw.KARAKORD_TTS_HTTP_URL,

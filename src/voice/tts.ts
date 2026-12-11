@@ -57,7 +57,7 @@ interface EdgeProsody {
   volume: string;
 }
 
-const TTS_PIPELINE_VERSION = '20';
+const TTS_PIPELINE_VERSION = '21';
 const OGG_MAGIC = Buffer.from('OggS');
 const RIFF_MAGIC = Buffer.from('RIFF');
 /** Supertonic no acepta velocidades menores a 0.7. */
@@ -100,7 +100,7 @@ export class TtsService {
       config.provider === 'elevenlabs' ? config.elevenLabsVoiceId ?? voice : voice;
     const edgeProsody = resolveEdgeProsody(config, script, options);
     const key = sha256(
-      `${TTS_PIPELINE_VERSION}|${config.provider}|${voiceIdentity}|${options.speed ?? ''}|${config.httpUrl ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.piperModel ?? ''}|${config.piperSpeaker ?? ''}|${config.piperBin ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.elevenLabsLanguage ?? ''}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
+      `${TTS_PIPELINE_VERSION}|${config.provider}|${voiceIdentity}|${options.speed ?? ''}|${config.httpUrl ?? ''}|${config.httpModel}|${config.abacusStyle ?? ''}|${config.piperModel ?? ''}|${config.piperSpeaker ?? ''}|${config.piperBin ?? ''}|${config.elevenLabsModel}|${config.elevenLabsStability ?? ''}|${config.elevenLabsSimilarity ?? ''}|${config.elevenLabsStyle ?? ''}|${config.elevenLabsSpeakerBoost ?? ''}|${config.elevenLabsOptimize ?? ''}|${config.elevenLabsSpeed ?? ''}|${config.elevenLabsLanguage ?? ''}|${config.pitchSemitones ?? 0}|${config.supertonicUrl}|${config.supertonicVoice}|${config.supertonicLang}|${config.supertonicSpeed}|${edgeProsody.rate}|${edgeProsody.pitch}|${edgeProsody.volume}|${options.style ?? ''}|${options.previousText ?? ''}|${options.nextText ?? ''}|${clean}`,
     );
     const target = join(this.cacheDir, `${key}.ogg`);
     const metaPath = join(this.cacheDir, `${key}.json`);
@@ -157,7 +157,14 @@ export class TtsService {
           throw new Error(`Proveedor TTS desconocido: ${config.provider}`);
       }
 
-      if (format === 'ogg' && audio.subarray(0, 4).equals(OGG_MAGIC)) {
+      const pitch = config.pitchSemitones ?? 0;
+      // El desplazamiento de tono se aplica siempre con el mismo filtro para que
+      // la voz suene igual en llamada, en nota de voz y en cualquier audio.
+      const pitchFilter =
+        pitch !== 0
+          ? `rubberband=pitch=${pitchFactor(pitch).toFixed(5)}:pitchq=quality`
+          : undefined;
+      if (format === 'ogg' && audio.subarray(0, 4).equals(OGG_MAGIC) && !pitchFilter) {
         await writeFile(outputPath, audio);
       } else {
         const inputPath = join(tempDir, `input.${format}`);
@@ -165,10 +172,11 @@ export class TtsService {
         // Supertonic sintetiza cada frase por separado y su nivel puede variar
         // varios dB entre frases. Nivelamos por RMS antes de Opus para que la
         // voz no suba y baje a mitad de una respuesta.
-        const filters =
+        const leveled =
           config.provider === 'supertonic'
             ? await this.supertonicFilters(inputPath, config)
             : undefined;
+        const filters = [leveled, pitchFilter].filter(Boolean).join(',') || undefined;
         const convertArgs = [
           '-y',
           '-i',
@@ -292,10 +300,11 @@ export class TtsService {
     const voiceId = config.elevenLabsVoiceId ?? voice;
     // /stream empieza a devolver audio antes de terminar la síntesis: menos
     // latencia percibida en llamadas aunque aquí se espere el buffer completo.
-    // Eleven v3 no admite optimize_streaming_latency: la API rechaza la
-    // petición entera con 400 unsupported_model.
+    // `optimize_streaming_latency` solo existe en la familia v2 (flash, turbo,
+    // multilingual). v3, v3 Conversational, v4 y v4 Turbo rechazan la petición
+    // entera con 400 unsupported_model, así que se manda solo cuando aplica.
     const params = new URLSearchParams({ output_format: 'opus_48000_64' });
-    if (!/^eleven_v3/i.test(config.elevenLabsModel)) {
+    if (supportsStreamingLatency(config.elevenLabsModel)) {
       params.set('optimize_streaming_latency', String(config.elevenLabsOptimize ?? 3));
     }
     const response = await this.fetchImpl(
@@ -573,6 +582,20 @@ function validEdgeValue(value: string, unit: '%' | 'Hz', fallback: string): stri
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
+}
+
+/**
+ * Solo la familia v2 (flash, turbo v2.5 y multilingual v2) acepta
+ * `optimize_streaming_latency`. v3, v3 Conversational, v4 y v4 Turbo lo
+ * rechazan con 400 unsupported_model.
+ */
+function supportsStreamingLatency(model: string): boolean {
+  return /^eleven_(flash_v2_5|turbo_v2_5|multilingual_v2)$/i.test(model.trim());
+}
+
+/** Factor multiplicativo de tono para un desplazamiento en semitonos. */
+function pitchFactor(semitones: number): number {
+  return Math.pow(2, semitones / 12);
 }
 
 /** Ajusta estabilidad, estilo y velocidad de ElevenLabs al tono del turno. */

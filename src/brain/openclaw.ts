@@ -27,6 +27,11 @@ export interface OpenClawBrainOptions {
   stop?: string[];
   seed?: number;
   maxTokens?: number;
+  /**
+   * Esfuerzo de razonamiento para modelos que lo admiten (Kimi k3.x, MiniMax).
+   * Se envía como `reasoning_effort`; si no se indica, no se manda el campo.
+   */
+  reasoningEffort?: 'low' | 'high' | 'max';
   maxConcurrent?: number;
   fetchImpl?: typeof fetch;
   streamEnabled?: boolean;
@@ -180,6 +185,7 @@ export class OpenClawBrain implements Brain {
   private readonly healthPath: string;
   private readonly providerName: string;
   private readonly temperature?: number;
+  private readonly reasoningEffort?: 'low' | 'high' | 'max';
   private readonly topP?: number;
   private readonly frequencyPenalty?: number;
   private readonly presencePenalty?: number;
@@ -207,6 +213,7 @@ export class OpenClawBrain implements Brain {
     this.healthPath = options.healthPath ?? '/health';
     this.providerName = options.providerName ?? 'openclaw';
     this.temperature = options.temperature;
+    this.reasoningEffort = options.reasoningEffort;
     this.topP = options.topP;
     this.frequencyPenalty = options.frequencyPenalty;
     this.presencePenalty = options.presencePenalty;
@@ -473,6 +480,7 @@ export class OpenClawBrain implements Brain {
           ...((request.temperature ?? this.temperature) !== undefined
             ? { temperature: request.temperature ?? this.temperature }
             : {}),
+          ...(this.reasoningEffort ? { reasoning_effort: this.reasoningEffort } : {}),
           ...(this.topP !== undefined ? { top_p: this.topP } : {}),
           ...(this.frequencyPenalty !== undefined
             ? { frequency_penalty: this.frequencyPenalty }

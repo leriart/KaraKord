@@ -575,6 +575,7 @@ export class ResponseService {
       guildName: message.inGuild() ? message.guild?.name : undefined,
       guildDescription: message.inGuild() ? message.guild?.description ?? undefined : undefined,
       isDM,
+      isOwner: settings.access.ownerUsers.includes(authorId),
       isMentioned: mentionsBot,
       replyToBot: options.replyToBot ?? Boolean(message.reference?.messageId),
       addressedToOthers,
