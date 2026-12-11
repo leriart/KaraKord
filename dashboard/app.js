@@ -1412,7 +1412,7 @@ async function renderOverview(main) {
       <div class="card"><div class="label">Decisiones</div><div class="value">${totalDecisions}</div><div class="sub">desde el arranque</div></div>
       <div class="card"><div class="label">Nombre</div><div class="value">${esc(data.identity?.name ?? state.identityName ?? 'Bot')}</div><div class="sub">${esc(data.identity?.nickname ?? 'sin apodo')}</div></div>
       <div class="card"><div class="label">Discord</div><div class="value">${discord.connected ? 'Online' : 'Offline'}</div><div class="sub">${serverCount} servidor(es) · ${esc(discord.user?.username ?? 'sin sesión')}</div></div>
-      <div class="card"><div class="label">Modelo</div><div class="value" style="font-size:18px">${esc(ai.model ?? '—')}</div><div class="sub">${esc(ai.provider ?? '')}${ai.apiKeyConfigured ? ' · key ok' : ' · sin key'}</div></div>
+      <div class="card"><div class="label">Modelo</div><div class="value" style="font-size:18px">${esc((data.primary?.model ?? ai.model) || '—')}</div><div class="sub">${esc((data.primary?.provider ?? ai.provider) || '')}${(data.primary?.apiKeyConfigured ?? ai.apiKeyConfigured) ? ' · key ok' : ' · sin key'}</div></div>
       <div class="card"><div class="label">Voz</div><div class="value">${(data.voice ?? []).length}</div><div class="sub">${(data.voice ?? []).length ? 'canal(es) conectado(s)' : 'en silencio'}</div></div>
     </div>
 

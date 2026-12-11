@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import type { Brain } from '../brain/types.js';
 import type { CopilotNetOptions } from '../brain/copilot.js';
+import { resolveConnection } from '../brain/roles.js';
 import { BrainRouter } from '../brain/router.js';
 import { buildDiscordMessages } from '../brain/context.js';
 import { MODEL_CATALOG, MODEL_PROVIDERS } from '../brain/catalog.js';
@@ -129,8 +130,17 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     (provider === 'openclaw' && Boolean(deps.config.karakord.gatewayToken));
   const connectionsView = (): Record<string, unknown> => {
     const settings = deps.settings.get();
+    const primary = resolveConnection(settings, 'reply');
     return {
       useSeparateJudge: settings.connections.useSeparateJudge,
+      // Lo que responde de verdad, ya resuelto por rol: la tarjeta del panel
+      // no debe seguir enseñando la conexión heredada si el rol la sustituye.
+      primary: {
+        provider: primary.providerId || settings.connections.ai.provider,
+        model: primary.model,
+        source: primary.source,
+        apiKeyConfigured: apiKeyConfigured(primary.secretName, primary.providerId || settings.connections.ai.provider),
+      },
       ai: {
         ...settings.connections.ai,
         apiKeyConfigured: apiKeyConfigured('ai.apiKey', settings.connections.ai.provider),
