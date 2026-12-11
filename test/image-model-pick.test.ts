@@ -14,8 +14,8 @@ describe('elección del mejor modelo de imagen', () => {
       'lucataco/realistic-vision-v5.1',
     );
   });
-  it('el anime manda aunque sea NSFW', () => {
-    expect(pickImageModel('replicate', 'anime nsfw', base)).toBe('cjwbw/anything-v4.0');
+  it('usa Proteus para anime NSFW', () => {
+    expect(pickImageModel('replicate', 'anime nsfw', base)).toBe('datacte/proteus-v0.3');
   });
   it('usa FLUX 2 Max cuando piden máxima calidad', () => {
     expect(pickImageModel('replicate', 'retrato hiperrealista 4k', base)).toBe(

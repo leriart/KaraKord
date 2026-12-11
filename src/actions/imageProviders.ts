@@ -120,6 +120,7 @@ const QUALITY_RE =
 export function pickImageModel(providerId: string, prompt: string, configuredModel: string): string {
   if (providerId.trim().toLowerCase() !== 'replicate') return configuredModel;
   const text = String(prompt || '');
+  if (ANIME_RE.test(text) && NSFW_RE.test(text)) return 'datacte/proteus-v0.3';
   if (ANIME_RE.test(text)) return 'cjwbw/anything-v4.0';
   if (NSFW_RE.test(text)) return 'lucataco/realistic-vision-v5.1';
   // Si piden máxima calidad, FLUX 2 Max; si no, el modelo configurado (FLUX 3.1).
@@ -273,6 +274,9 @@ async function generatePollinationsImage(
  * de la comunidad permiten contenido adulto; el filtro depende del modelo
  * elegido, no de la API.
  */
+/** Modelos que aceptan `disable_safety_checker` en su input. */
+const SAFETY_TOGGLE_MODELS = new Set(['datacte/proteus-v0.3']);
+
 /** Cache de versión por modelo: la versión no cambia entre peticiones. */
 const replicaVersionCache = new Map<string, string>();
 
@@ -301,6 +305,11 @@ async function generateReplicateImage(
     num_outputs: 1,
     ...(match ? { width: Number(match[1]), height: Number(match[2]) } : {}),
   };
+  // Modelos con interruptor de seguridad propio: se desactiva solo cuando la
+  // petición es NSFW; si no, se deja el filtro del modelo.
+  if (SAFETY_TOGGLE_MODELS.has(model) && NSFW_RE.test(request.prompt)) {
+    input.disable_safety_checker = true;
+  }
 
   // Resolver la version antes de crear evita un POST que responde 404 y
   // consume el cupo de creacion (Replicate limita a 1 por rafaga).
