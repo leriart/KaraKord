@@ -435,7 +435,7 @@ async function main(): Promise<void> {
           deliveries: record.deliveries ?? [],
         })),
         requesterIsAdmin: isAdmin(settings.get().access, userId),
-        dms: memory.recentBotDms(since, 6).reverse(),
+        dms: memory.recentBotDms(since, 50).reverse(),
         actions: social
           .initiativesSince(since)
           .filter((entry) => entry.kind.startsWith('agent.'))

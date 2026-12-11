@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { repeatedDmReason, unansweredDmReason } from '../src/util/repeat.js';
+import { alreadyIntroducedReason, repeatedDmReason, unansweredDmReason } from '../src/util/repeat.js';
 
 const now = Date.UTC(2026, 11, 11, 16, 37, 22);
 
@@ -47,5 +47,27 @@ describe('no insistir a quien no respondió', () => {
   });
   it('permite escribir pasadas 24 horas', () => {
     expect(unansweredDmReason([{ role: 'assistant', createdAt: now - 30 * hour }], now)).toBeNull();
+  });
+});
+
+describe('no volver a presentarse', () => {
+  const hour = 3_600_000;
+  const intro = 'Hola Mili, soy Neisa, la bot de Leri. ¿Cómo estás hoy?';
+  it('bloquea otra presentación aunque el último mensaje del bot sea distinto', () => {
+    const transcript = [
+      { role: 'assistant', content: intro, createdAt: now - 5 * hour },
+      { role: 'user', content: 'Hola', createdAt: now - 5 * hour + 1000 },
+      { role: 'assistant', content: 'Descansa y come algo antes de dormir.', createdAt: now - 4 * hour },
+    ];
+    const again = 'Hola Mili, soy Neisa. Lerit me habló de ti y me presento yo primero.';
+    expect(alreadyIntroducedReason(transcript, again, now)).toContain('ya te presentaste');
+  });
+  it('deja pasar un mensaje que no es presentación', () => {
+    const transcript = [{ role: 'assistant', content: intro, createdAt: now - hour }];
+    expect(alreadyIntroducedReason(transcript, '¿Pudiste dormir algo?', now)).toBeNull();
+  });
+  it('deja presentarse si nunca lo hizo', () => {
+    const transcript = [{ role: 'assistant', content: 'Qué bueno verte por aquí.', createdAt: now - hour }];
+    expect(alreadyIntroducedReason(transcript, "Hola, soy Neisa.", now)).toBeNull();
   });
 });

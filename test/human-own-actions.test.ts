@@ -68,3 +68,20 @@ describe('acciones propias recientes', () => {
     expect(text).not.toContain('viejo');
   });
 });
+
+describe('cupo de MD por persona', () => {
+  it('una charla larga con alguien no tapa el MD enviado a otra persona', () => {
+    const dms = [
+      { recipient: 'mili', content: 'Hola Mili, soy Neisa', createdAt: NOW - 90 * 60_000 },
+      ...Array.from({ length: 10 }, (_, index) => ({
+        recipient: 'diego',
+        content: `charla ${index}`,
+        createdAt: NOW - (60 - index) * 60_000,
+      })),
+    ];
+    const text = describeOwnActions({ now: NOW, requesterIsAdmin: true, dms, actions: [] });
+    expect(text).toContain('MD a mili');
+    expect(text).toContain('Hola Mili, soy Neisa');
+    expect((text.match(/MD a diego/g) ?? []).length).toBeLessThanOrEqual(2);
+  });
+});

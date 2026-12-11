@@ -55,3 +55,27 @@ export function unansweredDmReason(
     ? null
     : 'ya le escribiste por MD y todavía no te responde; espera su respuesta antes de insistir';
 }
+
+/**
+ * Motivo para no volver a presentarse por MD con alguien a quien el bot ya se
+ * presentó (en cualquier mensaje reciente, no solo en el último), o null.
+ * `transcript` va en orden cronológico.
+ */
+export function alreadyIntroducedReason(
+  transcript: Array<{ role: string; content?: string | null; createdAt: number }>,
+  text: string,
+  now = Date.now(),
+  windowMs = 7 * 24 * 3_600_000,
+): string | null {
+  const intro = /\b(?:soy|me llamo)\s+neisa\b|\bme presento\b/i;
+  if (!intro.test(normalize(text)) && !intro.test(text)) return null;
+  const previous = transcript.find(
+    (message) =>
+      message.role === 'assistant' &&
+      now - message.createdAt < windowMs &&
+      (intro.test(message.content ?? '') || intro.test(normalize(message.content ?? ''))),
+  );
+  return previous
+    ? 'ya te presentaste con esta persona por MD; no vuelvas a presentarte ni a saludar como si fuera la primera vez'
+    : null;
+}

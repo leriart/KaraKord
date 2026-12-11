@@ -46,7 +46,7 @@ import { detectStyle } from '../voice/prosody.js';
 import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
-import { repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
+import { alreadyIntroducedReason, repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
 import { truncate } from '../util/text.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
@@ -5577,6 +5577,12 @@ export class AgentService implements AgentToolPort {
       const recent = this.deps.memory.dmTranscript(conversation.channelId, 12);
       const lastBot = [...recent].reverse().find((message) => message.role === 'assistant');
       if (!lastBot) return null;
+      // Ya se presentó antes: otra presentación suena a bot que no recuerda.
+      const introduced = alreadyIntroducedReason(
+        this.deps.memory.dmTranscript(conversation.channelId, 200),
+        text,
+      );
+      if (introduced) return introduced;
       // Una persona no le escribe dos veces a alguien que aún no le contestó.
       if (!exemptUnanswered) {
         const unanswered = unansweredDmReason(recent);

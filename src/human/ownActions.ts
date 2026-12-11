@@ -47,9 +47,19 @@ function ago(createdAt: number, now: number): string {
 export function describeOwnActions(input: OwnActionsInput): string {
   if (!input.requesterIsAdmin) return '';
   const lines: string[] = [];
-  for (const dm of input.dms.slice(0, 6)) {
-    const who = dm.recipient ? `a ${dm.recipient}` : 'a alguien';
-    lines.push(`- MD ${who} ${ago(dm.createdAt, input.now)}: «${truncate(dm.content, 140)}»`);
+  // Un cupo por persona: si no, una charla larga con alguien tapa los MD que el
+  // bot mandó a los demás y acaba negando algo que sí hizo.
+  const perRecipient = new Map<string, OwnDm[]>();
+  for (const dm of [...input.dms].sort((a, b) => b.createdAt - a.createdAt)) {
+    const key = dm.recipient ?? 'alguien';
+    const list = perRecipient.get(key) ?? [];
+    if (list.length < 2) list.push(dm);
+    perRecipient.set(key, list);
+  }
+  for (const [recipient, list] of [...perRecipient].slice(0, 8)) {
+    for (const dm of list.reverse()) {
+      lines.push(`- MD a ${recipient} ${ago(dm.createdAt, input.now)}: «${truncate(dm.content, 140)}»`);
+    }
   }
   const done = input.actions
     .filter((entry) => entry.status === 'sent' || entry.status === 'ok')
