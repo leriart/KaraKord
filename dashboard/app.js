@@ -2826,7 +2826,7 @@ async function renderDms(main) {
       <h2>Mensajes directos</h2>
       <p class="hint">Supervisión de solo lectura. Política actual: <strong>${esc(data.dmPolicy ?? '—')}</strong>. Puedes autorizar a una persona o quitarle el permiso sin salir de aquí.</p>
       <form data-form="dm-allow" class="inline" style="margin-bottom:12px">
-        <label class="field"><span>Autorizar MD por ID de usuario</span><input name="userId" inputmode="numeric" pattern="\d{10,25}" placeholder="ID de usuario de Discord" required /></label>
+        <label class="field"><span>Autorizar MD por ID de usuario</span><input name="userId" inputmode="numeric" pattern="[0-9]{10,25}" title="Solo números, entre 10 y 25 dígitos" placeholder="ID de usuario de Discord" required /></label>
         <button class="btn small primary" type="submit">Permitir MD</button>
       </form>
       ${unapproved.length ? `<div class="notice warn">Hay ${unapproved.length} conversación(es) con personas que ya no tienen permiso de DM. Revisa que nada raro haya pasado.</div>` : ''}
@@ -3799,7 +3799,14 @@ app.addEventListener('click', async (event) => {
       return;
     }
     if (action === 'add-guild' || action === 'add-dm-user' || action === 'add-admin-user') {
-      const path = action === 'add-guild' ? 'access.guildWhitelist' : action === 'add-dm-user' ? 'access.dmWhitelist' : 'access.adminUsers';
+      if (action === 'add-dm-user') {
+        // Endpoint propio: valida el ID, deduplica y aplica al instante.
+        await api('/api/dms/allow', { method: 'POST', body: { userId: id } });
+        flash('Permiso de MD activado.');
+        await loadTab();
+        return;
+      }
+      const path = action === 'add-guild' ? 'access.guildWhitelist' : 'access.adminUsers';
       const field = document.querySelector(`[data-path="${path}"]`);
       if (!field) return;
       const current = field.value.split('\n').map((line) => line.trim()).filter(Boolean);

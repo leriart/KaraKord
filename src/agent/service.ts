@@ -48,6 +48,7 @@ import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { alreadyIntroducedReason, repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
 import { truncate } from '../util/text.js';
+import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isDmAllowed } from '../security/access.js';
@@ -452,6 +453,25 @@ export function shouldRunConversationCheck(
   },
 ): FollowUpDecision {
   return decideFollowUp({ history, trigger: 'conversation_check', ...options });
+}
+
+/** Convierte las URL de archivos reenviados en adjuntos guardables. */
+function filesToAttachments(files: string[]): MessageAttachment[] {
+  return files.slice(0, 8).map((url) => {
+    const clean = url.split('?')[0] ?? url;
+    const name = clean.split('/').pop() || 'archivo';
+    const ext = (name.split('.').pop() ?? '').toLowerCase();
+    const kind: MessageAttachment['kind'] = /^(png|jpe?g|webp)$/.test(ext)
+      ? 'image'
+      : ext === 'gif'
+        ? 'gif'
+        : /^(mp4|mov|webm|mkv)$/.test(ext)
+          ? 'video'
+          : /^(ogg|mp3|wav|m4a|opus)$/.test(ext)
+            ? 'audio'
+            : 'file';
+    return { kind, url, name };
+  });
 }
 
 export class AgentService implements AgentToolPort {
@@ -4009,6 +4029,19 @@ export class AgentService implements AgentToolPort {
           if (!user) return { kind: 'read', value: { error: 'no encontré a esa persona' } };
           const sent = await user.send({ ...(note ? { content: note } : {}), files });
           if (knownImageId) await this.markImageDelivered(knownImageId, `dm:${recipient}`);
+          // Antes el reenvío por MD no dejaba rastro y después el bot negaba
+          // haberlo mandado. Ahora queda en el hilo de MD con sus archivos.
+          try {
+            this.deps.memory.ensureDmChannel(sent.channelId, user.username);
+          } catch {
+            // el canal MD se registra igual al guardar el mensaje
+          }
+          await this.recordDelivered(
+            { id: sent.channelId },
+            sent.id,
+            `[Reenvié ${files.length} archivo(s) por MD a ${user.username}${note ? `: ${truncate(note, 120)}` : ''}]`,
+            filesToAttachments(files),
+          );
           return {
             kind: 'write',
             sent: true,
@@ -4026,6 +4059,7 @@ export class AgentService implements AgentToolPort {
           target,
           sent.id,
           `[Reenvié ${files.length} archivo(s)${note ? `: ${truncate(note, 120)}` : ''}]`,
+          filesToAttachments(files),
         );
         if (target.id !== event.channelId) {
           await this.confirmDelivery(event, {
@@ -5681,6 +5715,7 @@ export class AgentService implements AgentToolPort {
     channel: { id: string },
     messageId: string,
     content: string,
+    attachments?: MessageAttachment[],
   ): Promise<void> {
     try {
       const guildId = (channel as { guildId?: string | null }).guildId ?? undefined;
@@ -5693,6 +5728,7 @@ export class AgentService implements AgentToolPort {
         role: 'assistant',
         content,
         isDm: !guildId,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
       });
     } catch (error) {
       this.deps.logger.debug({ err: error }, 'No se pudo registrar la entrega');

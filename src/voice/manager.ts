@@ -951,10 +951,22 @@ export class VoiceManager {
         'MD puenteado a la llamada de voz',
       );
       notified += 1;
-      // Solo un MD esperado se anuncia en voz. Los autorizados sin aviso
-      // quedan como contexto de la llamada, sin leer contenido privado.
-      if (!expected) continue;
-      void this.respondToDirectMessage(session, { ...input, expected }).catch((error: unknown) =>
+      // Un MD esperado siempre se atiende en voz. Sin aviso previo también se
+      // atiende si lo manda un owner/admin o si la persona está a solas con el
+      // bot en la llamada; con más gente solo entra como contexto, sin leer
+      // contenido privado.
+      const privileged =
+        access.ownerUsers.includes(input.userId) || access.adminUsers.includes(input.userId);
+      let humansInChannel = 0;
+      for (const voiceState of guild?.voiceStates.cache.values() ?? []) {
+        if (voiceState.channelId !== session.channelId) continue;
+        if (voiceState.id === this.deps.client.user?.id) continue;
+        const member = voiceState.member ?? guild?.members.cache.get(voiceState.id);
+        if (!member?.user?.bot) humansInChannel += 1;
+      }
+      const answerInVoice = expected || privileged || humansInChannel <= 1;
+      if (!answerInVoice) continue;
+      void this.respondToDirectMessage(session, { ...input, expected, trusted: privileged || authorizedByOwner }).catch((error: unknown) =>
         this.deps.logger.debug(
           { err: error, guildId: session.guildId, userId: input.userId },
           'No se pudo responder el MD en voz',
@@ -987,7 +999,15 @@ export class VoiceManager {
    */
   private async respondToDirectMessage(
     session: VoiceSession,
-    input: { userId: string; authorName?: string; content: string; at?: number; expected: boolean },
+    input: {
+      userId: string;
+      authorName?: string;
+      content: string;
+      at?: number;
+      expected: boolean;
+      /** Autorizado por el owner (admin, whitelist o dmPolicy abierta). */
+      trusted?: boolean;
+    },
   ): Promise<void> {
     if (!this.deps.settings.get().voice.dmAnnounce) return;
     if (!session.listening || !this.canSpeak || session.destroyed) return;
@@ -1038,7 +1058,7 @@ export class VoiceManager {
       maxDirectMessages: panoramaDirectMessages(humans, 4),
       maxChars: 1_600,
     });
-    const canQuoteContent = input.expected && humans <= 1;
+    const canQuoteContent = (input.expected || input.trusted === true) && humans <= 1;
     const prompt = [
       `Eres ${this.deps.settings.get().identity.name}, en una llamada de voz con ${humans} persona(s).`,
       canQuoteContent
@@ -1050,7 +1070,9 @@ export class VoiceManager {
       humans > 1
         ? 'Hay mas de una persona en la llamada: el contenido privado no se comparte en voz alta bajo ninguna circunstancia.'
         : 'Estan a solas: puedes responder con naturalidad a lo que te escribio.',
-      input.expected ? 'La persona habia avisado que te lo mandaba por privado.' : '',
+      input.expected
+        ? 'La persona habia avisado que te lo mandaba por privado.'
+        : 'No avisó antes: si está pidiendo algo o esperando respuesta, contéstale en voz como lo harías por mensaje.',
       panorama,
       profile ? `Perfil de ${authorName}: intereses ${profile.interests.join(', ') || 'sin datos'}.` : '',
       relationship ? `Relacion: calidez ${relationship.warmth.toFixed(2)}, familiaridad ${relationship.familiarity.toFixed(2)}.` : '',
