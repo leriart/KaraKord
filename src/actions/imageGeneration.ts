@@ -9,6 +9,7 @@ import {
   generateCloudImage,
   imageApiStyleFor,
   imageStyleAcceptsReferences,
+  looksNsfw,
   pickImageModel,
   sniffImageMime,
   type CloudImageTarget,
@@ -121,6 +122,11 @@ export interface ImageGenerationDeps {
   resolveCloudTarget?: () => CloudImageTarget | null;
   /** Reloj inyectable (tests); por defecto, `Date.now`. */
   now?: () => number;
+  /**
+   * Quién puede pedir contenido adulto. Si falta, se niega: solo el dueño del
+   * servidor y las personas que él autorice pueden pedirlo.
+   */
+  isNsfwAuthorized?: (userId: string, guildId?: string) => boolean;
 }
 
 /**
@@ -478,6 +484,12 @@ export class ImageGenerationService {
     const prompt = input.prompt.replace(/\s+/g, ' ').trim().slice(0, 1_200);
     if (!prompt) throw new Error('falta el prompt');
     this.assertPromptAllowed(prompt);
+    // Contenido adulto: solo el dueño y quien él autorice.
+    if (looksNsfw(prompt) && !this.deps.isNsfwAuthorized?.(input.userId, input.guildId)) {
+      throw new Error(
+        'contenido NSFW: solo el dueño del servidor o una persona autorizada puede pedirlo',
+      );
+    }
     // Con el backend local habilitado no depende de Abacus ni de su API key;
     // un destino de nube elegido tampoco usa la configuración clásica.
     if (!config.localEnabled && !config.apiKey && !cloudTarget) {

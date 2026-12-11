@@ -684,3 +684,49 @@ describe('imágenes de referencia', () => {
     expect(await service.listReferenceImages()).toHaveLength(0);
   });
 });
+
+describe('ImageGenerationService · contenido adulto', () => {
+  it('bloquea NSFW si quien pide no está autorizado', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: () => ({
+        providerId: 'openai',
+        baseUrl: 'https://x.example/v1',
+        apiKey: 'k',
+        model: 'm',
+      }),
+      isNsfwAuthorized: () => false,
+    });
+    await expect(
+      service.generate({ prompt: 'mujer desnuda con lenceria', channelId: 'c1', userId: 'u1' }),
+    ).rejects.toThrow(/NSFW/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('deja pasar NSFW a quien está autorizado', async () => {
+    const outputDir = await tempDir();
+    const { fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: () => ({
+        providerId: 'openai',
+        baseUrl: 'https://x.example/v1',
+        apiKey: 'k',
+        model: 'm',
+      }),
+      isNsfwAuthorized: () => true,
+    });
+    const result = await service.generate({
+      prompt: 'mujer desnuda con lenceria',
+      channelId: 'c1',
+      userId: 'owner',
+    });
+    expect(result.id).toBeTruthy();
+  });
+});

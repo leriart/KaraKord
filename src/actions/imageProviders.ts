@@ -117,6 +117,11 @@ const QUALITY_RE =
  * - todo lo demás: el modelo configurado (FLUX 1.1 Pro por defecto)
  * En otros proveedores se respeta el modelo del panel.
  */
+/** ¿La petición es de contenido adulto? Se usa para el control de acceso. */
+export function looksNsfw(text: string): boolean {
+  return NSFW_RE.test(String(text || ''));
+}
+
 export function pickImageModel(providerId: string, prompt: string, configuredModel: string): string {
   if (providerId.trim().toLowerCase() !== 'replicate') return configuredModel;
   const text = String(prompt || '');

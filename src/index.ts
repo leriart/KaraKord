@@ -158,6 +158,12 @@ async function main(): Promise<void> {
         logger,
         onBusyChange: (busy, label) => imageHooks.onBusyChange?.(busy, label),
         onJobSettled: (job) => imageHooks.onJobSettled?.(job),
+        isNsfwAuthorized: (userId, guildId) => {
+          const access = settings.get().access;
+          if (access.ownerUsers.includes(userId) || access.adminUsers.includes(userId)) return true;
+          const guild = guildId ? client.guilds.cache.get(guildId) : null;
+          return Boolean(guild && guild.ownerId === userId);
+        },
         composePrompt: (request, references) =>
           imageHooks.composePrompt
             ? imageHooks.composePrompt(request, references)
