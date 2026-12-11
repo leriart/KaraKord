@@ -20,7 +20,7 @@ export interface HistoryRead {
 
 type HistoryMemory = Pick<
   MemoryStore,
-  'searchChannelMessages' | 'recentMessages' | 'messageCountSince' | 'timezone'
+  'searchChannelMessages' | 'recentMessages' | 'messageCountSince' | 'timezone' | 'getChannel'
 >;
 
 type HistorySocial = Pick<SocialMemory, 'canRemember'>;
@@ -47,6 +47,8 @@ export interface SearchHistoryInput extends CommonInput {
   fromSelf?: boolean;
   days?: number;
   limit?: number;
+  /** Busca en todos los servidores y MD visibles para el bot, no solo en el canal. */
+  allScopes?: boolean;
 }
 
 export interface CountMentionsInput extends CommonInput {
@@ -104,40 +106,57 @@ export function searchHistory(input: SearchHistoryInput): HistoryRead {
   const role = input.fromSelf === undefined ? undefined : input.fromSelf ? 'assistant' : 'user';
   const result = input.memory.searchChannelMessages({
     query: input.query,
-    channelId: input.channelId,
+    ...(input.allScopes ? {} : { channelId: input.channelId }),
     since: now - days * DAY_MS,
-    limit,
+    limit: input.allScopes ? 60 : limit,
     ...(input.userId ? { userId: input.userId } : {}),
     ...(role ? { role } : {}),
     ...(input.excludeMessageId ? { excludeIds: [input.excludeMessageId] } : {}),
   });
+  // Entre servidores y MD se respeta el consentimiento de cada ámbito y los
+  // canales apagados.
+  const visible = input.allScopes
+    ? result.messages.filter(
+        (message) =>
+          input.memory.getChannel(message.channelId)?.policy !== 'off' &&
+          input.social.canRemember(message.userId, message.guildId ?? ''),
+      )
+    : result.messages;
+  const found = visible.slice(0, limit);
+  const total = input.allScopes ? visible.length : result.total;
 
   const timezone = input.memory.timezone;
-  const matches = result.messages.map((message) => ({
+  const matches = found.map((message) => ({
     id: message.id,
     author: message.authorName ?? message.userId,
     authorId: message.userId,
     fromSelf: message.role === 'assistant',
+    where: message.isDm ? 'dm' : 'guild',
     text: truncate(message.content, 240),
     at: iso(message.createdAt),
     daysAgo: daysAgo(message.createdAt, now),
     sameDay: sameLocalDay(message.createdAt, now, timezone),
   }));
 
+  const hasPrivate = matches.some((match) => match.where === 'dm');
   const hint =
-    result.total === 0
+    total === 0
       ? 'No hay registro de eso: no afirmes que ya pasó.'
-      : `Hay ${result.total} coincidencia${result.total === 1 ? '' : 's'} en el registro guardado.`;
+      : `Hay ${total} coincidencia${total === 1 ? '' : 's'} en el registro guardado.` +
+        (hasPrivate
+          ? ' Las de MD son privadas: úsalas para entender, no las cites en un canal.'
+          : '');
 
   return {
     kind: 'read',
     value: {
-      total: result.total,
+      total,
       matches,
       hint,
     },
   };
 }
+
 
 /**
  * Cuenta cuántas veces una persona dijo o preguntó algo parecido, separando lo

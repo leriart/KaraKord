@@ -141,8 +141,6 @@ export interface AgentIntentInput {
 export interface AgentDeps {
   client: Client;
   brain: Brain;
-  /** Cerebro barato para decidir si el turno necesita herramientas. */
-  judgeBrain?: Brain;
   memory: MemoryStore;
   social: SocialMemory;
   settings: SettingsService;
@@ -536,18 +534,6 @@ export class AgentService implements AgentToolPort {
       }
       // Un solo AbortController por turno: al vencer el timeout se aborta de
       // verdad, y el bucle deja de ejecutar herramientas y envíos.
-      // Ahorro: si el turno es charla pura, no se ejecuta el agente.
-      if (event.type === 'scheduled') {
-        const needed = await this.needsAgentTools(event);
-        if (!needed) {
-          this.deps.metrics.counter('karakord_agent_skipped_total', { reason: 'sin herramientas' });
-          this.deps.logger.debug(
-            { channelId: event.channelId, goal: event.goal?.slice(0, 80) },
-            'Agente omitido: el turno no necesita herramientas',
-          );
-          return { planned: 0, executed: 0, sent: false, skipped: 'no requiere herramientas' };
-        }
-      }
       const controller = new AbortController();
       try {
         return await withTimeout(this.runInner(event, now, controller.signal), 180_000, 'turno de agente', {
@@ -624,48 +610,6 @@ export class AgentService implements AgentToolPort {
       .filter((entry) => entry.kind.startsWith('agent.'))
       .filter((entry) => (event.guildId ? true : entry.channelId === event.channelId))
       .length;
-  }
-
-  /**
-   * ¿Este turno necesita herramientas? La mayoría de los mensajes son charla
-   * pura y el turno de agente cuesta ~30k tokens. Se decide con heurísticas y,
-   * solo si no está claro, con el juez barato. Ante la duda: ejecutar.
-   */
-  private async needsAgentTools(event: AgentEvent): Promise<boolean> {
-    const goal = (event.goal ?? '').trim();
-    if (!goal) return true;
-    const action =
-      /\b(env[ií]a|mand[ae]|dibuj\w*|busc\w*|recu[eé]rd\w*|borra|edita|cambia|entra|cae|s[aá]l|reacciona|sticker|gif|meme|nota de voz|audio|llama|pide|avisa|programa|agenda|banea|expulsa|silencia|crea|abre|lee|qui[eé]n es|cu[aá]ntos|qu[eé] hora|mu[eé]stra|p[aá]salo|comparte|mira|revisa|opina|qu[eé] opinas|qu[eé] ves|fijate|f[ií]jate|dime|cu[eé]ntame|explica|resume|traduce|calcula|compara|busca|conecta|desconecta|join|sal del canal|toma|haz|hazlo|hazme|pon|quita|actualiza|arregla|corrige)\b/i.test(
-        goal,
-      );
-    if (action) return true;
-    if (event.imageId) return true;
-    // Antes cualquier mensaje corto se descartaba sin consultar. Eso dejaba
-    // al agente sin herramientas justo cuando el pedido era breve ("mira la
-    // captura", "y eso?"). Ahora se pregunta al juez siempre que haya un
-    // mensaje, y solo se descarta si el juez dice que no hace falta.
-    const judge = this.deps.judgeBrain;
-    if (!judge) return true;
-    try {
-      const reply = await judge.chat({
-        sessionKey: `karakord:agent-gate:${event.channelId ?? 'global'}`,
-        maxTokens: 300,
-        temperature: 0.2,
-        timeoutMs: 4_000,
-        maxRetries: 0,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'Decide si este mensaje puede beneficiarse de que un bot de Discord use herramientas: enviar algo, buscar en internet, dibujar, recordar, moderar, entrar a voz, mirar historial, leer imagenes o capturas, revisar mensajes anteriores, opinar sobre algo que le mandan, resolver una duda con datos, mandar un sticker o gif. Ante la duda responde true: es mejor intentar la herramienta que quedarse en charla. Responde false solo si es pura charla social (un saludo, una risa, un que onda) sin nada que consultar ni hacer. Responde SOLO JSON: {"tools":true|false}.',
-          },
-          { role: 'user', content: goal.slice(0, 500) },
-        ],
-      });
-      return !/"tools"\s*:\s*false/i.test(reply.text);
-    } catch {
-      return true;
-    }
   }
 
   private async runInner(
@@ -1929,6 +1873,26 @@ export class AgentService implements AgentToolPort {
           !requestedChannelId
         ) {
           return { kind: 'read', value: { error: 'channelId inválido' } };
+        }
+        if (!requestedChannelId) {
+          const fromSelfAll =
+            args.fromSelf === undefined || args.fromSelf === null
+              ? undefined
+              : boolArg(args.fromSelf, false);
+          return searchHistory({
+            memory: this.deps.memory,
+            social: this.deps.social,
+            guildId: event.guildId,
+            channelId: event.channelId ?? '',
+            requesterId: event.userId,
+            query: rawQuery,
+            allScopes: true,
+            ...(userId ? { userId } : {}),
+            ...(fromSelfAll === undefined ? {} : { fromSelf: fromSelfAll }),
+            days: Math.max(1, Math.min(90, Number(args.days) || 30)),
+            limit: Math.max(1, Math.min(15, Number(args.limit) || 8)),
+            ...(event.messageId ? { excludeMessageId: event.messageId } : {}),
+          });
         }
         if (!event.channelId) {
           return { kind: 'read', value: { error: 'canal no disponible' } };

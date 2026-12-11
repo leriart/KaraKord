@@ -142,7 +142,7 @@ servidores ni con MD y respetan el consentimiento de memoria.
 
 | Herramienta | Uso |
 | --- | --- |
-| `search_history` | Qué se dijo sobre algo, con fecha; sin resultados indica que no se afirme |
+| `search_history` | Qué se dijo sobre algo, con fecha y dónde (servidor o MD); sin `channelId` busca en todos los ámbitos visibles, respetando consentimiento y canales apagados; sin resultados indica que no se afirme |
 | `count_mentions` | Cuántas veces alguien dijo o preguntó algo (hoy y en total) |
 | `last_interaction` | Cuándo habló por última vez con una persona y de qué |
 | `my_recent_messages` | Sus propios mensajes recientes, para no repetirse |

@@ -84,7 +84,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'search_history',
     description:
-      'Buscar en el historial guardado qué se dijo sobre algo, con autor y fecha. Úsalo antes de afirmar que alguien ya dijo, preguntó o pidió algo. En un servidor busca en este canal; solo un admin puede mirar otro canal del mismo servidor.',
+      'Buscar en el historial guardado qué se dijo sobre algo, con autor, fecha y dónde (servidor o MD). Úsalo antes de afirmar que alguien ya dijo, preguntó o pidió algo, o de saludar a alguien que conoces de otro sitio. Por defecto busca en todos los servidores y MD; con channelId busca solo en ese canal (solo un admin, y del mismo servidor). Lo de MD es privado: no lo cites en un canal.',
     readOnly: true,
     reply: true,
     parameters: object(
@@ -94,7 +94,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
         fromSelf: boolean('true: solo mensajes del propio bot.'),
         days: integer('Días hacia atrás.', 1, 90),
         limit: integer('Máximo de coincidencias.', 1, 15),
-        channelId: string('Otro canal del servidor actual (solo admins).'),
+        channelId: string('Solo este canal (admins, mismo servidor).'),
       },
       ['query'],
     ),

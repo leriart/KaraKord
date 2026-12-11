@@ -355,9 +355,14 @@ describe('herramientas de historial', () => {
     );
     const guildIds = (fromGuild.matches as Array<Record<string, unknown>>).map((match) => match.id);
     expect(guildIds).toContain(mid(17));
-    expect(guildIds).not.toContain(mid(18));
-    expect(guildIds).not.toContain(mid(19));
-    expect(guildIds).not.toContain(mid(20));
+    expect(guildIds).toContain(mid(18));
+    expect(guildIds).toContain(mid(19));
+    expect(guildIds).toContain(mid(20));
+    const privateMatch = (fromGuild.matches as Array<Record<string, unknown>>).find(
+      (match) => match.id === mid(20),
+    );
+    expect(privateMatch?.where).toBe('dm');
+    expect(String(fromGuild.hint)).toContain('no las cites');
 
     seed({ id: DM_CURRENT_ID, channelId: DM_CHANNEL_ID, userId: ALEX_ID, content: '¿Y el informe?', createdAt: minutesAgo(1), isDm: true });
     const dmEvent = {
@@ -370,7 +375,8 @@ describe('herramientas de historial', () => {
       await agent.executeTool('search_history', { query: 'informe' }, dmEvent),
     );
     const dmIds = (fromDm.matches as Array<Record<string, unknown>>).map((match) => match.id);
-    expect(dmIds).toEqual([mid(20)]);
+    expect(dmIds).toContain(mid(20));
+    expect(dmIds).toContain(mid(17));
   });
 
   it('un usuario normal no busca en otro canal, pero un admin sí', async () => {
@@ -465,13 +471,19 @@ describe('herramientas de historial', () => {
     expect(badLast.error).toBe('userId inválido');
   });
 
-  it('un canal apagado no está disponible para el historial', async () => {
+  it('un canal apagado no aparece en la búsqueda entre servidores ni con channelId', async () => {
     const { agent } = build();
+    seed({ id: mid(21), userId: ALEX_ID, content: 'Informe en canal apagado', createdAt: daysAgo(1) });
     env.memory.setChannelPolicy(CHANNEL_ID, 'off');
     const value = readValue(
       await agent.executeTool('search_history', { query: 'informe' }, event),
     );
-    expect(value.error).toBe('canal no disponible');
+    const ids = (value.matches as Array<Record<string, unknown>>).map((match) => match.id);
+    expect(ids).not.toContain(mid(21));
+    const explicit = readValue(
+      await agent.executeTool('search_history', { query: 'informe', channelId: CHANNEL_ID }, event),
+    );
+    expect(explicit.error).toBe('canal no disponible');
   });
 
   it('las cuatro herramientas están disponibles al redactar una respuesta', () => {

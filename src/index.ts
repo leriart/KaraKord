@@ -369,7 +369,6 @@ async function main(): Promise<void> {
     voiceLine: personaVoice,
     client,
     brain: agentBrain,
-    judgeBrain,
     memory,
     social,
     settings,
