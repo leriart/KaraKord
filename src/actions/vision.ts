@@ -7,7 +7,7 @@ export const MAX_IMAGES = 4;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 /** Presupuesto total para no exceder el limite de payload del proveedor. */
 export const MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
-export const DEFAULT_TIMEOUT_MS = 8_000;
+export const DEFAULT_TIMEOUT_MS = 15_000;
 
 export interface CollectImagePartsOptions {
   /** Inyectable para tests; por defecto usa fetch global. */
@@ -30,6 +30,8 @@ export interface ImageAttachmentLike {
   contentType?: string | null;
   size?: number;
   url: string;
+  /** CDN alternativo de Discord (media.discordapp.net). */
+  proxyURL?: string;
 }
 
 export function normalizeMime(contentType?: string | null): string {
@@ -69,6 +71,45 @@ export function base64Bytes(base64: string): number {
   return Math.floor((clean.length * 3) / 4) - padding;
 }
 
+/** Firma real del archivo: el content-type de Discord no siempre es fiable. */
+function sniffImageMime(buffer: Buffer): string {
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 6 &&
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38
+  ) {
+    return 'image/gif';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer[0] === 0x52 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x46 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return '';
+}
+
 function errorLabel(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'timeout';
@@ -97,11 +138,17 @@ export async function collectImageParts(
   let totalBytes = 0;
   if (maxImages === 0) return { parts, notes };
 
-  const attachments = [...message.attachments.values()].filter((attachment) =>
-    isSupportedImage(attachment.contentType),
-  );
+  // Un tipo desconocido o ausente no es motivo para rendirse: algunos
+  // adjuntos reenviados llegan como application/octet-stream. Se intenta la
+  // descarga y se decide por la firma real del archivo.
+  const attachments = [...message.attachments.values()].filter((attachment) => {
+    const mime = normalizeMime(attachment.contentType);
+    if (!mime) return true;
+    if (isSupportedImage(mime)) return true;
+    return mime === 'application/octet-stream' || mime === 'binary/octet-stream';
+  });
   const skipped = message.attachments.size - attachments.length;
-  if (skipped > 0 && attachments.length > 0) {
+  if (skipped > 0) {
     notes.push(`${skipped} adjunto(s) ignorado(s): no son imagenes compatibles.`);
   }
 
@@ -117,36 +164,58 @@ export async function collectImageParts(
     }
     const mimeType = normalizeMime(attachment.contentType);
     try {
-      const load = () =>
-        fetchPublicResource(attachment.url, {
+      const load = (url: string, waitMs: number) =>
+        fetchPublicResource(url, {
           fetchImpl,
           lookup: options.lookup,
-          timeoutMs,
+          timeoutMs: waitMs,
           maxBytes,
           protocols: ['https:'],
           headers: { accept: 'image/*' },
         });
-      // Los CDN de Discord fallan de vez en cuando por un timeout puntual.
-      // Un segundo intento evita perder la imagen y que el modelo responda
-      // "no me llegó el adjunto" por un fallo pasajero.
-      let loaded = await load();
-      if (!loaded.ok && loaded.error === 'timeout') loaded = await load();
+      // El CDN de Discord falla de vez en cuando por un timeout puntual.
+      // Se prueban la URL normal, el proxy de Discord y una espera mayor antes
+      // de rendirse: perder la imagen por un fallo pasajero rompe la charla.
+      const attempts: Array<{ url: string; waitMs: number }> = [];
+      const push = (url: string | undefined, waitMs: number): void => {
+        if (!url) return;
+        if (attempts.some((attempt) => attempt.url === url && attempt.waitMs === waitMs)) return;
+        attempts.push({ url, waitMs });
+      };
+      push(attachment.url, timeoutMs);
+      push(
+        (attachment as { proxyURL?: string }).proxyURL,
+        timeoutMs,
+      );
+      push(attachment.url, Math.min(60_000, timeoutMs * 2));
+      let loaded = await load(attempts[0]!.url, attempts[0]!.waitMs);
+      const retryable = (): boolean =>
+        !loaded.ok &&
+        (loaded.error === 'timeout' || loaded.status === 429 || loaded.status >= 500);
+      for (let index = 1; index < attempts.length && retryable(); index += 1) {
+        // Pequeña espera entre intentos; el CDN suele recuperarse solo. Un
+        // 404, una redirección bloqueada o un archivo enorme no se reintentan.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        loaded = await load(attempts[index]!.url, attempts[index]!.waitMs);
+      }
       if (!loaded.ok) {
         if (loaded.status >= 400) {
           notes.push(`${label}: descarga fallida (HTTP ${loaded.status}).`);
         } else if (loaded.error === 'respuesta demasiado grande') {
           notes.push(`${label}: excede el limite de ${Math.round(maxBytes / (1024 * 1024))} MB.`);
         } else {
-          notes.push(`${label}: no se pudo descargar (${loaded.error ?? 'error'}).`);
+          notes.push(`${label}: no se pudo abrir la imagen (${loaded.error ?? 'error'}).`);
         }
         continue;
       }
+      const buffer = Buffer.from(loaded.body ?? new Uint8Array());
       const headerMime = normalizeMime(loaded.headers?.get('content-type'));
-      if (headerMime && !isSupportedImage(headerMime)) {
-        notes.push(`${label}: tipo de contenido no soportado (${headerMime}).`);
+      const sniffed = sniffImageMime(buffer);
+      const finalMime = sniffed || headerMime || mimeType;
+      if (!isSupportedImage(finalMime)) {
+        notes.push(`${label}: tipo de contenido no soportado (${finalMime || 'desconocido'}).`);
         continue;
       }
-      const buffer = Buffer.from(loaded.body ?? new Uint8Array());
       if (buffer.byteLength === 0) {
         notes.push(`${label}: archivo vacio.`);
         continue;
@@ -161,7 +230,7 @@ export async function collectImageParts(
       }
       totalBytes += buffer.byteLength;
       const data = buffer.toString('base64');
-      parts.push({ type: 'image', mimeType, data });
+      parts.push({ type: 'image', mimeType: finalMime, data });
     } catch (error) {
       notes.push(`${label}: no se pudo descargar (${errorLabel(error)}).`);
     }

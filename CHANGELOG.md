@@ -39,6 +39,10 @@ entre 2026-12-05 y 2026-12-09.
 - El historial incluye la fecha y la antigüedad de cada mensaje humano, y el
   contexto indica cuándo fue el último mensaje del autor. Así el bot distingue
   «ayer» de «hace un rato» sin calcular a ciegas.
+- Las imágenes adjuntas se descargan con más margen, reintento por el proxy de
+  Discord y verificación por firma. Un adjunto no se descarta por un
+  `content-type` ausente, y el bot ya no afirma que no se envió cuando falla la
+  descarga.
 
 
 - Catálogo de modelos de imagen de Replicate consultado por API desde el panel:

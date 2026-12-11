@@ -29,6 +29,7 @@ interface FakeAttachment {
   contentType: string | null;
   size: number;
   url: string;
+  proxyURL?: string;
 }
 
 function fakeMessage(attachments: FakeAttachment[]): Message {
@@ -41,6 +42,7 @@ function okResponse(bytes: Uint8Array, mime = 'image/png'): Response {
 }
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
 
 function imagePart(data: string, mimeType = 'image/png'): ChatContentPart {
   return { type: 'image', mimeType, data };
@@ -97,8 +99,11 @@ describe('collectImageParts', () => {
   it('descarga adjuntos de imagen y devuelve base64', async () => {
     const urls: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => {
-      urls.push(String(input));
-      return okResponse(PNG_BYTES);
+      const url = String(input);
+      urls.push(url);
+      return url.includes('b.jpg')
+        ? okResponse(JPEG_BYTES, 'image/jpeg')
+        : okResponse(PNG_BYTES);
     }) as unknown as typeof fetch;
     const message = fakeMessage([
       { name: 'a.png', contentType: 'image/png', size: PNG_BYTES.byteLength, url: 'https://cdn.test/a.png' },
@@ -129,9 +134,49 @@ describe('collectImageParts', () => {
       { name: 'ok.png', contentType: 'image/png', size: PNG_BYTES.byteLength, url: 'https://cdn.test/ok.png' },
     ]);
     const result = await collectImageParts(message, { fetchImpl });
-    expect(result.parts).toHaveLength(1);
+    // `sin-tipo` ya no se descarta por el content-type: se baja y se decide
+    // por la firma real, así que también entra como imagen.
+    expect(result.parts).toHaveLength(2);
     expect(result.notes.some((note) => note.includes('ignorado'))).toBe(true);
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
+  });
+
+  it('prueba el proxy de Discord si la URL principal expira', async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('cdn.test')) throw new DOMException('boom', 'TimeoutError');
+      return okResponse(PNG_BYTES);
+    }) as unknown as typeof fetch;
+    const message = fakeMessage([
+      {
+        name: 'proxy.png',
+        contentType: 'image/png',
+        size: PNG_BYTES.byteLength,
+        url: 'https://cdn.test/proxy.png',
+        proxyURL: 'https://media.test/proxy.png',
+      },
+    ]);
+    const result = await collectImageParts(message, { fetchImpl, timeoutMs: 1_000 });
+    expect(result.parts).toHaveLength(1);
+    expect(result.notes).toEqual([]);
+    expect(urls[0]).toContain('cdn.test');
+    expect(urls[1]).toContain('media.test');
+  });
+
+  it('acepta una imagen aunque el content-type no sea de imagen', async () => {
+    const fetchImpl = (async () =>
+      new Response(PNG_BYTES.buffer as ArrayBuffer, {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+      })) as unknown as typeof fetch;
+    const message = fakeMessage([
+      { name: 'rara', contentType: null, size: PNG_BYTES.byteLength, url: 'https://cdn.test/rara' },
+    ]);
+    const result = await collectImageParts(message, { fetchImpl });
+    expect(result.parts).toHaveLength(1);
+    expect(result.parts[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
   });
 
   it('omite imagenes declaradas demasiado grandes sin descargarlas', async () => {

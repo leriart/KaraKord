@@ -283,3 +283,11 @@ salvo que configures un proveedor/ComfyUI.
   modelo y fecha.
 - Los tests no llaman a un proveedor real; usan `fetchImpl` falso y archivos
   temporales.
+
+
+## Adjuntos que fallan al descargar
+
+Los adjuntos de Discord se descargan con la URL firmada, el proxy del CDN y un
+tercer intento con más margen. Un `content-type` ausente o genérico no descarta
+la imagen: se decide por la firma real del archivo. Si aun así no se puede abrir,
+el modelo debe decir «no pude abrir la imagen», nunca que la persona no la envió.
