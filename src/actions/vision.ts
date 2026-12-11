@@ -117,14 +117,20 @@ export async function collectImageParts(
     }
     const mimeType = normalizeMime(attachment.contentType);
     try {
-      const loaded = await fetchPublicResource(attachment.url, {
-        fetchImpl,
-        lookup: options.lookup,
-        timeoutMs,
-        maxBytes,
-        protocols: ['https:'],
-        headers: { accept: 'image/*' },
-      });
+      const load = () =>
+        fetchPublicResource(attachment.url, {
+          fetchImpl,
+          lookup: options.lookup,
+          timeoutMs,
+          maxBytes,
+          protocols: ['https:'],
+          headers: { accept: 'image/*' },
+        });
+      // Los CDN de Discord fallan de vez en cuando por un timeout puntual.
+      // Un segundo intento evita perder la imagen y que el modelo responda
+      // "no me llegó el adjunto" por un fallo pasajero.
+      let loaded = await load();
+      if (!loaded.ok && loaded.error === 'timeout') loaded = await load();
       if (!loaded.ok) {
         if (loaded.status >= 400) {
           notes.push(`${label}: descarga fallida (HTTP ${loaded.status}).`);

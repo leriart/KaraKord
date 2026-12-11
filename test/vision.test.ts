@@ -150,6 +150,22 @@ describe('collectImageParts', () => {
     expect(result.notes.join(' ')).toContain('limite');
   });
 
+  it('reintenta una vez si la descarga expira y conserva la imagen', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls === 1) throw new DOMException('boom', 'TimeoutError');
+      return okResponse(PNG_BYTES);
+    }) as unknown as typeof fetch;
+    const message = fakeMessage([
+      { name: 'lenta.png', contentType: 'image/png', size: PNG_BYTES.byteLength, url: 'https://cdn.test/lenta.png' },
+    ]);
+    const result = await collectImageParts(message, { fetchImpl });
+    expect(result.parts).toHaveLength(1);
+    expect(result.notes).toEqual([]);
+    expect(calls).toBe(2);
+  });
+
   it('anota fallos de red, HTTP y tipo de respuesta invalido y continua', async () => {
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = String(input);
