@@ -508,14 +508,23 @@ export class OpenClawBrain implements Brain {
 
   private async httpError(response: Response): Promise<BrainError> {
     const detail = truncate(await response.text().catch(() => ''), 500);
+    // Una cuota de cuenta agotada no se arregla reintentando: el proveedor no
+    // cobra ni responde hasta que se reinicia la ventana (Kimi Code: 5 horas).
+    // Reintentar aquí solo añade 20 s de espera antes del respaldo.
+    const quotaExhausted =
+      response.status === 429 &&
+      /exceeded_current_quota|usage limit|quota/i.test(detail);
     const retryable =
-      response.status === 408 ||
-      response.status === 425 ||
-      response.status === 429 ||
-      response.status >= 500;
-    const retryAfter = Number(response.headers.get('retry-after') ?? '0');
-    if (retryAfter > 0) {
-      await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfter * 1_000, 5_000)));
+      !quotaExhausted &&
+      (response.status === 408 ||
+        response.status === 425 ||
+        response.status === 429 ||
+        response.status >= 500);
+    if (!quotaExhausted) {
+      const retryAfter = Number(response.headers.get('retry-after') ?? '0');
+      if (retryAfter > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfter * 1_000, 5_000)));
+      }
     }
     return new BrainError(`Gateway ${response.status}: ${detail}`, response.status, { retryable });
   }

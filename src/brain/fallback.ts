@@ -35,7 +35,7 @@ export class FallbackBrain implements Brain {
       return await this.primary.chat(request);
     } catch (error) {
       if (aborted(request)) throw error;
-      this.markDown();
+      this.markDown(error);
       return this.secondary.chat(request);
     }
   }
@@ -50,7 +50,7 @@ export class FallbackBrain implements Brain {
       });
     } catch (error) {
       if (emitted || aborted(request)) throw error;
-      this.markDown();
+      this.markDown(error);
       return this.secondary.stream(request, onToken);
     }
   }
@@ -64,8 +64,20 @@ export class FallbackBrain implements Brain {
     return Date.now() < this.downUntil;
   }
 
-  private markDown(): void {
-    this.downUntil = Date.now() + this.cooldownMs;
+  /**
+   * Cuarentena según el motivo: una cuota agotada (429) o una clave inválida
+   * (401/402/403) no se arreglan en cinco minutos, así que se aparta el
+   * primario más tiempo para no pagar el error en cada mensaje.
+   */
+  private markDown(error?: unknown): void {
+    const status = (error as { status?: number } | undefined)?.status;
+    const ms =
+      status === 401 || status === 402 || status === 403
+        ? 60 * 60_000
+        : status === 429
+          ? 20 * 60_000
+          : this.cooldownMs;
+    this.downUntil = Date.now() + ms;
   }
 
   async health(): Promise<boolean> {
