@@ -130,6 +130,12 @@ permite auditar todo el frontend.
 | `GET /api/users` | Usuarios dashboard (owner) |
 | `GET /api/control` | Estado de la pausa global |
 | `GET /api/providers`, `/api/providers/:id/models` | Proveedores de IA, roles y modelos disponibles (admin) |
+
+En Replicate, `GET /api/providers/replicate/models` consulta el catálogo real
+por API y acepta `?query=<texto>` y `?refresh=1`. Devuelve `models`, `source`
+(`live` o `catalog`), `best`, `recommended`, `updatedAt` y, si falta la clave,
+`requiresConnection`. La SPA muestra el origen, permite buscar y ofrece un botón
+para usar el modelo recomendado. Detalle en [`../REPLICATE.md`](../REPLICATE.md).
 | `GET /api/jobs?status=&limit=` | Tareas programadas y conteos (admin) |
 | `GET /api/insights?days=&guildId=` | Serie diaria (zona del bot) de mensajes, respuestas y coste |
 | `GET /api/privacy/users/:id` | Consentimientos y contadores de una persona (admin) |

@@ -12,6 +12,29 @@ Versión actual en `package.json`: `0.3.0`. No hay etiquetas de versión del
 proyecto; las entradas de esta sección se reconstruyeron del historial de git
 entre 2026-12-05 y 2026-12-09.
 
+### Añadido
+
+- Catálogo de modelos de imagen de Replicate consultado por API desde el panel:
+  colección `text-to-image`, búsqueda libre, caché de 10 minutos y filtros para
+  descartar modelos retirados, SVG, workflows y editores que exigen imagen.
+- Recomendaciones actualizadas con verificación contra Replicate: Nano Banana 3
+  como opción general, FLUX 3.1 para máxima calidad y FLUX 2 Pro para volumen.
+- Constructor de entrada genérico por esquema OpenAPI para cualquier modelo de
+  Replicate: referencias, tamaño, resolución, modo de calidad, formato y filtro.
+- Memoria del servidor en llamadas de voz: conversación reciente de los canales
+  visibles para todos, resúmenes diarios y hechos relevantes a la consulta.
+- Decisión de retomes y forma de las respuestas, con pruebas y documentación.
+
+### Corregido
+
+- Un pedido de dibujo produce un solo encargo aunque el primer trabajo ya haya
+  terminado; la entrega se cierra por pedido y usa destinos canónicos.
+- Ninguna directiva interna (`[[...]]`) llega al chat, a los pies de foto, a las
+  encuestas, a los hilos ni a los avisos de voz.
+- El timeout de un turno lo cancela; los jobs interrumpidos no repiten efectos.
+- Los MD no entran en canales públicos ni en llamadas grupales; el olvido
+  respeta el ámbito pedido y «olvídalo» ya no borra memoria.
+
 ### Cambiado
 
 - La privacidad se gestiona solo desde el dashboard (Privacidad por persona):
