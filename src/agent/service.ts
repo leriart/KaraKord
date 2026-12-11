@@ -1676,19 +1676,31 @@ export class AgentService implements AgentToolPort {
         if (owners.length === 0) {
           return { kind: 'write', sent: false, ok: false, error: 'no hay owner configurado' };
         }
+        // Se manda como lo diría una persona: sin etiquetas ni jerga interna
+        // ("[KaraKord]", "Necesito tu permiso:", "Motivo:") que delatan el andamiaje.
+        const askText = truncate(
+          cleanOutgoing(stripInternalTags(question)) || '¿Me das permiso para esto?',
+          MAX_AGENT_TEXT,
+        );
         const sentTo: string[] = [];
         for (const ownerId of owners.slice(0, 3)) {
           const user = await this.deps.client.users.fetch(ownerId).catch(() => null);
           if (!user) continue;
           try {
-            await user.send({
-              content: truncate(
-                '[KaraKord] Necesito tu permiso: ' + question + (event.reason ? '\nMotivo: ' + event.reason : ''),
-                MAX_AGENT_TEXT,
-              ),
+            const sent = await user.send({
+              content: askText,
               allowedMentions: { parse: [] },
             });
             sentTo.push(ownerId);
+            this.deps.memory.recordMessage({
+              id: sent.id,
+              channelId: sent.channelId,
+              userId: this.deps.client.user?.id ?? 'bot',
+              authorName: settings.identity.name,
+              role: 'assistant',
+              content: askText,
+              isDm: true,
+            });
           } catch (error) {
             this.deps.logger.debug({ err: error, ownerId }, 'No se pudo pedir permiso al owner');
           }
