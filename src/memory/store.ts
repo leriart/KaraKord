@@ -770,6 +770,32 @@ export class MemoryStore {
     return rows.reverse().map(mapMessage);
   }
 
+  /** Canales con mensajes desde `since`, con su guild y volumen. */
+  activeChannelsSince(
+    since: number,
+    limit = 100,
+  ): Array<{ channelId: string; guildId?: string; messages: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT channel_id, guild_id, COUNT(*) AS messages
+           FROM messages
+          WHERE created_at >= ? AND is_dm = 0
+          GROUP BY channel_id
+          ORDER BY messages DESC
+          LIMIT ?`,
+      )
+      .all(since, Math.max(1, limit)) as Array<{
+      channel_id: string;
+      guild_id?: string | null;
+      messages: number;
+    }>;
+    return rows.map((row) => ({
+      channelId: row.channel_id,
+      ...(row.guild_id ? { guildId: row.guild_id } : {}),
+      messages: row.messages,
+    }));
+  }
+
   /** Últimos mensajes dichos en canales de voz del guild. */
   recentVoiceMessages(guildId: string, limit = 40): MessageRecord[] {
     const rows = this.db

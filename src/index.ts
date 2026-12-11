@@ -1102,6 +1102,16 @@ async function main(): Promise<void> {
         logger.info({ episodes: episodes.length }, 'Resumen diario completado');
       },
     ),
+    // Resumen rodante: mantiene fresco el contexto de los canales con actividad
+    // sin esperar al resumen diario, para no perder nada de lo hablado.
+    scheduleInterval(15 * 60_000, async () => {
+      try {
+        const updated = await summaries.rollupRecent();
+        if (updated > 0) logger.debug({ updated }, 'Resúmenes rodantes actualizados');
+      } catch (error) {
+        logger.debug({ err: error }, 'Fallo el resumen rodante');
+      }
+    }),
     scheduleDailyAdaptive(
       () => 4,
       memory.timezone,

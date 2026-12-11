@@ -633,7 +633,24 @@ export class VoiceManager {
         ],
       });
       const summary = reply.text.trim();
-      if (summary) session.callSummary = summary.slice(0, 1_200);
+      if (summary) {
+        session.callSummary = summary.slice(0, 1_200);
+        // Se guarda como episodio del día: si la llamada sigue o se corta, el
+        // texto de después ya sabe de qué se habló.
+        try {
+          const timeZone = this.deps.settings.get().participation.quietHours.timezone;
+          this.deps.memory.saveEpisode({
+            channelId: session.channelId,
+            guildId: session.guildId,
+            day: dayKey(new Date(), timeZone),
+            summary: `[Llamada en curso] ${session.callSummary}`,
+            topics: ['llamada de voz'],
+            messageCount: all.length,
+          });
+        } catch (error) {
+          this.deps.logger.debug({ err: error }, 'No se pudo guardar el resumen de la llamada');
+        }
+      }
     } finally {
       session.summarizing = false;
     }

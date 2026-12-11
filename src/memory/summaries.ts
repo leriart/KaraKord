@@ -97,6 +97,70 @@ export class SummaryService {
     return episode;
   }
 
+  /**
+   * Resumen rodante: cada pocos minutos resume lo hablado en los canales con
+   * actividad y lo guarda como episodio del día. Así el contexto de "todo lo
+   * que pasó" está fresco sin esperar al resumen diario de las 4.
+   */
+  async rollupRecent(
+    options: { windowMs?: number; sinceMs?: number; now?: number; minMessages?: number } = {},
+  ): Promise<number> {
+    const now = options.now ?? Date.now();
+    const windowMs = options.windowMs ?? 15 * 60_000;
+    const sinceMs = options.sinceMs ?? 3 * 60 * 60_000;
+    const minMessages = options.minMessages ?? 10;
+    const channels = this.memory.activeChannelsSince(now - windowMs, 50);
+    let updated = 0;
+    for (const channel of channels) {
+      if (!isGuildAllowed(this.settings.get().access, channel.guildId)) continue;
+      try {
+        const messages = this.memory
+          .messagesSince(channel.channelId, now - sinceMs, 200)
+          .filter((message) => message.content.trim().length > 0);
+        if (messages.length < minMessages) continue;
+        const transcript = truncate(
+          messages
+            .map(
+              (message) =>
+                `${message.role === 'assistant' ? this.settings.get().identity.name : message.authorName ?? message.userId}: ${message.content}`,
+            )
+            .join('\n'),
+          6_000,
+        );
+        const reply = await this.brain.chat({
+          sessionKey: `karakord:rollup:${channel.channelId}`,
+          maxTokens: 1_200,
+          temperature: 0.3,
+          timeoutMs: 20_000,
+          maxRetries: 0,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Resume esta conversación de Discord en 2 a 4 viñetas muy cortas, en español. Qué se habló, qué se decidió, qué quedó pendiente y cualquier dato sobre personas. Sin opiniones ni inventar. Sin enlaces ni IDs.',
+            },
+            { role: 'user', content: transcript },
+          ],
+        });
+        const summary = reply.text.trim();
+        if (!summary) continue;
+        this.memory.saveEpisode({
+          channelId: channel.channelId,
+          ...(channel.guildId ? { guildId: channel.guildId } : {}),
+          day: dayKey(new Date(now), this.memory.timezone),
+          summary: `[Al día] ${summary}`,
+          topics: topTopics(messages.map((message) => message.content), 5),
+          messageCount: messages.length,
+        });
+        updated += 1;
+      } catch (error) {
+        logger.debug({ err: error, channelId: channel.channelId }, 'No se pudo actualizar el resumen rodante');
+      }
+    }
+    if (updated > 0) this.metrics?.counter('karakord_rollups_total', { updated: String(updated) });
+    return updated;
+  }
+
   async runDaily(now = Date.now()): Promise<EpisodeRecord[]> {
     const channels = this.memory.listChannels(100);
     const results: EpisodeRecord[] = [];
