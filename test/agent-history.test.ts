@@ -466,6 +466,51 @@ describe('herramientas de historial', () => {
     expect(foreign.error).toBe('canal no disponible');
   });
 
+  it('la búsqueda entre ámbitos no enseña a un miembro los MD ni otros servidores de terceros', async () => {
+    const { agent } = build();
+    seed({ id: mid(40), userId: ANA_ID, content: 'Presupuesto del canal', createdAt: daysAgo(1) });
+    seed({
+      id: mid(41),
+      channelId: DM_CHANNEL_ID,
+      userId: ANA_ID,
+      content: 'Presupuesto secreto por MD',
+      createdAt: daysAgo(1),
+      isDm: true,
+    });
+    seed({
+      id: mid(42),
+      channelId: FOREIGN_CHANNEL_ID,
+      guildId: OTHER_GUILD_ID,
+      userId: ANA_ID,
+      content: 'Presupuesto en otro servidor',
+      createdAt: daysAgo(1),
+    });
+    seed({
+      id: mid(43),
+      channelId: DM_CHANNEL_ID,
+      userId: ALEX_ID,
+      content: 'Mi presupuesto por MD',
+      createdAt: daysAgo(1),
+      isDm: true,
+    });
+
+    const member = readValue(
+      await agent.executeTool('search_history', { query: 'presupuesto' }, event),
+    );
+    const memberIds = (member.matches as Array<Record<string, unknown>>).map((match) => match.id);
+    expect(memberIds).toContain(mid(40));
+    expect(memberIds).toContain(mid(43));
+    expect(memberIds).not.toContain(mid(41));
+    expect(memberIds).not.toContain(mid(42));
+
+    env.settings.update({ access: { adminUsers: [ALEX_ID] } });
+    const admin = readValue(
+      await agent.executeTool('search_history', { query: 'presupuesto' }, event),
+    );
+    const adminIds = (admin.matches as Array<Record<string, unknown>>).map((match) => match.id);
+    expect(adminIds).toEqual(expect.arrayContaining([mid(40), mid(41), mid(42), mid(43)]));
+  });
+
   it('respeta el consentimiento y no revela nada si está desactivado', async () => {
     const { agent } = build();
     seed({ id: mid(23), userId: ALEX_ID, content: 'Informe confidencial', createdAt: daysAgo(1) });

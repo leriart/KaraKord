@@ -1887,6 +1887,7 @@ export class AgentService implements AgentToolPort {
             requesterId: event.userId,
             query: rawQuery,
             allScopes: true,
+            requesterIsAdmin: Boolean(event.userId && isAdmin(settings.access, event.userId)),
             ...(userId ? { userId } : {}),
             ...(fromSelfAll === undefined ? {} : { fromSelf: fromSelfAll }),
             days: Math.max(1, Math.min(90, Number(args.days) || 30)),

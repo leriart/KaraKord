@@ -49,6 +49,8 @@ export interface SearchHistoryInput extends CommonInput {
   limit?: number;
   /** Busca en todos los servidores y MD visibles para el bot, no solo en el canal. */
   allScopes?: boolean;
+  /** Quien pide es owner/admin: puede ver MD y otros servidores. */
+  requesterIsAdmin?: boolean;
 }
 
 export interface CountMentionsInput extends CommonInput {
@@ -119,12 +121,17 @@ export function searchHistory(input: SearchHistoryInput): HistoryRead {
   });
   // Entre servidores y MD se respeta el consentimiento de cada ámbito y los
   // canales apagados.
+  // Un miembro normal solo ve este canal, este servidor y lo que él mismo dijo
+  // en otro sitio: los MD y los servidores ajenos son de otras personas.
   const visible = input.allScopes
-    ? result.messages.filter(
-        (message) =>
-          input.memory.getChannel(message.channelId)?.policy !== 'off' &&
-          input.social.canRemember(message.userId, message.guildId ?? ''),
-      )
+    ? result.messages.filter((message) => {
+        if (input.memory.getChannel(message.channelId)?.policy === 'off') return false;
+        if (!input.social.canRemember(message.userId, message.guildId ?? '')) return false;
+        if (input.requesterIsAdmin) return true;
+        if (message.channelId === input.channelId) return true;
+        if (!message.isDm && input.guildId && message.guildId === input.guildId) return true;
+        return Boolean(input.requesterId) && message.userId === input.requesterId;
+      })
     : result.messages;
   const found = visible.slice(0, limit);
   const total = input.allScopes ? visible.length : result.total;
@@ -160,7 +167,6 @@ export function searchHistory(input: SearchHistoryInput): HistoryRead {
     },
   };
 }
-
 
 /**
  * Cuenta cuántas veces una persona dijo o preguntó algo parecido, separando lo
