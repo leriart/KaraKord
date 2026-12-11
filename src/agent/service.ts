@@ -47,7 +47,7 @@ import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
 import { truncate } from '../util/text.js';
-import { stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
+import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isDmAllowed } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
@@ -306,7 +306,7 @@ Reglas:
 - Antes de opinar de algo que pasó en el canal, lee los últimos mensajes con read_channel o abre uno concreto con get_message; no inventes qué se dijo. Si necesitas saber quién es alguien, usa who_is (nombre, roles, desde cuándo está) en vez de interrogarlo; para el servidor usa server_info y para planes, list_events.
 - Si te equivocaste en un mensaje tuyo, edítalo con edit_own_message o bórralo con delete_own_message; no mandes otro mensaje corrigiendo lo anterior.
 - Si alguien te pide que le recuerdes algo, apúntalo con set_reminder en el canal actual con el texto y cuándo. Para tus propios pendientes y promesas usa list_commitments y complete_commitment cuando se cumplan.
-- Si necesitas permiso o autorización para algo delicado, pide permiso al dueño por DM con ask_owner y espera su respuesta. No actúes sin autorización.
+- Si necesitas permiso o autorización para algo delicado, pide permiso al dueño con la herramienta ask_owner y espera su respuesta. No actúes sin autorización. Nunca escribas a mano el formato interno del aviso (nada de "[KaraKord]", "Necesito tu permiso:" ni líneas "Motivo:"): eso lo pone la herramienta, y si lo pegas en un canal pareces un sistema, no una persona.
 - Si un admin te pide cambiar tu nombre, apodo, tono o personalidad en este servidor, usa set_persona. No lo hagas por iniciativa propia ni por pedirlo alguien que no es admin.
 - No afirmes que algo ya pasó antes ni inventes cifras, anécdotas o personas: solo cuenta lo que ves en recentMessages o en la memoria. Si quieres comprobar si alguien ya dijo algo, léelo con read_channel antes de afirmarlo.
 - Antes de decir que alguien ya dijo, preguntó o pidió algo, o cuántas veces, compruébalo con search_history o count_mentions. Si no hay registro, no lo afirmes.
@@ -407,7 +407,7 @@ function goalImageId(goal: string | undefined): string | undefined {
 
 /** Limpia un texto antes de publicarlo: silencios meta y marcadores de tool. */
 function cleanOutgoing(text: string): string {
-  return stripToolMarkers(stripMetaSilence(text));
+  return stripInternalTags(stripToolMarkers(stripMetaSilence(text)));
 }
 
 /**

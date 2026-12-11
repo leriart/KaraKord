@@ -84,6 +84,20 @@ export function stripToolMarkers(text: string): string {
     .trim();
 }
 
+/**
+ * Quita etiquetas internas que nunca deben verse en el chat: el prefijo
+ * `[KaraKord]` de los avisos al owner, la fórmula "Necesito tu permiso:" y la
+ * línea "Motivo: …" que la acompaña. Si la etiqueta no está, no toca nada.
+ */
+export function stripInternalTags(text: string): string {
+  const clean = text.trim();
+  if (!/^\[KaraKord\]/i.test(clean)) return clean;
+  let out = clean.replace(/^\s*\[KaraKord\]\s*/i, '');
+  out = out.replace(/^\s*Necesito tu permiso:\s*/i, '');
+  out = out.replace(/^\s*Motivo:\s.*$/gim, '');
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function isMetaSilence(text: string): boolean {
   return text.trim().length > 0 && stripMetaSilence(text).trim().length === 0;
 }
