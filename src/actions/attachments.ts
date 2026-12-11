@@ -10,7 +10,7 @@ import {
   MAX_TOTAL_IMAGE_BYTES,
 } from './vision.js';
 import { collectExtraVisualParts } from './visuals.js';
-import { collectVideoParts, isVideoAttachment } from './video.js';
+import { collectVideoParts, isGifAttachment, isVideoAttachment } from './video.js';
 
 export interface AttachmentDeps {
   stt?: SttService;
@@ -117,11 +117,18 @@ async function enrichInner(message: Message, deps: AttachmentDeps): Promise<Enri
   const videoLines: string[] = [];
   let videoHandled = new Set<string>();
   try {
+    // Un GIF adjunto ya entró como imagen (un solo fotograma, sin animación).
+    // Con ffmpeg se sustituye por fotogramas repartidos; si falla, se conserva.
+    const hasGif = attachmentList(message).some((file) => isGifAttachment(file));
+    const gifParts = hasGif && deps.ffmpeg ? parts.filter((part) => part.type === 'image' && part.mimeType === 'image/gif') : [];
+    if (gifParts.length > 0) parts = parts.filter((part) => !gifParts.includes(part));
     const video = await collectVideoParts(message, {
       fetchImpl: deps.fetchImpl,
       ffmpeg: deps.ffmpeg,
+      includeGifs: true,
       maxFrames: Math.max(0, 4 - parts.length),
     });
+    if (gifParts.length > 0 && video.parts.length === 0) parts = [...gifParts, ...parts];
     parts = limitParts([...parts, ...video.parts], 4);
     videoLines.push(...video.lines);
     notes.push(...video.notes);
@@ -153,7 +160,7 @@ async function enrichInner(message: Message, deps: AttachmentDeps): Promise<Enri
     .filter((attachment) => {
       const mime = (attachment.contentType ?? '').toLowerCase();
       const isImage = mime.startsWith('image/');
-      const isVideo = isVideoAttachment(attachment);
+      const isVideo = isVideoAttachment(attachment) || isGifAttachment(attachment);
       const isAudio = !isVideo && (mime.startsWith('audio/') || AUDIO_EXTENSION.test(attachment.name ?? ''));
       if (isVideo && videoHandled.has(attachment.name ?? attachment.url)) return false;
       return !isImage && !isAudio;

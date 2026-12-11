@@ -23,6 +23,8 @@ export interface VideoAttachmentLike {
 
 export interface VideoMessageLike {
   attachments?: { values?: () => Iterable<VideoAttachmentLike> } | null;
+  /** GIF de Tenor/Giphy: Discord los manda como embed `gifv` con un mp4. */
+  embeds?: Array<{ type?: string | null; video?: { url?: string | null } | null; url?: string | null }> | null;
 }
 
 /** Ejecuta un binario y devuelve su salida estándar. Inyectable en pruebas. */
@@ -54,6 +56,8 @@ export interface CollectVideoPartsOptions {
   /** Tope de fotogramas disponibles en este turno. */
   maxFrames?: number;
   maxBytes?: number;
+  /** También abre los GIF adjuntos y los gifv de embeds como fotogramas. */
+  includeGifs?: boolean;
   downloadTimeoutMs?: number;
   ffmpegTimeoutMs?: number;
 }
@@ -65,6 +69,17 @@ export interface CollectVideoPartsResult {
   notes: string[];
   /** Nombres de los vídeos que sí se pudieron leer o intentar. */
   handled: Set<string>;
+}
+
+export function isGifAttachment(attachment: {
+  name?: string | null;
+  contentType?: string | null;
+  url?: string;
+}): boolean {
+  const mime = (attachment.contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (mime === 'image/gif') return true;
+  const name = (attachment.name ?? attachment.url ?? '').split('?')[0] ?? '';
+  return /\.gif$/i.test(name);
 }
 
 export function isVideoAttachment(attachment: {
@@ -138,13 +153,25 @@ export async function collectVideoParts(
   const result: CollectVideoPartsResult = { parts: [], lines: [], notes: [], handled: new Set() };
   const ffmpeg = options.ffmpeg?.trim();
   const collection = message.attachments;
-  if (!collection || typeof collection.values !== 'function') return result;
-  const videos = [...collection.values()].filter(isVideoAttachment).slice(0, 2);
+  const files =
+    collection && typeof collection.values === 'function' ? [...collection.values()] : [];
+  const videos: Array<VideoAttachmentLike & { animated?: boolean }> = files
+    .filter((file) => isVideoAttachment(file) || (options.includeGifs === true && isGifAttachment(file)))
+    .map((file) => ({ ...file, animated: isGifAttachment(file) }));
+  if (options.includeGifs) {
+    for (const embed of message.embeds ?? []) {
+      const url = embed.video?.url;
+      if (embed.type === 'gifv' && url && !videos.some((video) => video.url === url)) {
+        videos.push({ name: 'gif.mp4', contentType: 'video/mp4', url, animated: true });
+      }
+    }
+  }
+  videos.splice(2);
   if (videos.length === 0) return result;
 
   for (const video of videos) result.handled.add(video.name ?? video.url);
   if (!ffmpeg) {
-    result.notes.push('hay un video, pero no hay ffmpeg para leerlo.');
+    result.notes.push('hay un video o GIF, pero no hay ffmpeg para leerlo.');
     return result;
   }
 
@@ -218,10 +245,11 @@ export async function collectVideoParts(
       }
       budget -= taken.length;
       const length = duration ? ` de ${clock(duration)}` : '';
+      const noun = video.animated ? 'GIF' : 'Video';
       result.lines.push(
-        `[Video «${label}»${length}: te llegan ${taken.length} fotograma${taken.length === 1 ? '' : 's'}, ` +
+        `[${noun} «${label}»${length}: te llegan ${taken.length} fotograma${taken.length === 1 ? '' : 's'}, ` +
           `en ${taken.map(clock).join(', ')}, en orden. Reacciona a lo que pasa en ellos como si lo hubieras visto; ` +
-          'no tienes el audio.]',
+          (video.animated ? 'es una animación en bucle.]' : 'no tienes el audio.]'),
       );
     } catch (error) {
       result.notes.push(`${label}: no se pudo leer (${error instanceof Error ? error.name : 'error'}).`);

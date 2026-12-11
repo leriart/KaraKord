@@ -88,4 +88,34 @@ describe('collectVideoParts', () => {
     expect(result.parts).toEqual([]);
     expect(result.notes[0]).toContain('no se pudieron sacar fotogramas');
   });
+
+  it('con includeGifs abre un GIF adjunto y lo describe como animación', async () => {
+    const gif = { name: 'risa.gif', contentType: 'image/gif', size: 500, url: 'https://cdn.example.com/risa.gif' };
+    const runner: VideoRunner = async (command, args) => {
+      if (command.endsWith('ffprobe')) return { stdout: '3.0\n' };
+      await (await import('node:fs/promises')).writeFile(args[args.length - 1] as string, Buffer.from('jpg'));
+      return { stdout: '' };
+    };
+    const base = { ffmpeg: '/usr/bin/ffmpeg', runner, fetchImpl, lookup: lookup as never };
+    const sin = await collectVideoParts({ attachments: { values: () => [gif] } }, base);
+    expect(sin.parts).toEqual([]);
+    const con = await collectVideoParts({ attachments: { values: () => [gif] } }, { ...base, includeGifs: true });
+    expect(con.parts.length).toBe(2);
+    expect(con.lines[0]).toContain('GIF');
+    expect(con.lines[0]).toContain('bucle');
+  });
+
+  it('con includeGifs abre el gifv de un embed de Tenor', async () => {
+    const runner: VideoRunner = async (command, args) => {
+      if (command.endsWith('ffprobe')) return { stdout: '2\n' };
+      await (await import('node:fs/promises')).writeFile(args[args.length - 1] as string, Buffer.from('jpg'));
+      return { stdout: '' };
+    };
+    const result = await collectVideoParts(
+      { embeds: [{ type: 'gifv', video: { url: 'https://media.tenor.com/x.mp4' } }] },
+      { ffmpeg: '/usr/bin/ffmpeg', runner, fetchImpl, lookup: lookup as never, includeGifs: true },
+    );
+    expect(result.parts.length).toBe(2);
+    expect(result.lines[0]).toContain('GIF');
+  });
 });
