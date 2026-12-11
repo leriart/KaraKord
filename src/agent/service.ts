@@ -46,6 +46,7 @@ import { detectStyle } from '../voice/prosody.js';
 import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
+import { repeatedDmReason } from '../util/repeat.js';
 import { truncate } from '../util/text.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
@@ -5588,6 +5589,26 @@ export class AgentService implements AgentToolPort {
     return { guildId: call.guildId, channelId: call.channelId };
   }
 
+  /**
+   * ¿Ya se le dijo casi lo mismo a esta persona por MD hace un momento?
+   * Devuelve el motivo para no enviar, o null si el mensaje es nuevo.
+   */
+  private recentDmRepeat(userId: string, text: string): string | null {
+    try {
+      const botId = this.deps.client.user?.id ?? '';
+      const conversation = this.deps.memory
+        .listDmConversations(botId, 200)
+        .find((entry) => entry.partnerId === userId);
+      if (!conversation) return null;
+      const recent = this.deps.memory.dmTranscript(conversation.channelId, 12);
+      const lastBot = [...recent].reverse().find((message) => message.role === 'assistant');
+      if (!lastBot) return null;
+      return repeatedDmReason(lastBot, text);
+    } catch {
+      return null;
+    }
+  }
+
   /** MD directo (sin aprobación) a alguien ya autorizado por el owner. */
   private async sendDmDirect(
     userId: string,
@@ -5603,6 +5624,13 @@ export class AgentService implements AgentToolPort {
   }> {
     const user = await this.deps.client.users.fetch(userId).catch(() => null);
     if (!user) return { kind: 'write', sent: false, ok: false, error: 'usuario no encontrado' };
+    // No repetir el mismo mensaje a la misma persona en caliente: dos turnos
+    // seguidos acaban mandando dos veces la presentación y queda como un bot
+    // que no escucha.
+    const repeated = this.recentDmRepeat(userId, text);
+    if (repeated) {
+      return { kind: 'write', sent: false, ok: false, error: repeated };
+    }
     try {
       const sent = await user.send({
         content: truncate(text, MAX_AGENT_TEXT),

@@ -1,0 +1,37 @@
+import { jaccard, normalize, tokenize } from './text.js';
+
+/**
+ * Motivo por el que no conviene mandar otro DM casi igual, o null si el
+ * mensaje es nuevo. Evita el doble saludo: dos turnos seguidos acaban
+ * presentándose dos veces con la misma persona.
+ */
+export function repeatedDmReason(
+  lastBot: { content?: string | null; createdAt: number } | undefined,
+  text: string,
+  now = Date.now(),
+  windowMs = 45 * 60_000,
+  threshold = 0.5,
+): string | null {
+  if (!lastBot) return null;
+  if (now - lastBot.createdAt > windowMs) return null;
+  const previous = normalize(lastBot.content ?? '');
+  const next = normalize(text);
+  if (!previous || !next) return null;
+
+  const similarity = jaccard(previous, next);
+  // Contención: cuánto del mensaje más corto ya estaba dicho. Sirve cuando el
+  // segundo saludo añade frases y el Jaccard se queda corto.
+  const setA = new Set(tokenize(previous));
+  const setB = new Set(tokenize(next));
+  let shared = 0;
+  for (const token of setA) if (setB.has(token)) shared += 1;
+  const containment = shared / Math.max(1, Math.min(setA.size, setB.size));
+
+  const bothIntroduce = /\bsoy neisa\b/.test(previous) && /\bsoy neisa\b/.test(next);
+  const repeated =
+    similarity >= threshold ||
+    containment >= 0.7 ||
+    (bothIntroduce && similarity >= 0.25);
+  if (!repeated) return null;
+  return 'ya le escribiste algo muy parecido hace menos de una hora; no repitas el mensaje ni el saludo';
+}
