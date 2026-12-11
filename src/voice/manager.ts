@@ -288,6 +288,8 @@ interface VoiceSession {
   bargeLevel: Map<string, number>;
   /** Nombres vistos en el VC, incluso después de que alguien se salga. */
   knownNames: Map<string, { names: string[]; seenAt: number }>;
+  /** Audio corto de relleno («mmm») ya sintetizado, para cubrir la espera. */
+  fillerPath?: string;
   /** Últimas frases dichas por el bot, para no repetirse. */
   recentSpoken: string[];
   /** Resumen rodante de la llamada para no perder el hilo en charlas largas. */
@@ -548,6 +550,30 @@ export class VoiceManager {
       session.connection.destroy();
     } catch {
       // ya destruida
+    }
+  }
+
+  /**
+   * Relleno de espera: sintetiza una vez «Mmm…» y lo reproduce si el
+   * reproductor está libre. No bloquea ni encola la respuesta real.
+   */
+  private async playFiller(session: VoiceSession, style?: SpeechStyle): Promise<void> {
+    if (session.destroyed || !this.canSpeak) return;
+    if (session.player.state.status === AudioPlayerStatus.Playing) return;
+    try {
+      if (!session.fillerPath) {
+        const audio = await this.deps.tts.synthesize('Mmm…', undefined, {
+          skipWaveform: true,
+          ...(style ? { style } : {}),
+        });
+        session.fillerPath = audio.path;
+      }
+      // El reproductor pudo arrancar mientras se sintetizaba el relleno.
+      if ((session.player.state.status as string) === AudioPlayerStatus.Playing) return;
+      session.player.play(createAudioResource(session.fillerPath, { inputType: StreamType.OggOpus }));
+      this.deps.metrics.counter('karakord_voice_filler_total');
+    } catch (error) {
+      this.deps.logger.debug({ err: error, guildId: session.guildId }, 'No se pudo reproducir el relleno');
     }
   }
 
@@ -2626,6 +2652,11 @@ export class VoiceManager {
       // jurado, tambien el 1:1: una persona no contesta cada "mmm" ni cada
       // risa, pero puede tener curiosidad y sumarse cuando aporta.
       let respond = addressed && !addressedToOther;
+      // Jurado en paralelo: en los turnos con pinta de invitación se lanza la
+      // decisión y la respuesta a la vez. Si el jurado dice que no, la
+      // respuesta se descarta antes de sonar: se ahorra su latencia (~2 s).
+      let pendingJudge: Promise<{ action: 'speak' | 'silent'; reason: string; failed?: boolean }> | null =
+        null;
       if (!respond && !backchannel) {
         // En 1:1 no hace falta otro viaje al modelo para decidir si habla:
         // la persona ya está hablando con ella y el coste de dudar se nota.
@@ -2636,25 +2667,40 @@ export class VoiceManager {
           const words = query.trim().split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
           respond = kind === 'question' || words >= 4;
         } else {
-          const judged = await this.decideVoiceParticipation(session, {
-            speakerId: userId,
-            speakerName: authorName,
-            query,
-            kind,
-            humanParticipants,
-            addressed,
-            soloCall,
-            addressedToOther,
-            respondToAll: voiceSettings.respondToAll,
-          });
-          if (judged.failed) {
-            respond = fallbackRespond;
-          } else if (judged.action === 'speak') {
+          const words = query.trim().split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
+          const likelyInvitation =
+            kind === 'question' ||
+            words >= 8 ||
+            session.timeline.silenceMs() > 2_500 ||
+            voiceSettings.respondToAll === true;
+          const judge = () =>
+            this.decideVoiceParticipation(session, {
+              speakerId: userId,
+              speakerName: authorName,
+              query,
+              kind,
+              humanParticipants,
+              addressed,
+              soloCall,
+              addressedToOther,
+              respondToAll: voiceSettings.respondToAll,
+            });
+          if (likelyInvitation) {
+            // Se lanza ya y se consulta antes de hablar. Mientras decide, el
+            // turno sigue construyendo contexto y generando la respuesta.
+            pendingJudge = judge();
             respond = true;
-            this.deps.logger.debug(
-              { userId, reason: judged.reason },
-              'El jurado de voz decidio hablar',
-            );
+          } else {
+            const judged = await judge();
+            if (judged.failed) {
+              respond = fallbackRespond;
+            } else if (judged.action === 'speak') {
+              respond = true;
+              this.deps.logger.debug(
+                { userId, reason: judged.reason },
+                'El jurado de voz decidio hablar',
+              );
+            }
           }
         }
       }
@@ -3108,6 +3154,12 @@ export class VoiceManager {
           'Plan de voz del turno',
         );
       }
+      // Si el modelo tarda, un «mmm» cubre el silencio: suena a que está
+      // pensando en vez de a que se colgó. Se cancela en cuanto hay respuesta.
+      const fillerTimer = setTimeout(() => {
+        void this.playFiller(session, speechPlan?.style).catch(() => undefined);
+      }, 900);
+      fillerTimer.unref?.();
       let reply: BrainReply | undefined;
       let firstAudioMs: number | null = null;
       let turnLatencyMs: number | null = null;
@@ -3226,6 +3278,22 @@ export class VoiceManager {
           this.deps.logger.debug(
             { guildId: session.guildId, userId, newerTurns: newer.count, addressed: newer.addressed },
             'Respuesta de voz descartada: otra persona tomó el turno',
+          );
+          return;
+        }
+      }
+      clearTimeout(fillerTimer);
+      // El jurado paralelo decide ahora: si prefiere silencio, no se dice nada.
+      if (pendingJudge) {
+        const judged = await pendingJudge.catch(() => ({ action: 'silent' as const, reason: 'jurado no disponible', failed: true }));
+        pendingJudge = null;
+        if (judged.failed) {
+          this.deps.logger.debug({ guildId: session.guildId }, 'El jurado paralelo fallo; se mantiene la respuesta');
+        } else if (judged.action !== 'speak') {
+          this.deps.metrics.counter('karakord_voice_judge_silent_after_generation_total');
+          this.deps.logger.debug(
+            { guildId: session.guildId, reason: judged.reason },
+            'El jurado paralelo decidio silencio: respuesta descartada',
           );
           return;
         }
