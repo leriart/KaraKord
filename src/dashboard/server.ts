@@ -773,6 +773,142 @@ function describeMessageContent(content: string): {
     return { removed: params.data.id };
   });
 
+  // ------------------------- presentación de Neisa (estatus, foto y banner)
+  // El servicio `SelfPresentation` valida formatos y límites; estas rutas solo
+  // exponen su estado y dejan al owner aplicar cambios a mano.
+  const SELF_CANDIDATE_ID = /^(drawing|wardrobe):[A-Za-z0-9_-]{1,80}$/;
+
+  app.get('/api/self-presentation', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    if (!deps.selfPresentation) return { enabled: false };
+    const presentation = deps.selfPresentation;
+    return {
+      enabled: true,
+      config: deps.settings.get().presence.selfExpression,
+      current: await presentation.current(),
+      candidates: await presentation.candidates(),
+      wardrobe: await presentation.listWardrobe(),
+      limits: {
+        avatar: presentation.imageLimit('avatar'),
+        banner: presentation.imageLimit('banner'),
+      },
+    };
+  });
+
+  app.get('/api/self-presentation/candidates/:id/image', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = z.object({ id: z.string().regex(SELF_CANDIDATE_ID) }).safeParse(request.params);
+    if (!params.success || !deps.selfPresentation) {
+      return reply.code(404).send({ error: 'Imagen no encontrada' });
+    }
+    const found = await deps.selfPresentation.readCandidate(params.data.id);
+    if (!found) return reply.code(404).send({ error: 'Imagen no encontrada' });
+    return reply
+      .type(found.mime)
+      .header('cache-control', 'private, no-store')
+      .header('x-content-type-options', 'nosniff')
+      .send(found.data);
+  });
+
+  app.post('/api/self-presentation/wardrobe', { bodyLimit: 12 * 1024 * 1024 }, async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    if (!deps.selfPresentation) {
+      return reply.code(400).send({ error: 'La presentación no está disponible' });
+    }
+    const body = z
+      .object({
+        name: z.string().min(1).max(120),
+        // Imagen en base64 (sin prefijo data:). 8 MB como máximo una vez decodificada.
+        data: z.string().min(16).max(11_500_000).regex(/^[A-Za-z0-9+/=\s]+$/),
+      })
+      .safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Imagen invalida' });
+    try {
+      const image = await deps.selfPresentation.addToWardrobe({
+        name: body.data.name,
+        data: Buffer.from(body.data.data, 'base64'),
+      });
+      deps.memory.audit({
+        actor: session.user.username,
+        action: 'self.wardrobe.add',
+        target: image.id,
+        detail: { mime: image.mime, bytes: image.bytes },
+        ip: clientIp(request),
+      });
+      return { image, wardrobe: await deps.selfPresentation.listWardrobe() };
+    } catch (error) {
+      return reply.code(400).send({ error: validationMessage(error) });
+    }
+  });
+
+  app.delete('/api/self-presentation/wardrobe/:id', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    const params = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) }).safeParse(request.params);
+    if (!params.success || !deps.selfPresentation) {
+      return reply.code(404).send({ error: 'Imagen no encontrada' });
+    }
+    if (!(await deps.selfPresentation.removeFromWardrobe(params.data.id))) {
+      return reply.code(404).send({ error: 'Imagen no encontrada' });
+    }
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'self.wardrobe.remove',
+      target: params.data.id,
+      ip: clientIp(request),
+    });
+    return { wardrobe: await deps.selfPresentation.listWardrobe() };
+  });
+
+  app.post('/api/self-presentation/apply', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    if (!deps.selfPresentation) {
+      return reply.code(400).send({ error: 'La presentación no está disponible' });
+    }
+    const body = z
+      .object({ kind: z.enum(['avatar', 'banner']), id: z.string().regex(SELF_CANDIDATE_ID) })
+      .safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Datos invalidos' });
+    const result = await deps.selfPresentation.setImage(body.data.kind, body.data.id, {
+      actor: session.user.username,
+      reason: 'elegido desde el panel',
+      force: true,
+    });
+    if (!result.ok) {
+      return reply.code(400).send({ error: result.error ?? 'No se pudo aplicar la imagen' });
+    }
+    return { ok: true, kind: body.data.kind };
+  });
+
+  app.post('/api/self-presentation/status', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'owner');
+    if (!session) return;
+    if (!deps.selfPresentation) {
+      return reply.code(400).send({ error: 'La presentación no está disponible' });
+    }
+    const body = z
+      .object({
+        status: z.enum(['online', 'idle', 'dnd', 'invisible']).optional(),
+        text: z.string().max(200).optional(),
+        emoji: z.string().max(32).optional(),
+        activity: z.string().max(200).optional(),
+      })
+      .safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Datos invalidos' });
+    const result = deps.selfPresentation.setStatus(body.data, {
+      actor: session.user.username,
+      force: true,
+    });
+    if (!result.ok) {
+      return reply.code(400).send({ error: result.error ?? 'No se pudo cambiar el estatus' });
+    }
+    return { ok: true, applied: result.applied };
+  });
+
   // ------------------------------------------------------------- settings
   app.get('/api/settings', async (request, reply) => {
     const session = requireAuth(request, reply, auth);

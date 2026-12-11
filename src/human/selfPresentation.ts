@@ -209,8 +209,7 @@ export class SelfPresentation {
   private recentImageChanges(kind?: ProfileImageKind): Array<{ action: string; at: number }> {
     const since = this.now() - 24 * HOUR_MS;
     return this.deps.memory
-      .listAudit(200)
-      .filter((row) => row.createdAt >= since && (kind ? row.action === `self.${kind}` : row.action === 'self.avatar' || row.action === 'self.banner'))
+      .listAuditByAction(kind ? [`self.${kind}`] : ['self.avatar', 'self.banner'], since)
       .filter((row) => (row.detail as { ok?: boolean } | undefined)?.ok !== false)
       .map((row) => ({ action: row.action, at: row.createdAt }));
   }
@@ -316,6 +315,36 @@ export class SelfPresentation {
     return { avatar, banner, seen: Boolean(avatar || banner) };
   }
 
+  /**
+   * Nota breve para el prompt: lo que ella tiene puesto ahora y si cambió su
+   * foto o banner hace poco, para que lo viva con coherencia en la charla.
+   */
+  describeSelf(): string {
+    const presence = this.deps.settings.get().presence;
+    const lines: string[] = [];
+    const parts = [
+      presence.status === 'online' ? '' : `estado ${presence.status}`,
+      presence.customStatus ? `frase «${presence.customStatus}»` : '',
+      presence.activities[0] ? `actividad «${presence.activities[0]}»` : '',
+    ].filter(Boolean);
+    if (parts.length > 0) lines.push(`Tu estatus ahora: ${parts.join(', ')}. Es tuyo: si ya no es cierto, cámbialo.`);
+    const week = this.now() - 7 * 24 * HOUR_MS;
+    const changes = this.deps.memory
+      .listAuditByAction(['self.avatar', 'self.banner'], week)
+      .filter((row) => (row.detail as { ok?: boolean } | undefined)?.ok !== false);
+    for (const kind of ['avatar', 'banner'] as const) {
+      const last = changes.find((row) => row.action === `self.${kind}`);
+      if (!last) continue;
+      const hours = Math.max(1, Math.round((this.now() - last.createdAt) / HOUR_MS));
+      const when = hours < 48 ? `hace ${hours} h` : `hace ${Math.round(hours / 24)} días`;
+      const reason = (last.detail as { reason?: string } | undefined)?.reason;
+      lines.push(
+        `Cambiaste tu ${kind === 'avatar' ? 'foto de perfil' : 'banner'} ${when}${reason ? ` (${truncate(reason, 100)})` : ''}. Si alguien lo nota, cuéntalo con naturalidad.`,
+      );
+    }
+    return lines.join('\n');
+  }
+
   // ------------------------------------------------------------ cambios
 
   /**
@@ -358,6 +387,7 @@ export class SelfPresentation {
         action: `self.${kind}`,
         target: candidateId,
         detail: { ok: false, error: message },
+        createdAt: this.now(),
       });
       return { ok: false, error: truncate(message, 200) };
     }
@@ -367,6 +397,7 @@ export class SelfPresentation {
       action: `self.${kind}`,
       target: candidateId,
       detail: { ok: true, label: candidate.label, reason: options.reason ? truncate(options.reason, 200) : undefined },
+      createdAt: this.now(),
     });
     this.deps.metrics?.counter('karakord_self_image_changes_total', { kind });
     return { ok: true };
@@ -385,9 +416,7 @@ export class SelfPresentation {
       return { ok: false, error: 'estado no válido (online, idle, dnd o invisible)' };
     }
     const since = this.now() - HOUR_MS;
-    const recent = this.deps.memory
-      .listAudit(100)
-      .filter((row) => row.action === 'self.status' && row.createdAt >= since).length;
+    const recent = this.deps.memory.listAuditByAction(['self.status'], since).length;
     if (!options.force && recent >= STATUS_PER_HOUR) {
       return { ok: false, error: 'ya cambiaste tu estatus demasiadas veces esta hora; déjalo un rato' };
     }
@@ -401,7 +430,12 @@ export class SelfPresentation {
     }
     if (Object.keys(patch).length === 0) return { ok: false, error: 'no indicaste nada que cambiar' };
     this.deps.settings.update({ presence: patch }, options.actor);
-    this.deps.memory.audit({ actor: options.actor, action: 'self.status', detail: { ok: true, ...patch } });
+    this.deps.memory.audit({
+      actor: options.actor,
+      action: 'self.status',
+      detail: { ok: true, ...patch },
+      createdAt: this.now(),
+    });
     this.deps.refreshPresence?.();
     this.deps.metrics?.counter('karakord_self_status_changes_total');
     return { ok: true, applied: patch };

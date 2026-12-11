@@ -59,7 +59,7 @@ los defaults del entorno y se sigue funcionando.
 | `memory` | `recallTopK`, `minConfidence`, `retentionDays`, `semanticRecall` |
 | `voice` | enabled, TTS/STT, maxChars, barge-in, respondToAll, streaming, turnQuietMs, DM announce, RMS, sesión |
 | `budget` | `dailyCents`, coste por millón de tokens de entrada/salida |
-| `presence` | actividades, intervalo, estado, estado personalizado y emoji |
+| `presence` | actividades, intervalo, estado, estado personalizado y emoji; `selfExpression` (interruptores, pulso autónomo, horas mínimas y tope diario de cambios de foto/banner que elige el bot) |
 | `summary` | hora y mínimo de mensajes |
 | `identity` | nombre, apodo, idioma (`es`/`en`/`auto`), tono, emoji, prompt |
 | `humanity` | timing, atención, iniciativa, relación, acciones, voz, divulgación |

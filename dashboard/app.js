@@ -2406,6 +2406,128 @@ async function saveSettings(form) {
   flash('Ajustes guardados y auditados.');
 }
 
+// ------------------------------------------------- presentación de Neisa
+
+const SELF_STATUS_LABEL = {
+  online: 'En línea',
+  idle: 'Ausente',
+  dnd: 'No molestar',
+  invisible: 'Invisible',
+};
+
+function selfLimitText(limit) {
+  if (!limit) return 'sin datos';
+  if (limit.allowed) return 'puede cambiarla ahora';
+  if (Number(limit.waitMinutes) > 0) return `en ${Number(limit.waitMinutes)} min`;
+  return limit.reason ? esc(limit.reason) : 'no disponible';
+}
+
+function selfPresentationMarkup(data, isOwner) {
+  const current = data.current ?? {};
+  const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+  const wardrobe = Array.isArray(data.wardrobe) ? data.wardrobe : [];
+  const activities = Array.isArray(current.activities) ? current.activities : [];
+  const avatar = current.avatarUrl
+    ? `<img loading="lazy" src="${esc(current.avatarUrl)}" alt="Foto de perfil actual de Neisa" />`
+    : '<div class="self-placeholder">Sin foto</div>';
+  const banner = current.bannerUrl
+    ? `<img loading="lazy" src="${esc(current.bannerUrl)}" alt="Banner actual de Neisa" />`
+    : '<div class="self-placeholder">Sin banner</div>';
+  const candidateGrid = candidates.length
+    ? `<div class="ref-grid">
+        ${candidates.map((candidate) => {
+          const source = candidate.source === 'wardrobe' ? 'Armario' : 'Dibujo';
+          const label = candidate.label || 'Sin nombre';
+          const image = `/api/self-presentation/candidates/${encodeURIComponent(candidate.id)}/image`;
+          const actions = isOwner
+            ? `<div class="self-actions">
+                <button class="btn small" type="button" data-action="self-apply" data-kind="avatar" data-id="${esc(candidate.id)}">Usar de foto</button>
+                <button class="btn small" type="button" data-action="self-apply" data-kind="banner" data-id="${esc(candidate.id)}">Usar de banner</button>
+              </div>`
+            : '';
+          return `<figure class="ref-card self-card">
+            <img loading="lazy" src="${image}" alt="${esc(label)}" />
+            <figcaption class="ref-body">
+              <span class="ref-name" title="${esc(label)}">${esc(label)}</span>
+              <span class="badge">${esc(source)}</span>
+              ${actions}
+            </figcaption>
+          </figure>`;
+        }).join('')}
+      </div>`
+    : '<div class="empty">Todavía no tiene imágenes candidatas.</div>';
+  const wardrobeGrid = wardrobe.length
+    ? `<div class="ref-grid">
+        ${wardrobe.map((image) => `
+          <figure class="ref-card self-card">
+            <img loading="lazy" src="/api/self-presentation/candidates/${encodeURIComponent(`wardrobe:${image.id}`)}/image" alt="${esc(image.name)}" />
+            <figcaption class="ref-body">
+              <span class="ref-name" title="${esc(image.name)}">${esc(image.name)}</span>
+              <span class="hint">${esc(fmtBytes(image.bytes))}</span>
+              ${isOwner ? `<button class="btn small danger" type="button" data-action="self-wardrobe-remove" data-id="${esc(image.id)}">Quitar</button>` : ''}
+            </figcaption>
+          </figure>`).join('')}
+      </div>`
+    : '<div class="empty">El armario está vacío.</div>';
+  const upload = isOwner
+    ? `<form class="ref-upload" data-form="self-wardrobe-upload">
+        <label class="field"><span>Archivo (PNG, JPEG o WEBP, hasta 8 MB)</span><input type="file" name="file" accept="image/png,image/jpeg,image/webp" required /></label>
+        <label class="field"><span>Nombre (opcional)</span><input type="text" name="name" maxlength="120" placeholder="Se toma el nombre del archivo" /></label>
+        <div class="ref-upload-actions">
+          <button class="btn primary" type="submit">Añadir al armario</button>
+          <span class="hint">Neisa podrá usar esta imagen como foto o banner.</span>
+        </div>
+      </form>`
+    : '';
+  const statusForm = isOwner
+    ? `<form data-form="self-status">
+        <div class="panel">
+          <h2>Fijar estatus a mano</h2>
+          <p class="hint">Aplica un estado, una frase corta, un emoji y una actividad sin esperar a que ella lo decida. Deja un campo en blanco para vaciarlo.</p>
+          <div class="grid two">
+            <label class="field"><span>Estado</span>
+              <select name="status">
+                ${Object.entries(SELF_STATUS_LABEL).map(([value, label]) => `<option value="${value}" ${current.status === value ? 'selected' : ''}>${label}</option>`).join('')}
+              </select>
+            </label>
+            <label class="field"><span>Emoji</span><input name="emoji" maxlength="16" value="${esc(current.customEmoji ?? '')}" /></label>
+            <label class="field"><span>Frase</span><input name="text" maxlength="128" value="${esc(current.customStatus ?? '')}" /></label>
+            <label class="field"><span>Actividad</span><input name="activity" maxlength="120" value="${esc(activities[0] ?? '')}" /></label>
+          </div>
+          <div class="row"><button class="btn primary" type="submit">Aplicar estatus</button></div>
+        </div>
+      </form>`
+    : '';
+  return `<div class="panel">
+      <h2>Foto, banner y estatus actuales</h2>
+      <p class="hint">Lo que Discord muestra ahora mismo. Los límites indican cuándo podría volver a cambiarlo por su cuenta; desde el panel puedes aplicarlo igualmente.</p>
+      <div class="self-preview">
+        <figure class="self-figure">${avatar}<figcaption class="hint">Foto actual</figcaption></figure>
+        <figure class="self-figure self-figure-wide">${banner}<figcaption class="hint">Banner actual</figcaption></figure>
+      </div>
+      <div class="grid two">
+        <div class="card"><div class="label">Estado</div><div class="value">${esc(SELF_STATUS_LABEL[current.status] ?? current.status ?? 'sin datos')}</div><div class="sub">${current.customStatus ? `«${esc(current.customStatus)}»` : 'sin frase'}</div></div>
+        <div class="card"><div class="label">Emoji y actividad</div><div class="value">${current.customEmoji ? esc(current.customEmoji) : 'sin emoji'}</div><div class="sub">${activities.length ? activities.map((item) => esc(item)).join(' · ') : 'sin actividad'}</div></div>
+      </div>
+      <div class="row">
+        <span class="badge">Foto: ${selfLimitText(data.limits?.avatar)}</span>
+        <span class="badge">Banner: ${selfLimitText(data.limits?.banner)}</span>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Sus imágenes</h2>
+      <p class="hint">Candidatas para foto o banner: sus dibujos y las imágenes del armario que dejes aquí. ${isOwner ? 'Elige una y aplícala con confirmación.' : 'Solo el owner puede aplicarlas.'}</p>
+      ${candidateGrid}
+    </div>
+    <div class="panel">
+      <h2>Armario</h2>
+      <p class="hint">Imágenes que dejas a su disposición. Se guardan en el servidor y no se envían a ningún proveedor hasta que ella las use.</p>
+      ${wardrobeGrid}
+      ${upload}
+    </div>
+    ${statusForm}`;
+}
+
 // ---------------------------------------------------------------- humanity
 
 async function renderHumanity(main) {
@@ -2421,6 +2543,42 @@ async function renderHumanity(main) {
   const enabledVoice = Object.values(h.voice).filter(Boolean).length;
   const agentOn = s.agent.enabled && s.agent.autonomy;
   const onOff = (value) => (value ? 'sí' : 'no');
+  const canEditPresentation = canManage();
+  const isOwner = state.user?.role === 'owner';
+  const se = s.presence?.selfExpression ?? {
+    enabled: false,
+    status: false,
+    avatar: false,
+    banner: false,
+    autonomous: false,
+    minHoursBetweenImageChanges: 6,
+    dailyImageChanges: 3,
+  };
+  let presentation = null;
+  if (canEditPresentation) {
+    presentation = await api('/api/self-presentation').catch(() => null);
+  }
+  const presentationSettings = canEditPresentation
+    ? `<form data-form="settings">
+        <div class="panel">
+          <h2>Presentación de Neisa</h2>
+          <p class="hint">Neisa puede elegir su estado, su foto y su banner. Aquí decides si puede hacerlo y con qué límites. Abajo puedes aplicarle una imagen o fijar un estatus a mano.</p>
+          <div class="grid two">
+            <label class="check"><input data-path="presence.selfExpression.enabled" data-kind="bool" type="checkbox" ${se.enabled ? 'checked' : ''} /> Permitir que Neisa elija su presentación</label>
+            <label class="check"><input data-path="presence.selfExpression.autonomous" data-kind="bool" type="checkbox" ${se.autonomous ? 'checked' : ''} /> Revisar por su cuenta cómo se siente y si cambia algo</label>
+            <label class="check"><input data-path="presence.selfExpression.status" data-kind="bool" type="checkbox" ${se.status ? 'checked' : ''} /> Permitir cambiar el estatus</label>
+            <label class="check"><input data-path="presence.selfExpression.avatar" data-kind="bool" type="checkbox" ${se.avatar ? 'checked' : ''} /> Permitir cambiar la foto</label>
+            <label class="check"><input data-path="presence.selfExpression.banner" data-kind="bool" type="checkbox" ${se.banner ? 'checked' : ''} /> Permitir cambiar el banner</label>
+            <label class="field"><span>Horas mínimas entre cambios de imagen</span><input data-path="presence.selfExpression.minHoursBetweenImageChanges" data-kind="number" type="number" min="0" max="168" step="1" value="${esc(se.minHoursBetweenImageChanges ?? 6)}" /></label>
+            <label class="field"><span>Cambios de imagen por día</span><input data-path="presence.selfExpression.dailyImageChanges" data-kind="number" type="number" min="0" max="10" step="1" value="${esc(se.dailyImageChanges ?? 3)}" /></label>
+          </div>
+          <div class="row"><button class="btn primary" type="submit">Guardar presentación</button></div>
+        </div>
+      </form>`
+    : '';
+  const presentationSection = canEditPresentation
+    ? `${presentationSettings}${presentation?.enabled ? selfPresentationMarkup(presentation, isOwner) : '<div class="panel"><h2>Presentación de Neisa</h2><div class="notice warn">La presentación no está disponible en este momento.</div></div>'}`
+    : '';
   main.innerHTML = `
     <div class="panel">
       <div class="row" style="align-items:flex-start;justify-content:space-between">
@@ -2664,7 +2822,8 @@ async function renderHumanity(main) {
         <button class="btn ghost" type="button" data-action="humanity-reload">Recargar</button>
         <span class="hint">Cada cambio queda auditado. Los límites duros de participación, acceso y presupuesto siguen aplicándose.</span>
       </div>
-    </form>`;
+    </form>
+    ${presentationSection}`;
 }
 
 // ---------------------------------------------------------------- channels
@@ -4117,6 +4276,30 @@ app.addEventListener('click', async (event) => {
       if (slot) await renderImageReferences(slot);
       return;
     }
+    if (action === 'self-apply') {
+      const kind = button.dataset.kind === 'banner' ? 'banner' : 'avatar';
+      const question = kind === 'avatar' ? '¿Usar esta imagen como foto de perfil?' : '¿Usar esta imagen como banner?';
+      if (!confirm(question)) return;
+      try {
+        await api('/api/self-presentation/apply', { method: 'POST', body: { kind, id } });
+        flash(kind === 'avatar' ? 'Foto actualizada.' : 'Banner actualizado.');
+      } catch (error) {
+        flash(error.message || String(error), 'error');
+      }
+      await loadTab();
+      return;
+    }
+    if (action === 'self-wardrobe-remove') {
+      if (!confirm('¿Quitar esta imagen del armario?')) return;
+      try {
+        await api(`/api/self-presentation/wardrobe/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        flash('Imagen quitada del armario.');
+      } catch (error) {
+        flash(error.message || String(error), 'error');
+      }
+      await loadTab();
+      return;
+    }
     if (action === 'test-ai') {
       const box = document.getElementById('connection-result');
       const target = button.dataset.target === 'judge' ? 'judge' : 'reply';
@@ -4352,6 +4535,48 @@ app.addEventListener('submit', async (event) => {
     }
     if (kind === 'settings') {
       await saveSettings(form);
+      return;
+    }
+    if (kind === 'self-wardrobe-upload') {
+      const file = form.querySelector('input[type="file"]')?.files?.[0];
+      if (!file) throw new Error('Elige una imagen para subir.');
+      const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+      if (!allowed.includes(file.type)) throw new Error('Formato no admitido. Usa PNG, JPEG o WEBP.');
+      if (file.size > 8 * 1024 * 1024) throw new Error('La imagen supera los 8 MB.');
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) {
+        submit.disabled = true;
+        submit.setAttribute('aria-busy', 'true');
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        const data = dataUrl.slice(dataUrl.indexOf(',') + 1);
+        const nameInput = form.querySelector('input[name="name"]');
+        const name = (nameInput?.value ?? '').trim() || file.name.replace(/\.[^.]+$/, '') || 'Imagen';
+        await api('/api/self-presentation/wardrobe', { method: 'POST', body: { name, data } });
+        flash('Imagen añadida al armario.');
+        await loadTab();
+      } finally {
+        if (submit && document.contains(submit)) {
+          submit.disabled = false;
+          submit.removeAttribute('aria-busy');
+        }
+      }
+      return;
+    }
+    if (kind === 'self-status') {
+      const values = new FormData(form);
+      await api('/api/self-presentation/status', {
+        method: 'POST',
+        body: {
+          status: String(values.get('status') ?? 'online'),
+          text: String(values.get('text') ?? ''),
+          emoji: String(values.get('emoji') ?? ''),
+          activity: String(values.get('activity') ?? ''),
+        },
+      });
+      flash('Estatus actualizado.');
+      await loadTab();
       return;
     }
     if (kind === 'audit-filter') {

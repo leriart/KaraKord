@@ -195,3 +195,30 @@ describe('dashboard: chats y actividad del bot', () => {
     }
   });
 });
+
+describe('dashboard: presentación de Neisa', () => {
+  const app = readFileSync(new URL('../dashboard/app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../dashboard/styles.css', import.meta.url), 'utf8');
+
+  it('añade la sección dentro de Humanidad con sus controles', () => {
+    for (const needle of [
+      'Presentación de Neisa',
+      '/api/self-presentation',
+      'presence.selfExpression.enabled',
+      'presence.selfExpression.minHoursBetweenImageChanges',
+      'presence.selfExpression.dailyImageChanges',
+      'data-action="self-apply"',
+      'data-form="self-wardrobe-upload"',
+      'data-form="self-status"',
+    ]) {
+      expect(app, needle).toContain(needle);
+    }
+    expect(css).toContain('.self-preview');
+    expect(css).toContain('.self-figure');
+  });
+
+  it('no añade atributos style en línea nuevos', () => {
+    const total = (app.match(/style="/g) ?? []).length;
+    expect(total).toBeLessThanOrEqual(38);
+  });
+});

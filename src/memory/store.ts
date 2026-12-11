@@ -2394,6 +2394,31 @@ export class MemoryStore {
       );
   }
 
+  /** Auditoría de ciertas acciones desde `since`, de la más reciente a la más antigua. */
+  listAuditByAction(
+    actions: string[],
+    since: number,
+    limit = 100,
+  ): Array<{ action: string; detail?: unknown; createdAt: number }> {
+    if (actions.length === 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT action, detail, created_at FROM audit_log
+          WHERE action IN (${actions.map(() => '?').join(', ')}) AND created_at >= ?
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...actions, since, Math.max(1, Math.min(500, limit))) as Array<{
+      action: string;
+      detail: string | null;
+      created_at: number;
+    }>;
+    return rows.map((row) => ({
+      action: row.action,
+      ...(row.detail ? { detail: safeJson(row.detail) } : {}),
+      createdAt: row.created_at,
+    }));
+  }
+
   listAudit(limit = 100): Array<{
     id: number;
     actor?: string;

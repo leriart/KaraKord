@@ -147,6 +147,22 @@ servidores ni con MD y respetan el consentimiento de memoria.
 | `last_interaction` | Cuándo habló por última vez con una persona (en cualquier servidor o MD si es quien escribe o lo pide un admin) y de qué |
 | `my_recent_messages` | Sus propios mensajes recientes, para no repetirse |
 
+### Presentación propia (estatus, foto y banner)
+
+Lógica en `src/human/selfPresentation.ts`. Las elige ella; no consumen el
+presupuesto de acciones. Se ocultan si `presence.selfExpression.enabled` está
+apagado.
+
+| Herramienta | Uso |
+| --- | --- |
+| `my_profile` | Ve su foto y banner actuales (descritos con el modelo de visión), su estatus, los límites vigentes y las opciones con id (`drawing:<id>` de su galería o `wardrobe:<id>` del armario) |
+| `set_status` | Estado (`online`, `idle`, `dnd`, `invisible`), frase, emoji y actividad; se guarda en `presence.*` y se aplica al instante |
+| `set_profile_image` | Cambia `avatar` o `banner` por una opción de `my_profile`; respeta el tiempo mínimo entre cambios y el tope diario |
+
+Cada cambio queda en la auditoría como `self.avatar`, `self.banner` o
+`self.status` (categoría «Perfil» en «Lo que hizo Neisa»). Si Discord rechaza el
+cambio, se devuelve su mensaje y no gasta el límite.
+
 ### Directorio y entregas en otro sitio
 
 Lógica en `src/agent/directoryTools.ts`.

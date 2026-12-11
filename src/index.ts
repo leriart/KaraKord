@@ -481,6 +481,7 @@ async function main(): Promise<void> {
           { guildId: input.guildId, isDm: input.isDm, text: input.text, flags: life },
         ),
       ];
+      if (settings.get().presence.selfExpression.enabled) blocks.push(selfPresentation.describeSelf());
       const recent = memory.recentMessages(input.channelId, 20);
       const lastBotMessage = [...recent].reverse().find((entry) => entry.role === 'assistant');
       const relationship = social.getRelationshipForContext(input.userId, scope);

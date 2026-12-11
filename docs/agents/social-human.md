@@ -118,6 +118,12 @@ Controlada por `humanity.life` (`enabled`, `routine`, `emotions`, `opinions`,
 - **Curiosidad** (`src/human/curiosity.ts`): decide cuándo preguntar de vuelta,
   sobre un interés conocido y sin interrogar; en grupo solo con reciprocidad o
   confianza alta.
+- **Presentación propia** (`src/human/selfPresentation.ts`): ella elige su
+  estatus, su foto de perfil y su banner entre sus dibujos y un armario que deja
+  el operador. Puede verse (visión), conoce lo que tiene puesto y lo que cambió
+  hace poco, y cada 3 h revisa por su cuenta si algo ya no es cierto; casi
+  siempre no toca nada. Límites en `presence.selfExpression` (interruptores,
+  horas mínimas entre cambios y tope diario).
 - **Voz propia** (`src/human/personaVoice.ts`): los avisos automáticos
   (recordatorio apuntado, dibujo encargado o entregado, confirmación de una
   entrega) los redacta el modelo con el carácter configurado y el hilo reciente;
