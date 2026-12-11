@@ -635,12 +635,15 @@ export class AgentService implements AgentToolPort {
     const goal = (event.goal ?? '').trim();
     if (!goal) return true;
     const action =
-      /\b(env[ií]a|mand[ae]|dibuj\w*|busc\w*|recu[eé]rd\w*|borra|edita|cambia|entra|cae|s[aá]l|reacciona|sticker|gif|meme|nota de voz|audio|llama|pide|avisa|programa|agenda|banea|expulsa|silencia|crea|abre|lee|qui[eé]n es|cu[aá]ntos|qu[eé] hora)\b/i.test(
+      /\b(env[ií]a|mand[ae]|dibuj\w*|busc\w*|recu[eé]rd\w*|borra|edita|cambia|entra|cae|s[aá]l|reacciona|sticker|gif|meme|nota de voz|audio|llama|pide|avisa|programa|agenda|banea|expulsa|silencia|crea|abre|lee|qui[eé]n es|cu[aá]ntos|qu[eé] hora|mu[eé]stra|p[aá]salo|comparte|mira|revisa|opina|qu[eé] opinas|qu[eé] ves|fijate|f[ií]jate|dime|cu[eé]ntame|explica|resume|traduce|calcula|compara|busca|conecta|desconecta|join|sal del canal|toma|haz|hazlo|hazme|pon|quita|actualiza|arregla|corrige)\b/i.test(
         goal,
       );
     if (action) return true;
     if (event.imageId) return true;
-    if (goal.length <= 80) return false;
+    // Antes cualquier mensaje corto se descartaba sin consultar. Eso dejaba
+    // al agente sin herramientas justo cuando el pedido era breve ("mira la
+    // captura", "y eso?"). Ahora se pregunta al juez siempre que haya un
+    // mensaje, y solo se descarta si el juez dice que no hace falta.
     const judge = this.deps.judgeBrain;
     if (!judge) return true;
     try {
@@ -654,7 +657,7 @@ export class AgentService implements AgentToolPort {
           {
             role: 'system',
             content:
-              'Decide si este mensaje requiere que un bot de Discord haga una acción concreta (enviar algo, buscar en internet, dibujar, recordar, moderar, entrar a voz, mirar historial) o si es solo conversación. Responde SOLO JSON: {"tools":true|false}.',
+              'Decide si este mensaje puede beneficiarse de que un bot de Discord use herramientas: enviar algo, buscar en internet, dibujar, recordar, moderar, entrar a voz, mirar historial, leer imagenes o capturas, revisar mensajes anteriores, opinar sobre algo que le mandan, resolver una duda con datos, mandar un sticker o gif. Ante la duda responde true: es mejor intentar la herramienta que quedarse en charla. Responde false solo si es pura charla social (un saludo, una risa, un que onda) sin nada que consultar ni hacer. Responde SOLO JSON: {"tools":true|false}.',
           },
           { role: 'user', content: goal.slice(0, 500) },
         ],
