@@ -17,6 +17,11 @@ describe('elección del mejor modelo de imagen', () => {
   it('el anime manda aunque sea NSFW', () => {
     expect(pickImageModel('replicate', 'anime nsfw', base)).toBe('cjwbw/anything-v4.0');
   });
+  it('usa FLUX 2 Max cuando piden máxima calidad', () => {
+    expect(pickImageModel('replicate', 'retrato hiperrealista 4k', base)).toBe(
+      'black-forest-labs/flux-2-max',
+    );
+  });
   it('en otros proveedores respeta el modelo del panel', () => {
     expect(pickImageModel('aihorde', 'anime nsfw', 'Juggernaut XL')).toBe('Juggernaut XL');
   });

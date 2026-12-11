@@ -107,6 +107,8 @@ const NSFW_RE =
   /(?:^|\b)(nsfw|desnud[oa]?|tetas|pechos|culo|nalgas|pene|vagina|sexo|sexual|erotic[oa]?|sensual|lencer[ií]a|bikini|ropa interior|hentai|lewd|explicit|topless|nude)(?:\b|$)/i;
 const ANIME_RE =
   /(?:^|\b)(anime|manga|ilustraci[oó]n|chibi|waifu|dibujo|cel.?shad|caricatura|kawaii)(?:\b|$)/i;
+const QUALITY_RE =
+  /(?:^|\b)(4k|8k|ultra|ultradetalle|m[aá]xima calidad|alta resoluci[oó]n|hiperrealista|hiperrealismo|detalle m[aá]ximo)(?:\b|$)/i;
 
 /**
  * En Replicate, cada tarea tiene su mejor modelo:
@@ -120,6 +122,8 @@ export function pickImageModel(providerId: string, prompt: string, configuredMod
   const text = String(prompt || '');
   if (ANIME_RE.test(text)) return 'cjwbw/anything-v4.0';
   if (NSFW_RE.test(text)) return 'lucataco/realistic-vision-v5.1';
+  // Si piden máxima calidad, FLUX 2 Max; si no, el modelo configurado (FLUX 3.1).
+  if (QUALITY_RE.test(text)) return 'black-forest-labs/flux-2-max';
   return configuredModel;
 }
 
@@ -269,6 +273,9 @@ async function generatePollinationsImage(
  * de la comunidad permiten contenido adulto; el filtro depende del modelo
  * elegido, no de la API.
  */
+/** Cache de versión por modelo: la versión no cambia entre peticiones. */
+const replicaVersionCache = new Map<string, string>();
+
 async function generateReplicateImage(
   target: CloudImageTarget,
   request: CloudImageRequest,
@@ -295,6 +302,23 @@ async function generateReplicateImage(
     ...(match ? { width: Number(match[1]), height: Number(match[2]) } : {}),
   };
 
+  // Resolver la version antes de crear evita un POST que responde 404 y
+  // consume el cupo de creacion (Replicate limita a 1 por rafaga).
+  let resolvedVersion: string | null = null;
+  if (model.includes(':')) {
+    resolvedVersion = model.split(':')[1] ?? null;
+  } else {
+    resolvedVersion = replicaVersionCache.get(model) ?? null;
+    if (!resolvedVersion) {
+      const infoRes = await fetchImpl(`${base}/models/${model}`, { headers, signal });
+      if (infoRes.ok) {
+        const info = (await infoRes.json()) as Record<string, unknown>;
+        resolvedVersion = firstString(asRecord(info.latest_version).id) ?? null;
+        if (resolvedVersion) replicaVersionCache.set(model, resolvedVersion);
+      }
+    }
+  }
+
   const create = (url: string, body: Record<string, unknown>) =>
     fetchImpl(url, {
       method: 'POST',
@@ -305,17 +329,9 @@ async function generateReplicateImage(
 
   // Los modelos oficiales aceptan /models/{owner}/{name}/predictions; los de
   // la comunidad suelen exigir la version concreta en /predictions.
-  const explicit = model.includes(':') ? model.split(':') : null;
-  let created = explicit
-    ? await create(`${base}/predictions`, { version: explicit[1], input })
+  let created = resolvedVersion
+    ? await create(`${base}/predictions`, { version: resolvedVersion, input })
     : await create(`${base}/models/${model}/predictions`, { input });
-
-  if (created.status === 404 && !explicit) {
-    const infoRes = await fetchImpl(`${base}/models/${model}`, { headers, signal });
-    const info = infoRes.ok ? ((await infoRes.json()) as Record<string, unknown>) : {};
-    const version = firstString(asRecord(info.latest_version).id);
-    if (version) created = await create(`${base}/predictions`, { version, input });
-  }
 
   if (!created.ok) {
     const detail = sanitize(await readErrorBody(created), target.apiKey);
