@@ -98,7 +98,7 @@ export function looksLikeVoiceToolRequest(query: string): boolean {
 export const VOICE_FOLLOW_COOLDOWN_MS = 10_000;
 export const VOICE_GREET_COOLDOWN_MS = 60_000;
 /** Tiempo que se tolera un solapamiento antes de ceder el turno (barge-in). */
-export const VOICE_BARGE_IN_GRACE_MS = 250;
+export const VOICE_BARGE_IN_GRACE_MS = 500;
 /** Silencio mínimo por defecto antes de que KaraKord tome la palabra. */
 export const VOICE_TURN_QUIET_MS = 900;
 /** Cada cuánto se evalúa si conviene seguir en la llamada. */
@@ -286,6 +286,8 @@ interface VoiceSession {
   bargeVoice: Map<string, number>;
   /** RMS máximo observado en el turno de cada hablante (filtra ruido y eco). */
   bargeLevel: Map<string, number>;
+  /** Última interrupción aceptada, para no cortar dos veces seguidas. */
+  lastBargeAt?: number;
   /** Nombres vistos en el VC, incluso después de que alguien se salga. */
   knownNames: Map<string, { names: string[]; seenAt: number }>;
   /** Audio corto de relleno («mmm») ya sintetizado, para cubrir la espera. */
@@ -1790,7 +1792,12 @@ export class VoiceManager {
     // palabras cortas sobre silencio ("¡Ah!", "Largo. Largo.") y eso cortaba a
     // Neisa a media frase.
     const level = session.bargeLevel.get(userId) ?? 0;
-    if (level < voiceSettings.minRms) return false;
+    // Se pide el doble del mínimo de voz: un murmullo o el roce del micro no
+    // interrumpe, solo alguien hablando de verdad.
+    if (level < Math.max(voiceSettings.minRms * 2, voiceSettings.minRms + 0.01)) return false;
+    // Una interrupción por frase basta: si ya cedió el turno hace nada, no se
+    // vuelve a cortar (antes se encadenaban dos seguidas).
+    if (session.lastBargeAt && Date.now() - session.lastBargeAt < 4_000) return false;
     const strongInterrupt =
       /^(?:no,?\s+(?:espera|para|así no|eso no)|oye|espera|para|alto|un momento|déjame|dejame|escucha)\b/i.test(
         clean,
@@ -1806,8 +1813,9 @@ export class VoiceManager {
       .split(/\s+/)
       .filter((word) => word.length >= 3);
     const distinct = new Set(words);
+    // Tres palabras distintas y 12 caracteres, o una interrupción explícita.
     const substantive =
-      strongInterrupt || (distinct.size >= 2 && clean.length >= 10) || words.length >= 3;
+      strongInterrupt || (distinct.size >= 3 && clean.length >= 12) || words.length >= 4;
     if (!substantive) return false;
     const echo = isLikelyEcho(
       clean,
@@ -1817,6 +1825,7 @@ export class VoiceManager {
     if (echo) return false;
     session.bargeTimers.get(userId) && clearTimeout(session.bargeTimers.get(userId));
     session.bargeTimers.delete(userId);
+    session.lastBargeAt = Date.now();
     this.deps.logger.debug(
       { guildId: session.guildId, userId, partial: clean.slice(0, 80), level: Number(level.toFixed(4)) },
       'Barge-in confirmado: el bot se calla',
