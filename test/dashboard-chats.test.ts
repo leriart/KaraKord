@@ -196,6 +196,30 @@ describe('dashboard: chats', () => {
   });
 });
 
+describe('dashboard: whitelist de MD', () => {
+  it('añade, detecta duplicados, rechaza IDs inválidos y avisa al quitar uno ausente', async () => {
+    const { cookie } = await setup();
+    const login = await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'owner', password: 'test-password-123' } });
+    const raw = login.headers['set-cookie'];
+    const sessionCookie = ((Array.isArray(raw) ? raw[0] : raw) ?? '').split(';')[0] ?? cookie;
+    const csrf = (login.json() as { csrf: string }).csrf;
+    const headers = { cookie: sessionCookie, 'x-csrf-token': csrf };
+    const id = '700000000000000123';
+    const first = await app.inject({ method: 'POST', url: '/api/dms/allow', headers, payload: { userId: id } });
+    expect(first.json()).toMatchObject({ ok: true, alreadyAllowed: false });
+    const again = await app.inject({ method: 'POST', url: '/api/dms/allow', headers, payload: { userId: id } });
+    expect(again.json()).toMatchObject({ ok: true, alreadyAllowed: true });
+    expect(env.settings.get().access.dmWhitelist.filter((item) => item === id)).toHaveLength(1);
+    const bad = await app.inject({ method: 'POST', url: '/api/dms/allow', headers, payload: { userId: 'abc' } });
+    expect(bad.statusCode).toBe(400);
+    expect((bad.json() as { error: string }).error).toContain('10 y 25 dígitos');
+    const removed = await app.inject({ method: 'DELETE', url: `/api/dms/allow/${id}`, headers });
+    expect(removed.statusCode).toBe(200);
+    const missing = await app.inject({ method: 'DELETE', url: `/api/dms/allow/${id}`, headers });
+    expect(missing.statusCode).toBe(404);
+  });
+});
+
 describe('dashboard: utilidades de chats', () => {
   it('reemplaza menciones sin romper el texto', () => {
     const text = replaceMentions('<@1234567890> y <@&1234567891> en <#1234567892> <@!1234567890>', {

@@ -135,7 +135,7 @@ describe('dashboard: cuentas de solo lectura', () => {
 
   it('oculta al visor las pestañas cuyas rutas exigen admin', () => {
     const block = /const ADMIN_TABS = new Set\(\[([\s\S]*?)\]\)/.exec(app)?.[1] ?? '';
-    for (const tab of ['jobs', 'privacy', 'models', 'dms', 'connections', 'memory', 'logs', 'audit', 'playground']) {
+    for (const tab of ['chats', 'actions', 'jobs', 'privacy', 'models', 'dms', 'connections', 'memory', 'logs', 'audit', 'playground']) {
       expect(block, tab).toContain(`'${tab}'`);
     }
   });
@@ -150,5 +150,48 @@ describe('dashboard: Copilot en la asignación de modelos', () => {
   it('ofrece los proveedores con inicio de sesión por dispositivo entre los conectados', () => {
     const app = readFileSync(new URL('../dashboard/app.js', import.meta.url), 'utf8');
     expect(app).toContain('const connectedProviders = providers.filter((provider) => provider.connected === true);');
+  });
+});
+
+describe('dashboard: chats y actividad del bot', () => {
+  const app = readFileSync(new URL('../dashboard/app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../dashboard/styles.css', import.meta.url), 'utf8');
+
+  it('registra la pestaña «Lo que hizo Neisa» y su renderizado', () => {
+    expect(app).toContain("['actions', 'Lo que hizo Neisa']");
+    expect(app).toContain("case 'actions': await renderActions(main); break;");
+    expect(app).toContain('/api/activity?');
+  });
+
+  it('ofrece búsqueda global, exportación y citas de respuesta', () => {
+    for (const needle of [
+      'data-form="chat-global"',
+      '/api/chats/search?',
+      '/export?format=',
+      'renderChatQuote',
+      'chat-new-pill',
+      'async function refreshChats',
+    ]) {
+      expect(app, needle).toContain(needle);
+    }
+  });
+
+  it('la actualización en vivo no reconstruye el hilo ni pierde el scroll', () => {
+    const refresh = /async function refreshChats\(\) \{[\s\S]*?\n\}\n/.exec(app)?.[0] ?? '';
+    expect(refresh).toContain('insertAdjacentHTML');
+    expect(refresh).not.toContain('box.innerHTML =');
+    expect(refresh).toContain('keepTop');
+  });
+
+  it('valida IDs duplicados e inválidos en las whitelists', () => {
+    expect(app).toContain('function checkAccessLists(form)');
+    expect(app).toContain('if (!checkAccessLists(form)) return;');
+    expect(app).toContain('ID no válido');
+  });
+
+  it('tiene los estilos de las piezas nuevas', () => {
+    for (const cls of ['.chat-quote', '.chat-event', '.chat-hit', '.chat-new-pill', '.actions-table']) {
+      expect(css, cls).toContain(cls);
+    }
   });
 });

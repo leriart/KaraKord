@@ -2133,17 +2133,20 @@ function describeMessageContent(content: string): {
     const body = z
       .object({ userId: z.string().regex(/^\d{10,25}$/) })
       .safeParse(request.body);
-    if (!body.success) return reply.code(400).send({ error: 'Usuario invalido' });
+    if (!body.success) {
+      return reply.code(400).send({ error: 'ID no válido: usa solo números, entre 10 y 25 dígitos' });
+    }
     const current = deps.settings.get().access.dmWhitelist;
-    const dmWhitelist = current.includes(body.data.userId)
-      ? current
-      : [...current, body.data.userId];
+    if (current.includes(body.data.userId)) {
+      return { ok: true, alreadyAllowed: true, dmWhitelist: current };
+    }
+    const dmWhitelist = [...current, body.data.userId];
     const settings = deps.settings.update(
       { access: { dmWhitelist } },
       session.user.username,
       clientIp(request),
     );
-    return { ok: true, dmWhitelist: settings.access.dmWhitelist };
+    return { ok: true, alreadyAllowed: false, dmWhitelist: settings.access.dmWhitelist };
   });
 
   app.delete('/api/dms/allow/:userId', async (request, reply) => {
@@ -2151,6 +2154,9 @@ function describeMessageContent(content: string): {
     if (!session) return;
     const params = z.object({ userId: z.string().regex(/^\d{10,25}$/) }).safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: 'Usuario invalido' });
+    if (!deps.settings.get().access.dmWhitelist.includes(params.data.userId)) {
+      return reply.code(404).send({ error: 'Ese ID no está en la whitelist de MD' });
+    }
     const dmWhitelist = deps.settings
       .get()
       .access.dmWhitelist.filter((id) => id !== params.data.userId);
