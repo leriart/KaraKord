@@ -47,4 +47,24 @@ describe('acciones propias recientes', () => {
       describeOwnActions({ now: NOW, requesterIsAdmin: true, dms: [], actions: [] }),
     ).toBe('');
   });
+
+  it('lista dibujos entregados en las últimas 24 h y omite los antiguos', () => {
+    const text = describeOwnActions({
+      now: NOW,
+      requesterIsAdmin: true,
+      dms: [],
+      actions: [],
+      drawings: [
+        {
+          prompt: 'un gato astronauta',
+          deliveries: [
+            { target: 'canal-arte', at: NOW - 30 * 60_000 },
+            { target: 'viejo', at: NOW - 5 * 24 * 3_600_000 },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain('entregado a canal-arte hace 30 min');
+    expect(text).not.toContain('viejo');
+  });
 });

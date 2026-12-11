@@ -21,8 +21,15 @@ export interface OwnAction {
   createdAt: number;
 }
 
+export interface OwnDrawing {
+  prompt: string;
+  deliveries: Array<{ target: string; at: number }>;
+}
+
 export interface OwnActionsInput {
   dms: OwnDm[];
+  /** Dibujos propios con sus entregas. */
+  drawings?: OwnDrawing[];
   actions: OwnAction[];
   now: number;
   /** Quien habla es owner/admin. */
@@ -51,6 +58,14 @@ export function describeOwnActions(input: OwnActionsInput): string {
   for (const entry of done) {
     const reason = entry.reason ? `: ${truncate(entry.reason, 100)}` : '';
     lines.push(`- ${entry.kind.replace(/^agent\./, '')} ${ago(entry.createdAt, input.now)}${reason}`);
+  }
+  for (const drawing of input.drawings ?? []) {
+    for (const delivery of drawing.deliveries) {
+      if (input.now - delivery.at > 24 * 3_600_000) continue;
+      lines.push(
+        `- dibujo «${truncate(drawing.prompt, 60)}» entregado a ${delivery.target} ${ago(delivery.at, input.now)}`,
+      );
+    }
   }
   if (lines.length === 0) return '';
   return [

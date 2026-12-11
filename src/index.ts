@@ -413,11 +413,18 @@ async function main(): Promise<void> {
   let responder: ResponseService;
   responder = new ResponseService({
     brain,
-    ownActions: ({ userId }) => {
+    ownActions: async ({ userId }) => {
       const nowMs = Date.now();
       const since = nowMs - 24 * 3_600_000;
+      const gallery = isAdmin(settings.get().access, userId)
+        ? await imageGeneration.gallery(15).catch(() => [])
+        : [];
       return describeOwnActions({
         now: nowMs,
+        drawings: gallery.map((record) => ({
+          prompt: record.prompt,
+          deliveries: record.deliveries ?? [],
+        })),
         requesterIsAdmin: isAdmin(settings.get().access, userId),
         dms: memory.recentBotDms(since, 6).reverse(),
         actions: social

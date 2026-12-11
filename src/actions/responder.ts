@@ -107,7 +107,7 @@ export interface ResponseDeps {
   humanState?: HumanStateService;
   /** Bloque de contexto de vida propia (ánimo, rutina, vínculos, actividades). */
   /** Acciones propias recientes de cualquier ámbito (solo para admins). */
-  ownActions?: (input: { userId: string }) => string;
+  ownActions?: (input: { userId: string }) => string | Promise<string>;
   lifeContext?: (input: {
     guildId?: string;
     channelId: string;
@@ -897,7 +897,7 @@ export class ResponseService {
 
     if (systemMessage && this.deps.ownActions) {
       try {
-        const own = this.deps.ownActions({ userId: authorId });
+        const own = await this.deps.ownActions({ userId: authorId });
         if (own) systemMessage.content += '\n\n' + own;
       } catch (error) {
         this.deps.logger.debug({ err: error }, 'No se pudieron leer las acciones propias');

@@ -274,6 +274,24 @@ describe('herramientas de historial', () => {
     expect(examples.every((example) => example.length <= 160)).toBe(true);
   });
 
+  it('count_mentions cuenta entre canales y MD del propio autor', async () => {
+    const { agent } = build();
+    seed({ id: mid(41), userId: ALEX_ID, content: 'Quiero hablar del examen', createdAt: daysAgo(1) });
+    seed({
+      id: mid(42),
+      channelId: DM_CHANNEL_ID,
+      userId: ALEX_ID,
+      content: 'Otra vez el examen',
+      createdAt: daysAgo(2),
+      isDm: true,
+    });
+    seed({ id: CURRENT_ID, userId: ALEX_ID, content: 'examen?', createdAt: minutesAgo(1) });
+    const value = readValue(
+      await agent.executeTool('count_mentions', { query: 'examen', userId: ALEX_ID }, event),
+    );
+    expect(value.count).toBe(2);
+  });
+
   it('last_interaction encuentra el último contacto en otro canal o MD', async () => {
     const { agent } = build();
     seed({

@@ -35,3 +35,23 @@ export function repeatedDmReason(
   if (!repeated) return null;
   return 'ya le escribiste algo muy parecido hace menos de una hora; no repitas el mensaje ni el saludo';
 }
+
+/**
+ * Motivo para no escribirle otra vez por MD a alguien que aún no respondió al
+ * último mensaje del bot (en las últimas 24 h), o null si se puede escribir.
+ * `transcript` va en orden cronológico.
+ */
+export function unansweredDmReason(
+  transcript: Array<{ role: string; createdAt: number }>,
+  now = Date.now(),
+  windowMs = 24 * 3_600_000,
+): string | null {
+  const lastBot = [...transcript].reverse().find((message) => message.role === 'assistant');
+  if (!lastBot || now - lastBot.createdAt >= windowMs) return null;
+  const answered = transcript.some(
+    (message) => message.role === 'user' && message.createdAt > lastBot.createdAt,
+  );
+  return answered
+    ? null
+    : 'ya le escribiste por MD y todavía no te responde; espera su respuesta antes de insistir';
+}

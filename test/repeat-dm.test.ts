@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { repeatedDmReason } from '../src/util/repeat.js';
+import { repeatedDmReason, unansweredDmReason } from '../src/util/repeat.js';
 
 const now = Date.UTC(2026, 11, 11, 16, 37, 22);
 
@@ -29,5 +29,23 @@ describe('no repetir el mismo DM en caliente', () => {
       createdAt: now - 3 * 60 * 60_000,
     };
     expect(repeatedDmReason(old, 'Hola Mili, soy Neisa, la bot de Leri. ¿Cómo estás hoy?', now)).toBeNull();
+  });
+});
+
+describe('no insistir a quien no respondió', () => {
+  const hour = 3_600_000;
+  it('bloquea un segundo MD si el primero sigue sin respuesta', () => {
+    const transcript = [{ role: 'assistant', createdAt: now - 2 * hour }];
+    expect(unansweredDmReason(transcript, now)).toContain('no te responde');
+  });
+  it('permite escribir si la persona ya respondió', () => {
+    const transcript = [
+      { role: 'assistant', createdAt: now - 3 * hour },
+      { role: 'user', createdAt: now - 2 * hour },
+    ];
+    expect(unansweredDmReason(transcript, now)).toBeNull();
+  });
+  it('permite escribir pasadas 24 horas', () => {
+    expect(unansweredDmReason([{ role: 'assistant', createdAt: now - 30 * hour }], now)).toBeNull();
   });
 });

@@ -46,7 +46,7 @@ import { detectStyle } from '../voice/prosody.js';
 import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { isQuietNow, safeTimezone } from '../util/ids.js';
-import { repeatedDmReason } from '../util/repeat.js';
+import { repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
 import { truncate } from '../util/text.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
@@ -1952,6 +1952,9 @@ export class AgentService implements AgentToolPort {
         const channel = await this.resolveTextChannel(event.channelId, event);
         if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
         return countMentions({
+          allScopes:
+            targetUserId === event.userId ||
+            Boolean(event.userId && isAdmin(settings.access, event.userId)),
           memory: this.deps.memory,
           social: this.deps.social,
           guildId: event.guildId,
@@ -5563,7 +5566,7 @@ export class AgentService implements AgentToolPort {
    * ¿Ya se le dijo casi lo mismo a esta persona por MD hace un momento?
    * Devuelve el motivo para no enviar, o null si el mensaje es nuevo.
    */
-  private recentDmRepeat(userId: string, text: string): string | null {
+  private recentDmRepeat(userId: string, text: string, exemptUnanswered = false): string | null {
     try {
       const botId = this.deps.client.user?.id ?? '';
       const conversation = this.deps.memory
@@ -5573,6 +5576,11 @@ export class AgentService implements AgentToolPort {
       const recent = this.deps.memory.dmTranscript(conversation.channelId, 12);
       const lastBot = [...recent].reverse().find((message) => message.role === 'assistant');
       if (!lastBot) return null;
+      // Una persona no le escribe dos veces a alguien que aún no le contestó.
+      if (!exemptUnanswered) {
+        const unanswered = unansweredDmReason(recent);
+        if (unanswered) return unanswered;
+      }
       return repeatedDmReason(lastBot, text);
     } catch {
       return null;
@@ -5597,7 +5605,11 @@ export class AgentService implements AgentToolPort {
     // No repetir el mismo mensaje a la misma persona en caliente: dos turnos
     // seguidos acaban mandando dos veces la presentación y queda como un bot
     // que no escucha.
-    const repeated = this.recentDmRepeat(userId, text);
+    const repeated = this.recentDmRepeat(
+      userId,
+      text,
+      settings.access.ownerUsers.includes(userId) || settings.access.adminUsers.includes(userId),
+    );
     if (repeated) {
       return { kind: 'write', sent: false, ok: false, error: repeated };
     }

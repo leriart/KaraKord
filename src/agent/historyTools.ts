@@ -56,6 +56,8 @@ export interface CountMentionsInput extends CommonInput {
   /** Persona a contar; el servicio ya resuelve el autor por defecto. */
   userId: string;
   days?: number;
+  /** Cuenta en cualquier servidor o MD. */
+  allScopes?: boolean;
 }
 
 export interface LastInteractionInput extends CommonInput {
@@ -183,13 +185,21 @@ export function countMentions(input: CountMentionsInput): HistoryRead {
 
   const result = input.memory.searchChannelMessages({
     query: input.query,
-    channelId: input.channelId,
+    ...(input.allScopes ? {} : { channelId: input.channelId }),
     userId: input.userId,
     role: 'user',
     since: now - days * DAY_MS,
     limit: 100,
     ...(input.excludeMessageId ? { excludeIds: [input.excludeMessageId] } : {}),
   });
+  if (input.allScopes) {
+    result.messages = result.messages.filter(
+      (message) =>
+        input.memory.getChannel(message.channelId)?.policy !== 'off' &&
+        input.social.canRemember(message.userId, message.guildId ?? ''),
+    );
+    result.total = result.messages.length;
+  }
 
   const timezone = input.memory.timezone;
   const today = result.messages.filter((message) =>
