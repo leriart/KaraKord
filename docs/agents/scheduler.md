@@ -181,6 +181,8 @@ dashboard no exige reiniciar.
 - **El scheduler no bloquea el event loop** más de lo necesario; los handlers
   largos tienen timeout.
 - **La iniciativa respeta horario, consentimiento y presupuesto.**
+- **En pausa global** los jobs `reminder` y `agent.intent` quedan pendientes
+  (`canRun`) y salen al reanudar; no se pierden ni se marcan fallidos.
 - **La zona horaria es explícita**; no se usan horas locales del servidor.
 
 ## Comandos de verificación

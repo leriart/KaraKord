@@ -2687,6 +2687,13 @@ export class VoiceManager {
       // Un turno dirigido al bot conserva un margen mayor porque el cierre por
       // lotes de una frase larga puede tardar sin que el momento se haya perdido.
       const directedTurn = addressed || soloCall;
+      // Pausa global: sigue escuchando y guardando el turno, pero no habla.
+      // Solo el owner puede hablarle en pausa, como en texto.
+      const pausedNow = this.deps.settings.get().behavior.paused;
+      if (pausedNow && !this.deps.settings.get().access.ownerUsers.includes(userId)) {
+        this.deps.metrics.counter('karakord_voice_paused_skipped_total');
+        return;
+      }
       if (isLateVoiceTranscript(timing.endedAt, Date.now(), directedTurn)) {
         this.deps.logger.debug(
           {

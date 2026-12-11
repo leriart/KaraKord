@@ -353,7 +353,16 @@ async function main(): Promise<void> {
   // Los jobs actuales (recordatorios, intents, respuestas tardías) necesitan
   // Discord. Si el cliente no está listo se quedan `pending`: no se marcan
   // fallidos ni se pierden mientras el proceso sigue vivo.
-  const scheduler = new Scheduler(jobs, logger, metrics, { canRun: () => client.isReady() });
+  const scheduler = new Scheduler(jobs, logger, metrics, {
+    // En pausa global los recordatorios y las intenciones del agente esperan
+    // pendientes y salen al reanudar; las respuestas en curso no se retienen.
+    canRun: (job) =>
+      client.isReady() &&
+      !(
+        settings.get().behavior.paused &&
+        (job.type === 'reminder' || job.type === 'agent.intent')
+      ),
+  });
   const reminders = new ReminderService(jobs, client, memory, logger, metrics);
   // Un recordatorio persistido es seguro de reencolar: lleva `deliveredAt` en el
   // payload y no se reenvía si ya salió.

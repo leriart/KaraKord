@@ -239,6 +239,8 @@ Con `KARAKORD_STT_PROVIDER=elevenlabs` (`src/voice/stt.ts`):
 
 ## Invariantes
 
+- **En pausa global la voz escucha y guarda, pero no habla**, salvo si quien
+  habla es owner (`karakord_voice_paused_skipped_total`).
 - **La voz es opcional.** Si está apagada, las herramientas fallan con un error
   claro, no fingen éxito.
 - **Un solo join por guild.** Los joins concurrentes se serializan y reutilizan
