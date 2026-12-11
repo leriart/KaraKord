@@ -140,6 +140,8 @@ export interface AgentIntentInput {
 export interface AgentDeps {
   client: Client;
   brain: Brain;
+  /** Cerebro barato para decidir si el turno necesita herramientas. */
+  judgeBrain?: Brain;
   memory: MemoryStore;
   social: SocialMemory;
   settings: SettingsService;
@@ -533,6 +535,18 @@ export class AgentService implements AgentToolPort {
       }
       // Un solo AbortController por turno: al vencer el timeout se aborta de
       // verdad, y el bucle deja de ejecutar herramientas y envíos.
+      // Ahorro: si el turno es charla pura, no se ejecuta el agente.
+      if (event.type === 'scheduled') {
+        const needed = await this.needsAgentTools(event);
+        if (!needed) {
+          this.deps.metrics.counter('karakord_agent_skipped_total', { reason: 'sin herramientas' });
+          this.deps.logger.debug(
+            { channelId: event.channelId, goal: event.goal?.slice(0, 80) },
+            'Agente omitido: el turno no necesita herramientas',
+          );
+          return { planned: 0, executed: 0, sent: false, skipped: 'no requiere herramientas' };
+        }
+      }
       const controller = new AbortController();
       try {
         return await withTimeout(this.runInner(event, now, controller.signal), 180_000, 'turno de agente', {
@@ -609,6 +623,45 @@ export class AgentService implements AgentToolPort {
       .filter((entry) => entry.kind.startsWith('agent.'))
       .filter((entry) => (event.guildId ? true : entry.channelId === event.channelId))
       .length;
+  }
+
+  /**
+   * ¿Este turno necesita herramientas? La mayoría de los mensajes son charla
+   * pura y el turno de agente cuesta ~30k tokens. Se decide con heurísticas y,
+   * solo si no está claro, con el juez barato. Ante la duda: ejecutar.
+   */
+  private async needsAgentTools(event: AgentEvent): Promise<boolean> {
+    const goal = (event.goal ?? '').trim();
+    if (!goal) return true;
+    const action =
+      /\b(env[ií]a|mand[ae]|dibuj\w*|busc\w*|recu[eé]rd\w*|borra|edita|cambia|entra|cae|s[aá]l|reacciona|sticker|gif|meme|nota de voz|audio|llama|pide|avisa|programa|agenda|banea|expulsa|silencia|crea|abre|lee|qui[eé]n es|cu[aá]ntos|qu[eé] hora)\b/i.test(
+        goal,
+      );
+    if (action) return true;
+    if (event.imageId) return true;
+    if (goal.length <= 80) return false;
+    const judge = this.deps.judgeBrain;
+    if (!judge) return true;
+    try {
+      const reply = await judge.chat({
+        sessionKey: `karakord:agent-gate:${event.channelId ?? 'global'}`,
+        maxTokens: 300,
+        temperature: 0.2,
+        timeoutMs: 4_000,
+        maxRetries: 0,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Decide si este mensaje requiere que un bot de Discord haga una acción concreta (enviar algo, buscar en internet, dibujar, recordar, moderar, entrar a voz, mirar historial) o si es solo conversación. Responde SOLO JSON: {"tools":true|false}.',
+          },
+          { role: 'user', content: goal.slice(0, 500) },
+        ],
+      });
+      return !/"tools"\s*:\s*false/i.test(reply.text);
+    } catch {
+      return true;
+    }
   }
 
   private async runInner(

@@ -215,7 +215,7 @@ export class BrainRouter implements Brain {
     }
 
     const base = (connection.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-    return new OpenClawBrain({
+    const brain = new OpenClawBrain({
       baseUrl: base,
       token: apiKey,
       agentId: params.agentId,
@@ -241,6 +241,9 @@ export class BrainRouter implements Brain {
       healthPath: base.endsWith('/v1') ? '/models' : '/v1/models',
       providerName: 'openai-compatible',
     });
+    // Kimi Code rechaza cualquier temperature distinta de 1, también cuando
+    // actúa como respaldo de otro proveedor.
+    return connection.providerId === 'kimi-code' ? new FixedTemperatureBrain(brain, 1) : brain;
   }
 
   /**
@@ -309,4 +312,24 @@ function sameTarget(a: ResolvedConnection, b: ResolvedConnection): boolean {
     a.baseUrl.replace(/\/+$/, '') === b.baseUrl.replace(/\/+$/, '') &&
     a.model === b.model
   );
+}
+
+/** Fija la temperatura de cada petición (proveedores que exigen un valor exacto). */
+class FixedTemperatureBrain implements Brain {
+  constructor(
+    private readonly inner: Brain,
+    private readonly temperature: number,
+  ) {}
+
+  chat(request: ChatRequest): Promise<BrainReply> {
+    return this.inner.chat({ ...request, temperature: this.temperature });
+  }
+
+  stream(request: ChatRequest, onToken: (token: string) => void): Promise<BrainReply> {
+    return this.inner.stream({ ...request, temperature: this.temperature }, onToken);
+  }
+
+  health(): Promise<boolean> {
+    return this.inner.health();
+  }
 }
