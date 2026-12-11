@@ -2690,6 +2690,22 @@ export class VoiceManager {
         return;
       }
 
+      // Charla cruzada: si en los últimos segundos hablaron tres o más
+      // personas, es una conversación de grupo y ella solo entra si la nombran.
+      const recentSpeakers = new Set(
+        session.timeline
+          .recentTurns(10)
+          .filter((entry) => entry.role === 'human' && Date.now() - entry.endedAt <= 8_000)
+          .map((entry) => entry.speakerId)
+          .filter((id) => Boolean(id)),
+      );
+      const crosstalk = groupCall && !addressed && recentSpeakers.size >= 3;
+      const wordsInTurn = query.trim().split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
+      const likelyInvitation =
+        kind === 'question' ||
+        wordsInTurn >= 8 ||
+        session.timeline.silenceMs() > 2_500 ||
+        voiceSettings.respondToAll === true;
       const otherNamePresent = !addressed && mentionsOtherName(query, otherNames);
       const directQuestion =
         groupCall &&
@@ -2718,12 +2734,6 @@ export class VoiceManager {
           const words = query.trim().split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
           respond = kind === 'question' || words >= 4;
         } else {
-          const words = query.trim().split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
-          const likelyInvitation =
-            kind === 'question' ||
-            words >= 8 ||
-            session.timeline.silenceMs() > 2_500 ||
-            voiceSettings.respondToAll === true;
           const judge = () =>
             this.decideVoiceParticipation(session, {
               speakerId: userId,
@@ -2736,7 +2746,14 @@ export class VoiceManager {
               addressedToOther,
               respondToAll: voiceSettings.respondToAll,
             });
-          if (likelyInvitation) {
+          if (crosstalk) {
+            this.deps.metrics.counter('karakord_voice_crosstalk_skips_total');
+            this.deps.logger.debug(
+              { guildId: session.guildId, speakers: recentSpeakers.size },
+              'Charla cruzada en grupo: no interviene sin que la nombren',
+            );
+            respond = false;
+          } else if (likelyInvitation) {
             // Se lanza ya y se consulta antes de hablar. Mientras decide, el
             // turno sigue construyendo contexto y generando la respuesta.
             pendingJudge = judge();
@@ -2744,7 +2761,9 @@ export class VoiceManager {
           } else {
             const judged = await judge();
             if (judged.failed) {
-              respond = fallbackRespond;
+              // Si el jurado no responde, decide la señal del turno en vez de
+              // caer siempre en silencio.
+              respond = likelyInvitation || fallbackRespond;
             } else if (judged.action === 'speak') {
               respond = true;
               this.deps.logger.debug(
