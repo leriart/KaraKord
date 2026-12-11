@@ -35,36 +35,48 @@ export class BrainRouter implements Brain {
 
   private resolve(): Brain {
     const settings = this.settings.get();
-    const connection = resolveConnection(settings, this.role);
-    const apiKey = this.apiKeyFor(connection);
-    // Un rol con proveedor propio conserva la conexion heredada (DeepSeek)
-    // como respaldo: si el proveedor falla, Neisa sigue contestando.
-    const fallback = connection.source === 'role' ? this.fallbackConnection(settings) : null;
-    const fallbackKey = fallback ? this.apiKeyFor(fallback) : undefined;
-    const fingerprint =
-      this.fingerprint(connection, apiKey) +
-      (fallback ? `|fallback:${this.fingerprint(fallback, fallbackKey)}` : '');
+    const primary = resolveConnection(settings, this.role);
+    // Cadena: proveedor del rol -> respaldos configurados -> conexion heredada.
+    const chain: Array<{ connection: ResolvedConnection; apiKey?: string }> = [
+      { connection: primary, apiKey: this.apiKeyFor(primary) },
+    ];
+    for (const entry of this.config.fallbackChain ?? []) {
+      const connection = this.connectionFor(settings, entry.provider, entry.model);
+      if (connection) chain.push({ connection, apiKey: this.apiKeyFor(connection) });
+    }
+    if (primary.source === 'role') {
+      const legacy = this.fallbackConnection(settings);
+      chain.push({ connection: legacy, apiKey: this.apiKeyFor(legacy) });
+    }
+    const unique = chain.filter(
+      (item, index) =>
+        !chain.slice(0, index).some((other) => sameTarget(other.connection, item.connection)),
+    );
+    const fingerprint = unique
+      .map((item) => this.fingerprint(item.connection, item.apiKey))
+      .join('|');
     if (this.current?.fingerprint === fingerprint) return this.current.brain;
 
-    const primary = this.build(connection, apiKey);
-    const brain =
-      fallback && !sameTarget(connection, fallback)
-        ? new FallbackBrain(primary, this.build(fallback, fallbackKey), this.role)
-        : primary;
+    const last = unique[unique.length - 1];
+    let brain = this.build(last.connection, last.apiKey);
+    for (let index = unique.length - 2; index >= 0; index -= 1) {
+      const item = unique[index] as { connection: ResolvedConnection; apiKey?: string };
+      brain = new FallbackBrain(this.build(item.connection, item.apiKey), brain, this.role);
+    }
     logger.debug(
       {
         role: this.role,
-        provider: connection.providerId || connection.api,
-        model: connection.model,
-        source: connection.source,
-        ...(fallback && !sameTarget(connection, fallback)
-          ? { fallbackProvider: fallback.providerId || fallback.api, fallbackModel: fallback.model }
-          : {}),
+        provider: primary.providerId || primary.api,
+        model: primary.model,
+        source: primary.source,
+        chain: unique.map(
+          (item) => `${item.connection.providerId || item.connection.api}:${item.connection.model}`,
+        ),
       },
       'Cerebro resuelto',
     );
     this.current = { fingerprint, brain };
-    this.activeProviderId = connection.providerId;
+    this.activeProviderId = primary.providerId;
     return brain;
   }
 
@@ -77,6 +89,29 @@ export class BrainRouter implements Brain {
     if (this.activeProviderId !== 'kimi-code') return request;
     if (request.temperature === 1) return request;
     return { ...request, temperature: 1 };
+  }
+
+  /** Resuelve una conexion concreta (proveedor + modelo) para la cadena. */
+  private connectionFor(
+    settings: ReturnType<SettingsService['get']>,
+    providerId: string,
+    model: string,
+  ): ResolvedConnection | null {
+    const synthetic = {
+      ...settings,
+      connections: {
+        ...settings.connections,
+        roles: {
+          ...settings.connections.roles,
+          [this.role]: { provider: providerId, model },
+        },
+      },
+    };
+    const connection = resolveConnection(
+      synthetic as ReturnType<SettingsService['get']>,
+      this.role,
+    );
+    return connection.source === 'role' ? connection : null;
   }
 
   /**

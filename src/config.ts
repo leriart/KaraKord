@@ -304,6 +304,8 @@ export const envSchema = z.object({
     .default('escuchando al server|leyendo el ambiente|vigilando el chat|en modo chill'),
   KARAKORD_PRESENCE_INTERVAL_MS: intFromEnv(300_000, 10_000),
   KARAKORD_SUMMARY_HOUR: intFromEnv(4, 0),
+  /** Cadena de respaldo: "provider:modelo,provider:modelo". */
+  KARAKORD_AI_FALLBACK_CHAIN: z.string().default(''),
   KARAKORD_SUMMARY_MIN_MESSAGES: intFromEnv(20, 1),
   KARAKORD_MODERATION_ENABLED: boolFromEnv.default(false),
   KARAKORD_MODERATION_DELETE_SPAM: boolFromEnv.default(true),
@@ -572,6 +574,8 @@ export interface AppConfig {
     readonly intervalMs: number;
   };
   readonly summaryHour: number;
+  /** Respaldo ordenado por rol: proveedor y modelo. */
+  readonly fallbackChain: Array<{ provider: string; model: string }>;
   readonly summaryMinMessages: number;
   readonly moderation: {
     readonly enabled: boolean;
@@ -859,6 +863,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       intervalMs: raw.KARAKORD_PRESENCE_INTERVAL_MS,
     },
     summaryHour: raw.KARAKORD_SUMMARY_HOUR,
+    fallbackChain: raw.KARAKORD_AI_FALLBACK_CHAIN.split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry) => {
+        const index = entry.indexOf(':');
+        return index > 0
+          ? { provider: entry.slice(0, index).trim(), model: entry.slice(index + 1).trim() }
+          : { provider: entry, model: '' };
+      })
+      .filter((entry) => entry.provider.length > 0 && entry.model.length > 0),
     summaryMinMessages: raw.KARAKORD_SUMMARY_MIN_MESSAGES,
     moderation: {
       enabled: raw.KARAKORD_MODERATION_ENABLED,
