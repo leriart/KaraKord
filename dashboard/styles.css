@@ -3027,6 +3027,56 @@ textarea.tall {
   margin-top: 16px;
 }
 
+/* --------------------------- catálogo de Replicate dentro de la tarjeta */
+.replicate-tools {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 60%, transparent);
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 55%, transparent);
+}
+
+.replicate-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.replicate-search input {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.replicate-status {
+  margin: 0;
+  font-size: 11.5px;
+  min-height: 1.2em;
+  overflow-wrap: anywhere;
+}
+
+.replicate-status[data-tone="warn"] {
+  color: var(--md-sys-color-warning);
+}
+
+.replicate-best {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.replicate-best:empty {
+  display: none;
+}
+
+.replicate-best .hint {
+  margin: 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
 .grid.providers {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
 }

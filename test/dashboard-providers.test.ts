@@ -658,4 +658,133 @@ describe('dashboard: proveedores de IA', () => {
     });
     expect(calls.filter((call) => call.url === 'https://api.openai.com/v1/models')).toHaveLength(1);
   });
+
+  it('expone el catálogo de Replicate y consulta la colección y la búsqueda', async () => {
+    const calls: FetchCall[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      if (url === 'https://api.replicate.com/v1/collections/text-to-image') {
+        return json({
+          name: 'Text to image',
+          slug: 'text-to-image',
+          models: [
+            {
+              owner: 'black-forest-labs',
+              name: 'flux-2-max',
+              description: 'Máxima fidelidad',
+              run_count: 42,
+              cover_image_url: 'https://replicate.delivery/cover.png',
+              url: 'https://replicate.com/black-forest-labs/flux-2-max',
+              latest_version: {
+                id: 'v1',
+                openapi_schema: {
+                  components: {
+                    schemas: { Input: { properties: { prompt: {}, input_images: {} } } },
+                  },
+                },
+              },
+            },
+          ],
+        });
+      }
+      if (url.startsWith('https://api.replicate.com/v1/search?')) {
+        return json({
+          results: [
+            {
+              type: 'model',
+              model: {
+                owner: 'google',
+                name: 'nano-banana-2',
+                description: 'Imagen general',
+                run_count: 100,
+                latest_version: {
+                  id: 'v1',
+                  openapi_schema: { components: { schemas: { Input: { properties: { prompt: {} } } } } },
+                },
+              },
+            },
+          ],
+        });
+      }
+      return json({ error: 'unexpected' }, 404);
+    }, calls);
+    await setup({ fetchImpl });
+    const owner = await login();
+
+    const disconnected = await app.inject({
+      method: 'GET',
+      url: '/api/providers/replicate/models',
+      headers: { cookie: owner.cookie },
+    });
+    expect(disconnected.statusCode).toBe(200);
+    const offline = disconnected.json() as {
+      models: Array<{ id: string; kind: string }>;
+      source: string;
+      best: string;
+      requiresConnection?: boolean;
+    };
+    expect(offline.source).toBe('catalog');
+    expect(offline.requiresConnection).toBe(true);
+    expect(offline.best).toBe('google/nano-banana-3');
+    expect(offline.models.every((entry) => entry.kind === 'image')).toBe(true);
+    expect(calls).toHaveLength(0);
+
+    const apiKey = 'r8_endpoint_secret_1234';
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/replicate',
+      headers: authHeaders(owner),
+      payload: { apiKey },
+    });
+
+    const live = await app.inject({
+      method: 'GET',
+      url: '/api/providers/replicate/models',
+      headers: { cookie: owner.cookie },
+    });
+    expect(live.statusCode).toBe(200);
+    expect(live.body).not.toContain(apiKey);
+    const liveBody = live.json() as {
+      models: Array<{ id: string; kind: string; references?: boolean; recommended?: string }>;
+      source: string;
+      best: string;
+      recommended: Array<{ id: string; label: string }>;
+      requiresConnection?: boolean;
+    };
+    expect(liveBody.source).toBe('live');
+    expect(liveBody.requiresConnection).toBeUndefined();
+    expect(liveBody.best).toBe('google/nano-banana-3');
+    expect(liveBody.recommended[0]).toEqual({ id: 'google/nano-banana-3', label: 'Mejor en general' });
+    expect(liveBody.models[0]).toMatchObject({
+      id: 'black-forest-labs/flux-2-max',
+      references: true,
+      recommended: 'Fidelidad probada',
+    });
+
+    const collectionCall = calls.find(
+      (call) => call.url === 'https://api.replicate.com/v1/collections/text-to-image',
+    );
+    expect((collectionCall?.init.headers as Record<string, string>).authorization).toBe(
+      `Bearer ${apiKey}`,
+    );
+
+    const search = await app.inject({
+      method: 'GET',
+      url: '/api/providers/replicate/models?query=nano%20banana',
+      headers: { cookie: owner.cookie },
+    });
+    expect(search.statusCode).toBe(200);
+    const searchBody = search.json() as { models: Array<{ id: string }>; source: string };
+    expect(searchBody.source).toBe('live');
+    expect(searchBody.models.map((entry) => entry.id)).toEqual(['google/nano-banana-2']);
+    expect(
+      calls.some((call) => call.url === 'https://api.replicate.com/v1/search?query=nano%20banana&limit=50'),
+    ).toBe(true);
+
+    const invalid = await app.inject({
+      method: 'GET',
+      url: `/api/providers/replicate/models?query=${'a'.repeat(81)}`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(invalid.statusCode).toBe(400);
+  });
 });

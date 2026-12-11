@@ -23,6 +23,10 @@ const state = {
   providerModels: {},
   providerModelsPending: {},
   providerRoles: {},
+  replicateModels: {},
+  replicateLast: {},
+  replicateSeq: {},
+  replicateNeedsConnection: false,
   copilotFlow: null,
   copilotTimer: null,
   copilotProviderId: '',
@@ -1904,11 +1908,292 @@ function roleModelOptions(taskId, providerId, models, selected) {
   return placeholder + extra + options;
 }
 
+// ------------------------------------------------------- catálogo Replicate
+// Replicate no usa el formato OpenAI: su catálogo llega con `models`, `best`,
+// `recommended` y `source` propios. Todo campo puede faltar, así que cada
+// lectura es defensiva y todo texto del servidor pasa por `esc()`.
+
+const REPLICATE_PROVIDER_ID = 'replicate';
+const REPLICATE_CACHE_MAX = 10;
+const REPLICATE_SEARCH_DEBOUNCE_MS = 400;
+
+function fmtCount(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return '';
+  return new Intl.NumberFormat('es').format(n);
+}
+
+function replicateQueryKey(query) {
+  return String(query ?? '').trim();
+}
+
+function replicateCacheGet(key) {
+  if (!Object.prototype.hasOwnProperty.call(state.replicateModels, key)) return null;
+  return state.replicateModels[key];
+}
+
+function replicateCacheSet(key, value) {
+  state.replicateModels[key] = value;
+  const keys = Object.keys(state.replicateModels);
+  while (keys.length > REPLICATE_CACHE_MAX) {
+    delete state.replicateModels[keys.shift()];
+  }
+}
+
+/** Invalida el catálogo cuando cambia la conexión de Replicate. */
+function resetReplicateCache() {
+  state.replicateModels = {};
+  state.replicateLast = {};
+  state.replicateSeq = {};
+  state.replicateNeedsConnection = false;
+  delete state.providerModels[REPLICATE_PROVIDER_ID];
+}
+
+function replicateModelList(models) {
+  return (Array.isArray(models) ? models : [])
+    .filter((model) => model && typeof model === 'object' && typeof model.id === 'string' && model.id.trim().length > 0);
+}
+
+function replicateModelTitle(model) {
+  if (!model || typeof model !== 'object') return '';
+  const parts = [];
+  if (typeof model.description === 'string' && model.description.trim()) {
+    parts.push(model.description.trim());
+  }
+  const runs = Number(model.runCount);
+  if (Number.isFinite(runs) && runs > 0) parts.push(`${fmtCount(runs)} ejecuciones`);
+  return parts.join(' · ');
+}
+
+function replicateModelOptions(models, selected) {
+  const list = replicateModelList(models);
+  const chosen = String(selected ?? '');
+  const hasChosen = list.some((model) => model.id === chosen);
+  const placeholder = '<option value="">Elige un modelo…</option>';
+  const extra = chosen && !hasChosen ? `<option value="${esc(chosen)}" selected>${esc(chosen)}</option>` : '';
+  const options = list.map((model) => {
+    const name = typeof model.name === 'string' && model.name.trim() ? model.name.trim() : model.id;
+    const prefix = model.recommended ? 'Recomendado · ' : '';
+    const title = replicateModelTitle(model);
+    return `<option value="${esc(model.id)}"${title ? ` title="${esc(title)}"` : ''} ${model.id === chosen ? 'selected' : ''}>${esc(prefix + name + ' (' + model.id + ')')}</option>`;
+  }).join('');
+  return placeholder + extra + options;
+}
+
+function replicateToolsMarkup(taskId) {
+  return `
+    <div class="replicate-tools" data-replicate-tools="${esc(taskId)}">
+      <div class="replicate-search">
+        <input data-replicate-query="${esc(taskId)}" type="search" placeholder="Buscar modelos en Replicate…" aria-label="Buscar modelos en Replicate" autocomplete="off" spellcheck="false" maxlength="80" />
+        <button class="btn small" type="button" data-action="replicate-search" data-replicate-task="${esc(taskId)}">Buscar</button>
+        <button class="btn small" type="button" data-action="replicate-refresh" data-replicate-task="${esc(taskId)}" aria-label="Actualizar catálogo de Replicate" title="Actualizar catálogo">${icon('refresh')}</button>
+      </div>
+      <p class="hint replicate-status" data-replicate-status="${esc(taskId)}" role="status" aria-live="polite"></p>
+      <div class="replicate-best" data-replicate-best="${esc(taskId)}"></div>
+    </div>`;
+}
+
+function replicateStatusText(data) {
+  const models = replicateModelList(data?.models);
+  const source = typeof data?.source === 'string' ? data.source : '';
+  const origin = source === 'live'
+    ? 'catálogo en vivo'
+    : source === 'catalog'
+      ? 'catálogo local (sin conexión)'
+      : 'catálogo local';
+  const count = `${models.length} ${models.length === 1 ? 'modelo' : 'modelos'} · ${origin}`;
+  const error = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+  const pieces = [count];
+  if (error) pieces.push(error);
+  if (data?.requiresConnection === true) {
+    pieces.push('Conecta Replicate con tu API key para consultar todos los modelos.');
+  }
+  return {
+    text: pieces.join(' · '),
+    tone: error || data?.requiresConnection === true ? 'warn' : '',
+  };
+}
+
+function replicateBestMarkup(taskId, data, current) {
+  const best = typeof data?.best === 'string' && data.best.trim() ? data.best.trim() : '';
+  if (!best) return '';
+  const recommended = Array.isArray(data?.recommended)
+    ? data.recommended.find((entry) => entry && typeof entry === 'object' && entry.id === best)
+    : null;
+  const label = recommended && typeof recommended.label === 'string' && recommended.label.trim()
+    ? recommended.label.trim()
+    : 'Mejor opción';
+  if (current === best) {
+    return `<span class="badge good">Recomendado seleccionado · ${esc(label)}</span>`;
+  }
+  return `<button class="btn small" type="button" data-action="replicate-best" data-replicate-task="${esc(taskId)}" data-model="${esc(best)}">Usar el recomendado</button>
+    <span class="hint">${esc(label)} · <span class="mono">${esc(best)}</span></span>`;
+}
+
+function setReplicateStatus(taskId, message, tone = '') {
+  const node = document.querySelector(`[data-replicate-status="${taskId}"]`);
+  if (!node) return;
+  node.textContent = message;
+  if (tone) node.dataset.tone = tone;
+  else delete node.dataset.tone;
+}
+
+function refreshReplicateBest(taskId) {
+  const node = document.querySelector(`[data-replicate-best="${taskId}"]`);
+  if (!node) return;
+  const card = node.closest('[data-role-card]');
+  const current = card?.querySelector(`[data-role-model="${taskId}"]`)?.value ?? '';
+  node.innerHTML = replicateBestMarkup(taskId, state.replicateLast[taskId], current);
+}
+
+function applyReplicateData(taskId, data, { preserveSelection = true } = {}) {
+  const card = document.querySelector(`[data-role-card="${taskId}"]`);
+  if (!card) return;
+  const select = card.querySelector(`[data-role-model="${taskId}"]`);
+  const models = replicateModelList(data?.models);
+  state.replicateLast[taskId] = data;
+  state.replicateNeedsConnection = data?.requiresConnection === true;
+  if (models.length) state.providerModels[REPLICATE_PROVIDER_ID] = models;
+  if (select) {
+    const current = preserveSelection
+      ? (select.value || state.providerRoles[taskId]?.model || '')
+      : '';
+    select.disabled = false;
+    select.dataset.provider = REPLICATE_PROVIDER_ID;
+    select.innerHTML = replicateModelOptions(models, current);
+    if (current) select.value = current;
+  }
+  refreshReplicateBest(taskId);
+  const summary = replicateStatusText(data);
+  setReplicateStatus(taskId, summary.text, summary.tone);
+}
+
+async function fetchReplicateModels(query, { refresh = false } = {}) {
+  const key = replicateQueryKey(query);
+  if (!refresh) {
+    const cached = replicateCacheGet(key);
+    if (cached) return cached;
+  }
+  const params = new URLSearchParams();
+  if (key) params.set('query', key);
+  if (refresh) params.set('refresh', '1');
+  const suffix = params.toString();
+  const data = await api(`/api/providers/${encodeURIComponent(REPLICATE_PROVIDER_ID)}/models${suffix ? `?${suffix}` : ''}`);
+  const payload = data && typeof data === 'object' ? data : {};
+  replicateCacheSet(key, payload);
+  return payload;
+}
+
+function replicateToolsFor(taskId) {
+  return document.querySelector(`[data-replicate-tools="${taskId}"]`);
+}
+
+function ensureReplicateTools(taskId) {
+  const card = document.querySelector(`[data-role-card="${taskId}"]`);
+  if (!card) return null;
+  const providerId = card.querySelector(`[data-role-provider="${taskId}"]`)?.value ?? '';
+  let tools = replicateToolsFor(taskId);
+  if (providerId !== REPLICATE_PROVIDER_ID) {
+    tools?.remove();
+    return null;
+  }
+  if (tools) return tools;
+  const fields = card.querySelector('.role-fields');
+  if (!fields) return null;
+  fields.insertAdjacentHTML('afterend', replicateToolsMarkup(taskId));
+  tools = replicateToolsFor(taskId);
+  bindReplicateTools(taskId);
+  return tools;
+}
+
+function bindReplicateTools(taskId) {
+  const tools = replicateToolsFor(taskId);
+  if (!tools) return;
+  const input = tools.querySelector(`[data-replicate-query="${taskId}"]`);
+  if (input && input.dataset.bound !== '1') {
+    input.dataset.bound = '1';
+    let timer = null;
+    const trigger = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      void runReplicateQuery(taskId, input.value);
+    };
+    input.addEventListener('input', () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(trigger, REPLICATE_SEARCH_DEBOUNCE_MS);
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      trigger();
+    });
+  }
+  const select = tools.closest('[data-role-card]')?.querySelector(`[data-role-model="${taskId}"]`);
+  if (select && select.dataset.replicateBound !== '1') {
+    select.dataset.replicateBound = '1';
+    select.addEventListener('change', () => refreshReplicateBest(taskId));
+  }
+}
+
+async function runReplicateQuery(taskId, rawQuery, { refresh = false } = {}) {
+  if (!ensureReplicateTools(taskId)) return;
+  const query = replicateQueryKey(rawQuery);
+  if (state.replicateNeedsConnection && !refresh) {
+    setReplicateStatus(
+      taskId,
+      'Conecta Replicate con tu API key para consultar todos los modelos.',
+      'warn',
+    );
+    return;
+  }
+  const seq = (state.replicateSeq[taskId] ?? 0) + 1;
+  state.replicateSeq[taskId] = seq;
+  if (!refresh) {
+    const cached = replicateCacheGet(query);
+    if (cached) {
+      applyReplicateData(taskId, cached);
+      return;
+    }
+  }
+  setReplicateStatus(taskId, query ? `Buscando «${query}»…` : 'Cargando catálogo…');
+  try {
+    const data = await fetchReplicateModels(query, { refresh });
+    if (state.replicateSeq[taskId] !== seq) return;
+    if (!ensureReplicateTools(taskId)) return;
+    applyReplicateData(taskId, data);
+  } catch (error) {
+    if (state.replicateSeq[taskId] !== seq) return;
+    if (!ensureReplicateTools(taskId)) return;
+    const detail = error?.message ? `: ${error.message}` : '';
+    setReplicateStatus(taskId, `No se pudieron cargar los modelos${detail}`, 'warn');
+  }
+}
+
+async function activateReplicateTask(taskId, { preserveSelection = true } = {}) {
+  if (!ensureReplicateTools(taskId)) return;
+  bindReplicateTools(taskId);
+  const cached = replicateCacheGet('');
+  if (cached) {
+    applyReplicateData(taskId, cached, { preserveSelection });
+    return;
+  }
+  if (state.replicateNeedsConnection) {
+    setReplicateStatus(taskId, 'Conecta Replicate con tu API key para consultar todos los modelos.', 'warn');
+    return;
+  }
+  await runReplicateQuery(taskId, '', {});
+}
+
 function roleModelSelectMarkup(taskId, label, providerId, model) {
   const cached = providerId ? state.providerModels[providerId] : null;
+  const replicateBase = providerId === REPLICATE_PROVIDER_ID ? replicateCacheGet('') : null;
   let options;
   if (!providerId) {
     options = '<option value="">Hereda la conexión principal</option>';
+  } else if (replicateBase) {
+    options = replicateModelOptions(replicateBase.models, model);
   } else if (Array.isArray(cached)) {
     options = roleModelOptions(taskId, providerId, cached, model);
   } else if (model) {
@@ -1926,9 +2211,16 @@ async function loadRoleProviderModels(taskId, providerId) {
   if (!providerId) {
     select.disabled = true;
     select.innerHTML = '<option value="">Hereda la conexión principal</option>';
+    ensureReplicateTools(taskId);
     return;
   }
   select.disabled = false;
+  if (providerId === REPLICATE_PROVIDER_ID) {
+    select.innerHTML = '<option value="">Cargando modelos…</option>';
+    await activateReplicateTask(taskId, { preserveSelection: false });
+    return;
+  }
+  ensureReplicateTools(taskId);
   const cached = state.providerModels[providerId];
   if (Array.isArray(cached)) {
     select.innerHTML = roleModelOptions(taskId, providerId, cached, '');
@@ -2100,6 +2392,7 @@ async function renderModels(main) {
             <input data-role-custom="${taskId}" type="text" autocomplete="off" spellcheck="false" placeholder="Opcional: escribe el ID exacto" />
           </label>
         </div>
+        ${role.provider === REPLICATE_PROVIDER_ID ? replicateToolsMarkup(taskId) : ''}
         <div class="role-foot">
           <button class="btn small" type="button" data-action="role-test" data-role="${taskId}">Probar</button>
           <span class="role-result" data-role-result="${taskId}" role="status" aria-live="polite"></span>
@@ -2244,6 +2537,10 @@ async function renderModels(main) {
 
   for (const [taskId] of MODEL_TASKS) {
     const providerId = state.providerRoles[taskId]?.provider ?? '';
+    if (providerId === REPLICATE_PROVIDER_ID) {
+      void activateReplicateTask(taskId, { preserveSelection: true });
+      continue;
+    }
     if (!providerId || Array.isArray(state.providerModels[providerId])) continue;
     void getProviderModels(providerId).then(() => {
       const select = document.querySelector(`[data-role-model="${taskId}"]`);
@@ -4039,6 +4336,31 @@ app.addEventListener('click', async (event) => {
       (await importFresh('servers'));
       return;
     }
+    if (action === 'replicate-search' || action === 'replicate-refresh') {
+      const taskId = button.dataset.replicateTask ?? 'image';
+      const card = button.closest('[data-role-card]');
+      const input = card?.querySelector(`[data-replicate-query="${taskId}"]`);
+      await runReplicateQuery(taskId, input?.value ?? '', { refresh: action === 'replicate-refresh' });
+      return;
+    }
+    if (action === 'replicate-best') {
+      const taskId = button.dataset.replicateTask ?? 'image';
+      const model = button.dataset.model ?? '';
+      const select = document.querySelector(`[data-role-model="${taskId}"]`);
+      if (!select || !model) return;
+      if (![...select.options].some((option) => option.value === model)) {
+        const option = document.createElement('option');
+        option.value = model;
+        option.textContent = model;
+        select.appendChild(option);
+      }
+      select.value = model;
+      const customInput = select.closest('[data-role-card]')?.querySelector(`[data-role-custom="${taskId}"]`);
+      if (customInput) customInput.value = '';
+      refreshReplicateBest(taskId);
+      flash('Modelo recomendado seleccionado. Guarda las asignaciones para aplicarlo.');
+      return;
+    }
     if (action === 'role-test') {
       const roleId = button.dataset.role ?? '';
       const card = button.closest('[data-role-card]');
@@ -4119,6 +4441,7 @@ app.addEventListener('click', async (event) => {
       if (!confirm(`¿Desconectar «${name}»? Se borrará su API key y las tareas que lo usaban pasarán a heredar.`)) return;
       await api(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
       delete state.providerModels[id];
+      if (id === REPLICATE_PROVIDER_ID) resetReplicateCache();
       flash('Proveedor desconectado.');
       await loadTab();
       return;
@@ -4753,6 +5076,7 @@ app.addEventListener('submit', async (event) => {
       const response = await api(`/api/providers/${encodeURIComponent(providerId)}`, { method: 'PUT', body });
       if (apiKeyField) apiKeyField.value = '';
       delete state.providerModels[providerId];
+      if (providerId === REPLICATE_PROVIDER_ID) resetReplicateCache();
       state.providerData = response;
       flash('Proveedor guardado.');
       await loadTab();

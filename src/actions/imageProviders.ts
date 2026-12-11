@@ -134,19 +134,40 @@ export function pickImageModel(
   const text = String(prompt || '');
   // Si piden máxima calidad, FLUX 2 Max; si no, el modelo configurado
   // (Nano Banana), que cubre ilustración y referencias.
-  if (QUALITY_RE.test(text)) return 'black-forest-labs/flux-2-max';
+  if (QUALITY_RE.test(text)) return 'black-forest-labs/flux-3.1-image';
   return configuredModel;
 }
 
-/** Modelos de Replicate que aceptan imágenes de referencia. */
+/**
+ * Modelos de Replicate que aceptan imágenes de referencia. Es la lista de
+ * respaldo: cuando `models.get` devuelve el esquema, la propiedad real del
+ * input manda sobre esta lista.
+ */
 const REPLICATE_REFERENCE_MODELS = new Set([
   'google/nano-banana',
+  'google/nano-banana-2',
+  'google/nano-banana-2.1',
+  'google/nano-banana-3',
+  'google/nano-banana-pro',
   'black-forest-labs/flux-2-pro',
   'black-forest-labs/flux-2-flex',
   'black-forest-labs/flux-2-max',
   'black-forest-labs/flux-2-dev',
+  'black-forest-labs/flux-3-image',
+  'black-forest-labs/flux-3.1-image',
   'black-forest-labs/flux-kontext-pro',
   'black-forest-labs/flux-kontext-max',
+  'bytedance/seedream-4.5',
+  'bytedance/seedream-4.5',
+  'bytedance/seedream-5-lite',
+  'kwaivgi/kling-v4-image',
+  'wan-video/wan-2.7-image',
+  'wan-video/wan-2.7-image-pro',
+  'xai/grok-imagine-image',
+  'krea/krea-3',
+  'minimax/image-01',
+  'ideogram-ai/ideogram-4-5',
+  'qwen/qwen-image',
 ]);
 
 export function imageStyleAcceptsReferences(
@@ -296,8 +317,338 @@ async function generatePollinationsImage(
 /** Modelos que aceptan `disable_safety_checker` en su input. */
 const SAFETY_TOGGLE_MODELS = new Set(['datacte/proteus-v0.3']);
 
-/** Cache de versión por modelo: la versión no cambia entre peticiones. */
-const replicaVersionCache = new Map<string, string>();
+/** Propiedades del objeto `Input` del esquema OpenAPI de una versión. */
+export interface ReplicateInputProperty {
+  type?: string;
+  default?: unknown;
+  enum?: unknown[];
+  items?: { type?: string };
+}
+
+export type ReplicateInputSchema = Record<string, ReplicateInputProperty>;
+
+export interface ReplicateInputOptions {
+  model: string;
+  prompt: string;
+  size?: string;
+  dataUrls?: string[];
+  nsfw?: boolean;
+  /** Propiedades del Input del esquema OpenAPI, si se conocen. */
+  schema?: ReplicateInputSchema;
+}
+
+/** Orden de preferencia para la propiedad que recibe las referencias. */
+const REPLICATE_REFERENCE_PROPERTIES = [
+  'image_input',
+  'input_images',
+  'input_image',
+  'images',
+  'image',
+  'reference_images',
+  'ref_images',
+  'init_image',
+  'start_image',
+] as const;
+
+/** Relaciones de aspecto razonables para modelos que no listan un enum. */
+const ASPECT_RATIO_STEPS: ReadonlyArray<{ label: string; ratio: number }> = [
+  { label: '1:1', ratio: 1 },
+  { label: '16:9', ratio: 16 / 9 },
+  { label: '9:16', ratio: 9 / 16 },
+  { label: '4:3', ratio: 4 / 3 },
+  { label: '3:4', ratio: 3 / 4 },
+  { label: '3:2', ratio: 3 / 2 },
+  { label: '2:3', ratio: 2 / 3 },
+  { label: '21:9', ratio: 21 / 9 },
+  { label: '9:21', ratio: 9 / 21 },
+  { label: '5:4', ratio: 5 / 4 },
+  { label: '4:5', ratio: 4 / 5 },
+];
+
+/**
+ * Constructor puro del `input` de una predicción de Replicate.
+ *
+ * Con esquema, solo se envían propiedades que el modelo declara (los modelos
+ * estrictos rechazan claves desconocidas). Sin esquema se conserva el
+ * comportamiento histórico por familia de modelos.
+ */
+export function buildReplicateInput(options: ReplicateInputOptions): Record<string, unknown> {
+  const schema = options.schema;
+  if (!schema || Object.keys(schema).length === 0) return legacyReplicateInput(options);
+
+  const dataUrls = options.dataUrls ?? [];
+  const dimensions = parseImageSize(options.size);
+  const promptKey = hasReplicateProperty(schema, 'prompt')
+    ? 'prompt'
+    : hasReplicateProperty(schema, 'text')
+      ? 'text'
+      : 'prompt';
+  const input: Record<string, unknown> = { [promptKey]: options.prompt };
+
+  // Referencias: la primera propiedad conocida que exista en el esquema.
+  if (dataUrls.length > 0) {
+    const key = REPLICATE_REFERENCE_PROPERTIES.find((name) => hasReplicateProperty(schema, name));
+    if (key) {
+      const property = schema[key]!;
+      input[key] = isArrayProperty(property) ? [...dataUrls] : dataUrls[0];
+    }
+  }
+
+  // Tamaño: relación de aspecto, píxeles o el string tal cual.
+  if (hasReplicateProperty(schema, 'aspect_ratio')) {
+    if (dimensions) {
+      input.aspect_ratio = nearestAspectRatio(dimensions, schema.aspect_ratio?.enum);
+    }
+  } else if (hasReplicateProperty(schema, 'width') && hasReplicateProperty(schema, 'height')) {
+    if (dimensions) {
+      input.width = dimensions.width;
+      input.height = dimensions.height;
+    }
+  } else if (hasReplicateProperty(schema, 'size') && options.size) {
+    input.size = options.size;
+  }
+
+  // Calidad: FLUX 3.1 elige el modo y los megapíxeles con propiedades propias.
+  if (options.model.startsWith('black-forest-labs/flux-3.1')) {
+    const modeValues = enumStrings(schema.mode);
+    if (modeValues.includes('quality')) input.mode = 'quality';
+    const resolutionValues = enumStrings(schema.resolution);
+    const preferred = ['4MP', '4mp', '4K', '4k'];
+    const resolution = preferred.find((value) => resolutionValues.includes(value));
+    if (resolution) input.resolution = resolution;
+  }
+
+  // Modelos con tamaño por niveles (Seedream: 2K/4K/custom) no aceptan "WxH".
+  if (!hasReplicateProperty(schema, 'aspect_ratio')) {
+    const sizeValues = enumStrings(schema.size);
+    if (sizeValues.includes('2K')) input.size = '2K';
+  }
+
+  // Cantidad: una imagen; no se pisa un default distinto del modelo.
+  for (const key of ['num_outputs', 'num_images', 'n']) {
+    const property = schema[key];
+    if (!property) continue;
+    if (property.default === undefined || property.default === 1) input[key] = 1;
+    break;
+  }
+
+  // Formato de salida: PNG si el enum lo permite; si no, el primero del enum.
+  const format = schema.output_format;
+  if (format) {
+    const values = Array.isArray(format.enum)
+      ? format.enum.filter((value): value is string => typeof value === 'string')
+      : [];
+    input.output_format = values.length === 0 ? 'png' : values.includes('png') ? 'png' : values[0] ?? 'png';
+  }
+
+  // El filtro solo se toca cuando el modelo expone el interruptor.
+  if (options.nsfw && isBooleanProperty(schema.disable_safety_checker)) {
+    input.disable_safety_checker = true;
+  }
+
+  return input;
+}
+
+/** Fallback sin esquema: reglas por familia vigentes antes del mapeo genérico. */
+function legacyReplicateInput(options: ReplicateInputOptions): Record<string, unknown> {
+  const model = options.model;
+  const dataUrls = options.dataUrls ?? [];
+  const dimensions = parseImageSize(options.size);
+  const input: Record<string, unknown> = { prompt: options.prompt };
+
+  if (/^google\/nano-banana/.test(model)) {
+    // Nano Banana usa aspect_ratio y acepta varias referencias.
+    input.output_format = 'png';
+    if (dataUrls.length > 0) input.image_input = [...dataUrls];
+  } else {
+    input.num_outputs = 1;
+    if (dimensions) {
+      input.width = dimensions.width;
+      input.height = dimensions.height;
+    }
+    if (model.startsWith('black-forest-labs/flux-2') && dataUrls.length > 0) {
+      input.input_images = [...dataUrls];
+    } else if (/flux-kontext-(pro|max)/.test(model) && dataUrls[0]) {
+      input.input_image = dataUrls[0];
+    } else if (model.startsWith('black-forest-labs/flux-3')) {
+      const reference = flux3ReferenceProperty(model);
+      const value = reference.multi ? [...dataUrls] : dataUrls[0];
+      if (value !== undefined) input[reference.key] = value;
+    }
+  }
+
+  if (options.nsfw && SAFETY_TOGGLE_MODELS.has(model)) input.disable_safety_checker = true;
+  return input;
+}
+
+/**
+ * FLUX 3 usa `input_image` escalar; las variantes con «multi» en el nombre
+ * aceptan varias. Con esquema disponible, la propiedad real manda.
+ */
+function flux3ReferenceProperty(model: string): { key: string; multi: boolean } {
+  return /flux-3[^/]*multi/.test(model)
+    ? { key: 'input_images', multi: true }
+    : { key: 'input_image', multi: false };
+}
+
+function enumStrings(property: ReplicateInputSchema[string] | undefined): string[] {
+  if (!property || !Array.isArray(property.enum)) return [];
+  return property.enum.filter((value): value is string => typeof value === 'string');
+}
+
+function hasReplicateProperty(schema: ReplicateInputSchema, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(schema, key);
+}
+
+function isArrayProperty(property: ReplicateInputProperty): boolean {
+  if (property.type === 'array') return true;
+  if (typeof property.items?.type === 'string') return true;
+  return Array.isArray(property.default);
+}
+
+function isBooleanProperty(property: ReplicateInputProperty | undefined): boolean {
+  return Boolean(property) && (property?.type === undefined || property.type === 'boolean');
+}
+
+function parseImageSize(size: string | undefined): { width: number; height: number } | undefined {
+  const match = /^(\d+)x(\d+)$/.exec(size ?? '');
+  if (!match) return undefined;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return width > 0 && height > 0 ? { width, height } : undefined;
+}
+
+/**
+ * Relación de aspecto más cercana al tamaño pedido. Si el esquema publica un
+ * `enum`, se elige dentro de él; los valores no numéricos (p. ej.
+ * «match_input_image») solo se usan cuando no hay ninguno comparable.
+ */
+function nearestAspectRatio(
+  size: { width: number; height: number },
+  choices: unknown[] | undefined,
+): string {
+  const target = size.width / size.height;
+  const allowed = (choices ?? []).filter((value): value is string => typeof value === 'string');
+  if (allowed.length === 0) return closestRatio(ASPECT_RATIO_STEPS, target).label;
+
+  const parsed = allowed
+    .map((label) => ({ label, ratio: parseAspectRatio(label) }))
+    .filter((entry): entry is { label: string; ratio: number } => entry.ratio !== null);
+  if (parsed.length === 0) return allowed[0] ?? '1:1';
+  return closestRatio(parsed, target).label;
+}
+
+function parseAspectRatio(label: string): number | null {
+  const match = /^(\d+(?:\.\d+)?)[:/](\d+(?:\.\d+)?)$/.exec(label.trim());
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (!(width > 0 && height > 0)) return null;
+  return width / height;
+}
+
+function closestRatio(
+  candidates: ReadonlyArray<{ label: string; ratio: number }>,
+  target: number,
+): { label: string; ratio: number } {
+  let best = candidates[0]!;
+  let bestDistance = Math.abs(Math.log(best.ratio / target));
+  for (const candidate of candidates.slice(1)) {
+    const distance = Math.abs(Math.log(candidate.ratio / target));
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+interface ReplicateModelCacheEntry {
+  version: string | null;
+  inputProperties?: ReplicateInputSchema;
+  expiresAt: number;
+}
+
+/** Cache por modelo: versión y esquema de entrada; la versión no cambia entre peticiones. */
+const REPLICA_CACHE_TTL_MS = 60 * 60_000;
+const REPLICA_CACHE_MAX_ENTRIES = 200;
+const replicaVersionCache = new Map<string, ReplicateModelCacheEntry>();
+
+function readReplicaCache(model: string): ReplicateModelCacheEntry | undefined {
+  const entry = replicaVersionCache.get(model);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    replicaVersionCache.delete(model);
+    return undefined;
+  }
+  return entry;
+}
+
+/** Purga expirados y entradas antiguas al insertar; no usa timers. */
+function writeReplicaCache(
+  model: string,
+  entry: { version: string | null; inputProperties?: ReplicateInputSchema },
+): void {
+  const now = Date.now();
+  for (const [key, value] of replicaVersionCache) {
+    if (value.expiresAt <= now) replicaVersionCache.delete(key);
+  }
+  while (replicaVersionCache.size >= REPLICA_CACHE_MAX_ENTRIES) {
+    const oldest = replicaVersionCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    replicaVersionCache.delete(oldest);
+  }
+  const stored: ReplicateModelCacheEntry = { version: entry.version, expiresAt: now + REPLICA_CACHE_TTL_MS };
+  if (entry.inputProperties) stored.inputProperties = entry.inputProperties;
+  replicaVersionCache.set(model, stored);
+}
+
+/** Propiedades del `Input` del esquema OpenAPI; `undefined` si no sirve. */
+function inputPropertiesFromSchema(value: unknown): ReplicateInputSchema | undefined {
+  const schemas = asRecord(asRecord(value).components).schemas;
+  const input = asRecord(asRecord(schemas).Input).properties;
+  if (!input || typeof input !== 'object') return undefined;
+  const properties: ReplicateInputSchema = {};
+  for (const [key, raw] of Object.entries(input)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const property = asRecord(raw);
+    const parsed: ReplicateInputProperty = {};
+    if (typeof property.type === 'string') parsed.type = property.type;
+    if ('default' in property) parsed.default = property.default;
+    if (Array.isArray(property.enum)) parsed.enum = property.enum;
+    const items = asRecord(property.items);
+    if (typeof items.type === 'string') parsed.items = { type: items.type };
+    properties[key] = parsed;
+  }
+  return Object.keys(properties).length > 0 ? properties : undefined;
+}
+
+/** Esquema de una versión concreta; un fallo no impide generar. */
+async function fetchVersionInputSchema(
+  base: string,
+  modelName: string,
+  version: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  fetchImpl: typeof fetch,
+): Promise<ReplicateInputSchema | undefined> {
+  try {
+    const response = await fetchImpl(`${base}/models/${modelName}/versions/${version}`, {
+      headers,
+      signal,
+    });
+    if (!response.ok) return undefined;
+    const info = (await response.json()) as Record<string, unknown>;
+    return inputPropertiesFromSchema(info.openapi_schema);
+  } catch {
+    return undefined;
+  }
+}
+
+function splitReplicateModel(model: string): { name: string; version: string | null } {
+  const [name, version] = model.split(':', 2);
+  return { name: name ?? model, version: version?.trim() || null };
+}
 
 async function generateReplicateImage(
   target: CloudImageTarget,
@@ -318,48 +669,56 @@ async function generateReplicateImage(
     authorization: `Bearer ${target.apiKey.trim()}`,
     'content-type': 'application/json',
   };
-  const match = /^(\d+)x(\d+)$/.exec(request.size ?? '');
   // Las imágenes de Neisa (apariencia y estilo) viajan como data URI.
   const references = (request.references ?? []).slice(0, 8);
   const dataUrls = references.map((ref) => `data:${ref.mime};base64,${ref.base64}`);
-  const numberMatch = match;
-  const input: Record<string, unknown> = { prompt: request.prompt };
-
-  if (model === 'google/nano-banana') {
-    // Nano Banana usa aspect_ratio; con referencias, «match_input_image» por
-    // defecto conserva el encuadre de la imagen de Neisa.
-    input.output_format = 'png';
-    if (dataUrls.length > 0) input.image_input = dataUrls;
-  } else {
-    input.num_outputs = 1;
-    if (numberMatch) {
-      input.width = Number(numberMatch[1]);
-      input.height = Number(numberMatch[2]);
-    }
-    if (model.startsWith('black-forest-labs/flux-2') && dataUrls.length > 0) {
-      input.input_images = dataUrls;
-    }
-    if (/flux-kontext-(pro|max)/.test(model) && dataUrls[0]) {
-      input.input_image = dataUrls[0];
-    }
-  }
 
   // Resolver la version antes de crear evita un POST que responde 404 y
-  // consume el cupo de creacion (Replicate limita a 1 por rafaga).
-  let resolvedVersion: string | null = null;
-  if (model.includes(':')) {
-    resolvedVersion = model.split(':')[1] ?? null;
-  } else {
-    resolvedVersion = replicaVersionCache.get(model) ?? null;
-    if (!resolvedVersion) {
-      const infoRes = await fetchImpl(`${base}/models/${model}`, { headers, signal });
-      if (infoRes.ok) {
-        const info = (await infoRes.json()) as Record<string, unknown>;
-        resolvedVersion = firstString(asRecord(info.latest_version).id) ?? null;
-        if (resolvedVersion) replicaVersionCache.set(model, resolvedVersion);
-      }
+  // consume el cupo de creacion (Replicate limita a 1 por rafaga). El mismo
+  // `models.get` entrega el esquema de entrada del modelo.
+  const { name: modelName, version: explicitVersion } = splitReplicateModel(model);
+  const cached = readReplicaCache(model);
+  let resolvedVersion = cached?.version ?? null;
+  let inputSchema = cached?.inputProperties;
+
+  if (explicitVersion) {
+    resolvedVersion = explicitVersion;
+    if (!cached) {
+      inputSchema = await fetchVersionInputSchema(
+        base,
+        modelName,
+        explicitVersion,
+        headers,
+        signal,
+        fetchImpl,
+      );
+      writeReplicaCache(model, {
+        version: resolvedVersion,
+        ...(inputSchema ? { inputProperties: inputSchema } : {}),
+      });
+    }
+  } else if (!cached) {
+    const infoRes = await fetchImpl(`${base}/models/${modelName}`, { headers, signal });
+    if (infoRes.ok) {
+      const info = (await infoRes.json()) as Record<string, unknown>;
+      const latest = asRecord(info.latest_version);
+      resolvedVersion = firstString(latest.id) ?? null;
+      inputSchema = inputPropertiesFromSchema(latest.openapi_schema);
+      writeReplicaCache(model, {
+        version: resolvedVersion,
+        ...(inputSchema ? { inputProperties: inputSchema } : {}),
+      });
     }
   }
+
+  const input = buildReplicateInput({
+    model,
+    prompt: request.prompt,
+    size: request.size,
+    dataUrls,
+    nsfw: request.nsfw,
+    schema: inputSchema,
+  });
 
   const create = (url: string, body: Record<string, unknown>) =>
     fetchImpl(url, {

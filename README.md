@@ -117,7 +117,9 @@ y en el panel.
 ### Imágenes
 
 - Generación asíncrona con un proveedor remoto compatible o con un ComfyUI
-  local.
+  local. En Replicate, el panel consulta el catálogo real por API, permite
+  buscar entre los modelos de imagen y recomienda Nano Banana 3 como opción
+  general, FLUX 3.1 para máxima calidad y FLUX 2 Pro para volumen.
 - Referencias visuales, corrección por identificador, entrega por canal o por MD
   y galería en el panel.
 - Permisos de solicitud configurables por rol (`owner`, `admins`, `members`) y

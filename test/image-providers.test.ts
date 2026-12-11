@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ImageProviderError,
+  buildReplicateInput,
   generateCloudImage,
   imageApiStyleFor,
   imageStyleAcceptsReferences,
   type CloudImageTarget,
+  type ReplicateInputSchema,
 } from '../src/actions/imageProviders.js';
 import { ImageGenerationService } from '../src/actions/imageGeneration.js';
 import type { ImageConfig } from '../src/config.js';
@@ -707,5 +709,248 @@ describe('ImageGenerationService · contenido adulto', () => {
     });
     expect(result.id).toBeTruthy();
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('Replicate · buildReplicateInput', () => {
+  const refs = [PNG_DATA_URL, 'data:image/jpeg;base64,Zm9v'];
+
+  it('usa todas las referencias en una propiedad array y la relación del enum', () => {
+    const schema: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      image_input: { type: 'array', items: { type: 'string' } },
+      aspect_ratio: { type: 'string', enum: ['1:1', '16:9', '9:16', '4:3', '3:4'] },
+    };
+
+    expect(
+      buildReplicateInput({
+        model: 'google/nano-banana-2',
+        prompt: 'ella en la playa',
+        size: '1920x1080',
+        dataUrls: refs,
+        schema,
+      }),
+    ).toEqual({
+      prompt: 'ella en la playa',
+      image_input: refs,
+      aspect_ratio: '16:9',
+    });
+  });
+
+  it('en FLUX 3.1 elige modo quality y resolución 4MP cuando el esquema lo permite', () => {
+    const schema: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      images: { type: 'array', items: { type: 'string' } },
+      mode: { type: 'string', enum: ['quality', 'fast'] },
+      resolution: { type: 'string', enum: ['1MP', '2MP', '4MP', '8MP'] },
+      aspect_ratio: { type: 'string', enum: ['1:1', '16:9', '9:16'] },
+    };
+    expect(
+      buildReplicateInput({
+        model: 'black-forest-labs/flux-3.1-image',
+        prompt: 'ella en un tejado',
+        size: '1024x1536',
+        dataUrls: refs,
+        schema,
+      }),
+    ).toEqual({
+      prompt: 'ella en un tejado',
+      images: refs,
+      aspect_ratio: '9:16',
+      mode: 'quality',
+      resolution: '4MP',
+    });
+  });
+
+  it('en un modelo con tamaño por niveles usa 2K en vez de un WxH inválido', () => {
+    const schema: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      aspect_ratio: { type: 'string', enum: ['1:1', '16:9'] },
+      size: { type: 'string', enum: ['2K', '4K', 'custom'] },
+    };
+    expect(
+      buildReplicateInput({ model: 'bytedance/seedream-4.5', prompt: 'un faro', size: '1024x1024', schema }),
+    ).toEqual({ prompt: 'un faro', aspect_ratio: '1:1' });
+  });
+
+  it('usa width/height numéricos cuando no hay aspect_ratio', () => {
+    const schema: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      width: { type: 'integer' },
+      height: { type: 'integer' },
+    };
+
+    expect(
+      buildReplicateInput({ model: 'acme/modelo', prompt: 'un faro', size: '768x1024', schema }),
+    ).toEqual({ prompt: 'un faro', width: 768, height: 1024 });
+  });
+
+  it('envía solo la primera referencia si la propiedad es escalar', () => {
+    const schema: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      input_image: { type: 'string' },
+    };
+
+    expect(
+      buildReplicateInput({ model: 'acme/modelo', prompt: 'x', dataUrls: refs, schema }),
+    ).toEqual({ prompt: 'x', input_image: refs[0] });
+  });
+
+  it('sin esquema y fuera de las familias conocidas no inventa claves de referencia', () => {
+    expect(
+      buildReplicateInput({ model: 'acme/estilo', prompt: 'x', size: '768x768', dataUrls: refs }),
+    ).toEqual({ prompt: 'x', num_outputs: 1, width: 768, height: 768 });
+
+    const nano = buildReplicateInput({ model: 'google/nano-banana', prompt: 'x', dataUrls: refs });
+    expect(nano).toEqual({ prompt: 'x', output_format: 'png', image_input: refs });
+
+    const flux3 = buildReplicateInput({
+      model: 'black-forest-labs/flux-3.1-image',
+      prompt: 'x',
+      dataUrls: refs,
+    });
+    expect(flux3).toEqual({ prompt: 'x', num_outputs: 1, input_image: refs[0] });
+  });
+
+  it('respeta el enum de output_format y solo pone la cantidad si el esquema la admite', () => {
+    const withPng: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      output_format: { type: 'string', enum: ['webp', 'png'] },
+      num_outputs: { type: 'integer' },
+    };
+    expect(buildReplicateInput({ model: 'acme/modelo', prompt: 'x', schema: withPng })).toEqual({
+      prompt: 'x',
+      num_outputs: 1,
+      output_format: 'png',
+    });
+
+    const noPng: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      output_format: { type: 'string', enum: ['jpg', 'webp'] },
+    };
+    expect(
+      buildReplicateInput({ model: 'acme/modelo', prompt: 'x', schema: noPng }).output_format,
+    ).toBe('jpg');
+
+    const noCount: ReplicateInputSchema = { prompt: { type: 'string' } };
+    expect(buildReplicateInput({ model: 'acme/modelo', prompt: 'x', schema: noCount })).not.toHaveProperty(
+      'num_outputs',
+    );
+
+    const defaultFour: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      num_outputs: { type: 'integer', default: 4 },
+    };
+    expect(
+      buildReplicateInput({ model: 'acme/modelo', prompt: 'x', schema: defaultFour }),
+    ).not.toHaveProperty('num_outputs');
+  });
+
+  it('solo desactiva el filtro si nsfw y el modelo expone el interruptor', () => {
+    const toggle: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      disable_safety_checker: { type: 'boolean' },
+    };
+    expect(
+      buildReplicateInput({ model: 'acme/modelo', prompt: 'x', nsfw: true, schema: toggle }),
+    ).toEqual({ prompt: 'x', disable_safety_checker: true });
+
+    const plain: ReplicateInputSchema = { prompt: { type: 'string' } };
+    expect(
+      buildReplicateInput({ model: 'acme/modelo', prompt: 'x', nsfw: true, schema: plain }),
+    ).toEqual({ prompt: 'x' });
+  });
+});
+
+describe('Replicate · esquema devuelto por models.get', () => {
+  const openapi = (properties: ReplicateInputSchema) => ({
+    components: { schemas: { Input: { properties } } },
+  });
+
+  it('genera con un modelo nuevo y reutiliza versión y esquema desde la caché', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const { calls, fetchImpl } = captureFetch((url, init) => {
+      if (url.endsWith('/models/bytedance/seedream-5') && init?.method !== 'POST') {
+        return jsonResponse({
+          latest_version: {
+            id: 'ver-seedream-5',
+            openapi_schema: openapi({
+              prompt: { type: 'string' },
+              image_input: { type: 'array', items: { type: 'string' } },
+              aspect_ratio: { type: 'string', enum: ['1:1', '16:9', '9:16'] },
+            }),
+          },
+        });
+      }
+      if (url.endsWith('/predictions') && init?.method === 'POST') {
+        bodies.push(bodyOf(init));
+        return jsonResponse({ status: 'succeeded', output: [PNG_DATA_URL] });
+      }
+      return jsonResponse({ detail: 'no esperado' }, 404);
+    });
+
+    const target: CloudImageTarget = {
+      providerId: 'replicate',
+      baseUrl: 'https://api.replicate.com/v1',
+      apiKey: 'r8-clave-de-prueba',
+      model: 'bytedance/seedream-5',
+    };
+    const request = {
+      prompt: 'un tigre al amanecer',
+      size: '1280x720',
+      references: [{ mime: 'image/png', base64: PNG_B64 }],
+      fetchImpl,
+      timeoutMs: 5_000,
+    };
+
+    const first = await generateCloudImage(target, request);
+    const second = await generateCloudImage(target, request);
+
+    expect(first.mime).toBe('image/png');
+    expect(first.data.equals(PNG_BYTES)).toBe(true);
+    expect(second.mime).toBe('image/png');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toEqual({
+      version: 'ver-seedream-5',
+      input: { prompt: 'un tigre al amanecer', image_input: [PNG_DATA_URL], aspect_ratio: '16:9' },
+    });
+    expect(bodies[1]).toEqual(bodies[0]);
+    // El esquema se consulta una sola vez: la caché sirve la segunda generación.
+    expect(calls.filter((call) => call.url.endsWith('/models/bytedance/seedream-5'))).toHaveLength(1);
+    expect(JSON.stringify(calls.map((call) => call.url))).not.toContain('r8-clave-de-prueba');
+  });
+
+  it('obtiene el esquema de una versión explícita owner/modelo:version', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const { calls, fetchImpl } = captureFetch((url, init) => {
+      if (url.endsWith('/models/acme/estilo/versions/ver-9')) {
+        return jsonResponse({
+          openapi_schema: openapi({
+            prompt: { type: 'string' },
+            aspect_ratio: { type: 'string', enum: ['1:1', '16:9'] },
+          }),
+        });
+      }
+      if (url.endsWith('/predictions') && init?.method === 'POST') {
+        bodies.push(bodyOf(init));
+        return jsonResponse({ status: 'succeeded', output: [PNG_DATA_URL] });
+      }
+      return jsonResponse({ detail: 'no esperado' }, 404);
+    });
+
+    await generateCloudImage(
+      {
+        providerId: 'replicate',
+        baseUrl: 'https://api.replicate.com/v1',
+        apiKey: 'clave-de-prueba',
+        model: 'acme/estilo:ver-9',
+      },
+      { prompt: 'x', size: '1600x900', fetchImpl, timeoutMs: 5_000 },
+    );
+
+    expect(calls.map((call) => call.url)).toContain(
+      'https://api.replicate.com/v1/models/acme/estilo/versions/ver-9',
+    );
+    expect(bodies[0]).toEqual({ version: 'ver-9', input: { prompt: 'x', aspect_ratio: '16:9' } });
   });
 });

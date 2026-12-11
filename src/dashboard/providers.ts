@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { listReplicateImageModels } from '../actions/replicateModels.js';
 import { AnthropicBrain } from '../brain/anthropic.js';
 import { MODEL_PROVIDERS, modelsFor, providerFor, type ModelProvider } from '../brain/catalog.js';
 import {
@@ -383,7 +384,8 @@ function mergeModels(catalog: ModelView[], live: ModelView[] | null): ModelView[
   if (live) {
     for (const model of live) {
       if (byId.has(model.id)) continue;
-      byId.set(model.id, { ...model, kind: 'chat' });
+      // Se conserva el `kind` real: forzarlo a `chat` ocultaba las imágenes.
+      byId.set(model.id, { ...model });
     }
   }
   return [...byId.values()];
@@ -410,6 +412,10 @@ export function registerProviderRoutes(
   const modelsCache = new Map<string, CachedModels>();
 
   const paramsSchema = z.object({ id: z.string().min(1).max(40) });
+  const replicateModelsQuerySchema = z.object({
+    query: z.string().max(80).optional(),
+    refresh: z.enum(['1', '0', 'true', 'false']).optional(),
+  });
 
   // ------------------------------------------------------------ catálogo
   app.get('/api/providers', async (request, reply) => {
@@ -426,9 +432,35 @@ export function registerProviderRoutes(
     const provider = providerFor(params.data.id);
     if (!provider) return reply.code(404).send({ error: 'Proveedor no encontrado' });
 
-    const catalog = catalogModels(provider.id);
     const settings = deps.settings.get();
-    if (!isConnected(settings, deps.secrets, provider)) {
+    const connected = isConnected(settings, deps.secrets, provider);
+
+    if (provider.id === 'replicate') {
+      const query = replicateModelsQuerySchema.safeParse(request.query ?? {});
+      if (!query.success) {
+        return reply.code(400).send({ error: guards.validationMessage(query.error) });
+      }
+      const apiKey = connected ? safeSecret(deps.secrets, providerSecretName(provider.id)) : undefined;
+      const result = await listReplicateImageModels({
+        ...(apiKey ? { apiKey } : {}),
+        baseUrl: effectiveBaseUrl(settings, provider),
+        ...(query.data.query?.trim() ? { query: query.data.query.trim() } : {}),
+        refresh: query.data.refresh === '1' || query.data.refresh === 'true',
+        ...(deps.copilotNet?.fetchImpl ? { fetchImpl: deps.copilotNet.fetchImpl } : {}),
+      });
+      return {
+        models: result.models,
+        source: result.source,
+        best: result.best,
+        recommended: result.recommended,
+        updatedAt: result.updatedAt,
+        ...(result.error ? { error: result.error } : {}),
+        ...(apiKey ? {} : { requiresConnection: true }),
+      };
+    }
+
+    const catalog = catalogModels(provider.id);
+    if (!connected) {
       return { models: catalog, source: 'catalog' as const };
     }
 

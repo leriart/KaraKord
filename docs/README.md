@@ -17,6 +17,7 @@ El README principal orienta; aquí está el detalle.
 | [`ROADMAP.md`](ROADMAP.md) | Estado de lo implementado y próximos pasos del proyecto. |
 | [`PLAN_HUMANIZACION.md`](PLAN_HUMANIZACION.md) | Auditoría y plan para que el bot se comporte como una persona más del servidor. |
 | [`assets/`](assets/) | Recursos gráficos del repositorio, como el banner del README. |
+| [`REPLICATE.md`](REPLICATE.md) | Catálogo de modelos de imagen de Replicate, recomendados, caché y respuesta del panel. |
 
 ## Documentación por área
 

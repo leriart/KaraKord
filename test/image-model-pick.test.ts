@@ -11,7 +11,7 @@ describe('elección del modelo de imagen', () => {
 
   it('usa FLUX 2 Max cuando piden máxima calidad', () => {
     expect(pickImageModel('replicate', 'retrato hiperrealista 4k', base)).toBe(
-      'black-forest-labs/flux-2-max',
+      'black-forest-labs/flux-3.1-image',
     );
   });
 
