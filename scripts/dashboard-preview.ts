@@ -23,31 +23,76 @@ async function main(): Promise<void> {
     LOG_LEVEL: 'error',
   });
   const brain = new FakeBrain('Hola desde el dashboard de desarrollo.');
-  env.memory.upsertGuild('guild-preview', 'Comunidad KaraKord', null, 128);
-  env.memory.ensureUser('user-preview', 'alex', 'Alex');
-  env.memory.ensureChannel('channel-preview', 'guild-preview', 'general');
-  for (const [index, content] of [
-    'Hola, ¿cómo va todo?',
-    'Estoy probando el dashboard nuevo.',
-    'Se ve bastante mejor, ¿no?',
-  ].entries()) {
+  const guild = '610000000000000001';
+  const general = '810000000000000001';
+  const dmChannel = '810000000000000002';
+  const alex = '710000000000000001';
+  const bot = '710000000000000009';
+  const now = Date.now();
+  env.memory.upsertGuild(guild, 'Comunidad KaraKord', null, 128);
+  env.memory.ensureUser(alex, 'alex', 'Alex');
+  env.memory.ensureChannel(general, guild, 'general');
+  env.memory.ensureDmChannel(dmChannel, 'alex');
+  const seed = (
+    index: number,
+    input: {
+      channelId: string;
+      guildId?: string;
+      from: 'user' | 'bot';
+      content: string;
+      ago: number;
+      replyToId?: string;
+      isDm?: boolean;
+      surface?: 'text' | 'voice' | 'dm';
+      attachments?: Array<{ kind: 'image' | 'gif' | 'sticker' | 'audio' | 'video' | 'file'; url: string; name?: string }>;
+    },
+  ): string => {
+    const id = `91000000000000${String(index).padStart(4, '0')}`;
     env.memory.recordMessage({
-      id: `preview-message-${index}`,
-      channelId: 'channel-preview',
-      guildId: 'guild-preview',
-      userId: index % 2 === 0 ? 'user-preview' : 'bot-preview',
-      authorName: index % 2 === 0 ? 'Alex' : 'KaraKord',
-      role: index % 2 === 0 ? 'user' : 'assistant',
-      content,
-      createdAt: Date.now() - (3 - index) * 60_000,
+      id,
+      channelId: input.channelId,
+      ...(input.guildId ? { guildId: input.guildId } : {}),
+      userId: input.from === 'user' ? alex : bot,
+      authorName: input.from === 'user' ? 'Alex' : 'KaraKord',
+      role: input.from === 'user' ? 'user' : 'assistant',
+      content: input.content,
+      createdAt: now - input.ago,
+      ...(input.replyToId ? { replyToId: input.replyToId } : {}),
+      ...(input.isDm ? { isDm: true } : {}),
+      ...(input.surface ? { surface: input.surface } : {}),
+      ...(input.attachments ? { attachments: input.attachments } : {}),
     });
-  }
+    return id;
+  };
+  const first = seed(1, { channelId: general, guildId: guild, from: 'user', content: 'Hola, ¿cómo va todo? mira <#' + general + '>', ago: 600_000 });
+  seed(2, { channelId: general, guildId: guild, from: 'bot', content: `Hola <@${alex}>, todo bien. Ya vi el canal.`, ago: 540_000, replyToId: first });
+  seed(3, {
+    channelId: general,
+    guildId: guild,
+    from: 'user',
+    content: 'Mira este gif y esta foto',
+    ago: 420_000,
+    attachments: [
+      { kind: 'gif', url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', name: 'risa.gif' },
+      { kind: 'image', url: 'data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', name: 'foto.png' },
+      { kind: 'file', url: 'https://example.invalid/informe.pdf', name: 'informe.pdf' },
+    ],
+  });
+  seed(4, { channelId: general, guildId: guild, from: 'bot', content: 'Qué bueno el gif jaja', ago: 400_000 });
+  seed(5, { channelId: general, guildId: guild, from: 'user', content: 'Cuéntame en voz algo', ago: 300_000, surface: 'voice' });
+  seed(6, { channelId: dmChannel, from: 'user', content: 'Te cuento algo por privado', ago: 200_000, isDm: true });
+  const dmReply = seed(7, { channelId: dmChannel, from: 'bot', content: 'Te escucho, dime.', ago: 180_000, isDm: true });
+  env.memory.audit({ actor: 'KaraKord', action: 'agent.send_dm', target: dmReply, detail: { ok: true } });
+  env.memory.audit({ actor: 'KaraKord', action: 'agent.send_message', target: general, createdAt: now - 150_000, detail: { ok: false, error: 'Missing Permissions' } });
+  env.memory.audit({ actor: 'KaraKord', action: 'agent.send_message', target: general, createdAt: now - 120_000, detail: { ok: false, error: 'límite de acciones por hora' } });
+  env.memory.audit({ actor: 'KaraKord', action: 'reaction.add', target: general, createdAt: now - 100_000, detail: { ok: true } });
+  env.memory.audit({ actor: 'KaraKord', action: 'voice.join', target: general, createdAt: now - 90_000, detail: { ok: true } });
   await env.memory.saveFacts(
-    'user-preview',
+    alex,
     [{ predicate: 'likes', object: 'el café de especialidad', confidence: 0.9, raw: '' }],
     {
       scope: 'guild',
-      channelId: 'channel-preview',
+      channelId: general,
       subjectName: 'Alex',
       source: 'preview',
     },
