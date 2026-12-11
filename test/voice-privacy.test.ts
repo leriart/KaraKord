@@ -23,6 +23,7 @@ function buildManager(options: {
   const memory: Record<string, ReturnType<typeof vi.fn>> = {
     setUserNotes: vi.fn(),
     listFacts: vi.fn(() => []),
+    listEpisodes: vi.fn(() => []),
     deleteFact: vi.fn(),
     recentMessages: vi.fn(() => []),
     recentGuildMessages: vi.fn(() => []),

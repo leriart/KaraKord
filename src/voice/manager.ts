@@ -51,6 +51,13 @@ import { analyzeStyle, formatStyle } from '../util/style.js';
 import { sha256, truncate } from '../util/text.js';
 import { sleep, withTimeout } from '../util/async.js';
 import { PcmAccumulator, computeRms, detectSpeech, preprocessPcm, shouldBargeIn, writeWav } from './audio.js';
+import {
+  formatCallMemory,
+  type CallMemoryChannel,
+  type CallMemoryEpisode,
+  type CallMemoryFact,
+  type CallMemoryMessage,
+} from './callMemory.js';
 import { detectSpeechSilero } from './sileroVad.js';
 import { predictTurnComplete } from './smartTurn.js';
 import { isLikelyEcho } from './echo.js';
@@ -119,6 +126,10 @@ const VOICE_STREAMING_END_SILENCE_MS = 1_200;
 const VOICE_STREAMING_TURN_QUIET_MS = 250;
 /** Cuánto vale un aviso de "te lo mando por privado". */
 const VOICE_DM_EXPECTATION_MS = 10 * 60_000;
+/** TTL de las fuentes del contexto de canales (mensajes, episodios, hechos). */
+const CALL_MEMORY_SOURCES_TTL_MS = 60_000;
+/** Guilds como máximo en la caché de fuentes; caduca sola, sin timers. */
+const CALL_MEMORY_SOURCES_MAX_ENTRIES = 20;
 /**
  * Una transcripción que llega demasiado tarde ya no contesta a una frase que
  * terminó hace rato: se guarda para contexto, pero no se habla encima de la
@@ -345,6 +356,21 @@ export function pickFiller(last?: string): string {
   return options[Math.floor(Math.random() * options.length)] ?? VOICE_FILLERS[0];
 }
 
+/** Fuentes crudas del contexto de canales de una llamada, sin formatear. */
+interface CallMemorySources {
+  messages: CallMemoryMessage[];
+  channels: CallMemoryChannel[];
+  episodes: CallMemoryEpisode[];
+  facts: CallMemoryFact[];
+}
+
+interface CallMemorySourcesCacheEntry {
+  /** Ids de canales visibles ordenados; si cambia, se recalcula. */
+  signature: string;
+  expiresAt: number;
+  sources: CallMemorySources;
+}
+
 export class VoiceManager {
   private readonly sessions = new Map<string, VoiceSession>();
   /**
@@ -353,6 +379,13 @@ export class VoiceManager {
    */
   private readonly joinChains = new Map<string, Promise<void>>();
   private readonly followCooldowns = new Map<string, number>();
+  /**
+   * Fuentes del contexto de canales por guild. El ranking por consulta y el
+   * formateo se hacen en cada turno; solo se reutilizan las lecturas de
+   * memoria mientras la audiencia visible no cambie. Sin timers: caduca al
+   * consultarse y el tamaño se acota al insertar.
+   */
+  private readonly callMemorySourcesCache = new Map<string, CallMemorySourcesCacheEntry>();
   private readonly mediaDir: string;
   private readonly music: MusicLibrary;
   /** Herramientas del agente para usar durante una respuesta de voz. */
@@ -2989,7 +3022,7 @@ export class VoiceManager {
         ? await this.deps.memory.recall({
             query,
             semantic: this.deps.settings.get().memory.semanticRecall,
-            topK: Math.min(3, this.deps.settings.get().memory.recallTopK),
+            topK: Math.min(5, this.deps.settings.get().memory.recallTopK),
             minConfidence: this.deps.settings.get().memory.minConfidence,
             scope: 'guild',
             channelId: session.channelId,
@@ -3087,7 +3120,7 @@ export class VoiceManager {
         maxDirectMessages: panoramaDirectMessages(humanParticipants, 4),
         maxChars: 2_400,
       });
-      const textContext = this.buildTextChannelsContext(session);
+      const textContext = this.buildTextChannelsContext(session, query);
       const situation = [
         callContext,
         session.callSummary
@@ -3244,6 +3277,10 @@ export class VoiceManager {
           '\n- Si varias personas hablan, no repitas lo que ya dijo otra: suma algo nuevo o reacciona a lo último. Si el turno actual no te apunta directamente, puedes responder al hilo completo sin atribuir palabras.' +
           (humanParticipants <= 1
             ? '\n- Si alguien avisó que te mandaba algo por privado y el MD ya aparece en el panorama, puedes comentarlo con naturalidad; no leas el mensaje entero en voz alta ni reveles datos privados.'
+            : '') +
+          '\n- Si te preguntan por algo que pasó en otro canal de texto o en el servidor, usa el contexto de canales, el resumen de días y los datos recordados; si no está ahí, di con naturalidad que no lo tienes a mano y que lo mirarás luego; no inventes.' +
+          (humanParticipants > 1
+            ? '\n- En esta llamada hay más de una persona: el contexto de canales también es privado. Úsalo para no contradecirte, pero no leas datos privados en voz alta.'
             : '') +
           '\n- No atribuyas a esta persona lo que dijeron otros participantes. Si no entendiste algo, pide que lo repita en vez de inventar.' +
           '\n- Si el pedido nombra a otra persona, no lo tomes como tuyo: no salgas del VC, no hables ni ejecutes acciones que iban dirigidas a ella.' +
@@ -3645,8 +3682,8 @@ export class VoiceManager {
     return visible;
   }
 
-  /** Resumen de lo que pasa en otros canales de texto mientras hay llamada. */
-  private buildTextChannelsContext(session: VoiceSession): string {
+  /** Contexto de lo que pasa en otros canales de texto mientras hay llamada. */
+  private buildTextChannelsContext(session: VoiceSession, query = ''): string {
     const guild = this.deps.client.guilds.cache.get(session.guildId);
     if (!guild) return '';
     const humans = this.presentHumans(session, guild);
@@ -3654,37 +3691,115 @@ export class VoiceManager {
     // filtra nada privado a ciegas.
     const visible = this.textChannelsVisibleToPresentHumans(session, guild, humans);
     if (!visible) return '';
-    const messages = this.deps.memory
-      .recentGuildMessages(session.guildId, 30)
-      .filter(
-        (entry) => entry.channelId !== session.channelId && entry.content.trim().length > 0,
-      )
-      .filter((entry) => visible.has(entry.channelId))
-      .slice(-20);
-    if (messages.length === 0) return '';
-    const byChannel = new Map<string, string[]>();
-    for (const entry of messages) {
-      const channel = guild.channels.cache.get(entry.channelId);
-      const name =
-        channel && 'name' in channel && typeof channel.name === 'string'
-          ? channel.name
-          : entry.channelId;
-      const who =
-        entry.role === 'assistant'
-          ? this.deps.settings.get().identity.name
-          : entry.authorName ?? entry.userId;
-      const line = `${who}: ${truncate(entry.content, 160)}`;
-      const lines = byChannel.get(name) ?? [];
-      lines.push(line);
-      byChannel.set(name, lines);
+    const sources = this.callMemorySources(session, guild, visible);
+    // El ranking por consulta y el recorte final se hacen en cada turno: la
+    // caché solo evita releer mensajes, episodios y hechos de SQLite.
+    return formatCallMemory({
+      messages: sources.messages,
+      channels: sources.channels,
+      episodes: sources.episodes,
+      facts: sources.facts,
+      query,
+      excludeChannelId: session.channelId,
+      now: Date.now(),
+      visibleChannelIds: visible,
+      perChannel: 5,
+      maxChannels: 6,
+      maxFacts: 6,
+      maxEpisodes: 3,
+      maxChars: 4_200,
+    });
+  }
+
+  /**
+   * Fuentes del contexto de canales cacheadas por guild y audiencia visible.
+   * La clave incluye la firma de canales visibles: si entra o sale alguien de
+   * la llamada —o cambian los permisos— se vuelve a leer. TTL de 60 s y tope
+   * de 20 guilds; las entradas caducan al consultarse, sin timers.
+   */
+  private callMemorySources(
+    session: VoiceSession,
+    guild: Guild,
+    visible: ReadonlySet<string>,
+  ): CallMemorySources {
+    const signature = [...visible].sort().join(',');
+    const now = Date.now();
+    const cached = this.callMemorySourcesCache.get(session.guildId);
+    if (cached && cached.signature === signature && cached.expiresAt > now) {
+      return cached.sources;
     }
-    const parts = [...byChannel.entries()].map(
-      ([name, lines]) => `#${name}:\n- ${lines.slice(-3).join('\n- ')}`,
-    );
-    return truncate(
-      `Contexto reciente de otros canales de texto (privado, no lo leas literal):\n${parts.join('\n')}`,
-      1_400,
-    );
+    const sources = this.readCallMemorySources(session, guild, visible);
+    this.callMemorySourcesCache.set(session.guildId, {
+      signature,
+      expiresAt: now + CALL_MEMORY_SOURCES_TTL_MS,
+      sources,
+    });
+    while (this.callMemorySourcesCache.size > CALL_MEMORY_SOURCES_MAX_ENTRIES) {
+      const oldest = this.callMemorySourcesCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.callMemorySourcesCache.delete(oldest);
+    }
+    return sources;
+  }
+
+  /** Lee y normaliza las fuentes del contexto de canales de la llamada. */
+  private readCallMemorySources(
+    session: VoiceSession,
+    guild: Guild,
+    visible: ReadonlySet<string>,
+  ): CallMemorySources {
+    const messages: CallMemoryMessage[] = [];
+    for (const entry of this.deps.memory.recentGuildMessages(session.guildId, 200)) {
+      if (entry.isDm) continue;
+      if (entry.role !== 'user' && entry.role !== 'assistant') continue;
+      messages.push({
+        id: entry.id,
+        userId: entry.userId,
+        ...(entry.authorName ? { authorName: entry.authorName } : {}),
+        role: entry.role,
+        content: entry.content,
+        channelId: entry.channelId,
+        createdAt: entry.createdAt,
+        // La voz y el MD se descartan: el contexto es de canales de texto.
+        surface: entry.surface ?? 'text',
+      });
+    }
+
+    const channels: CallMemoryChannel[] = [];
+    for (const channel of guild.channels.cache.values()) {
+      if (!visible.has(channel.id)) continue;
+      if (typeof channel.isTextBased === 'function' && !channel.isTextBased()) continue;
+      const name =
+        'name' in channel && typeof channel.name === 'string' ? channel.name.trim() : '';
+      if (!name) continue;
+      channels.push({ id: channel.id, name });
+    }
+
+    const episodes: CallMemoryEpisode[] = this.deps.memory
+      .listEpisodes({ guildId: session.guildId, channelIds: [...visible], limit: 6 })
+      .map((episode) => ({
+        day: episode.day,
+        summary: episode.summary,
+        insights: episode.topics.slice(0, 2),
+        channelId: episode.channelId,
+      }));
+
+    const facts: CallMemoryFact[] = [];
+    for (const fact of this.deps.memory.listFacts({ guildId: session.guildId, limit: 120 })) {
+      // Un hecho de un canal privado no entra aunque el tema sea el mismo.
+      if (fact.channelId && !visible.has(fact.channelId)) continue;
+      // Sin consentimiento de la persona, su hecho no se inyecta en la llamada.
+      if (this.deps.social && !this.deps.social.canRemember(fact.subjectId, session.guildId)) {
+        continue;
+      }
+      facts.push({
+        text: fact.text,
+        ...(fact.channelId ? { channelId: fact.channelId } : {}),
+        ...(fact.subjectId ? { subjectId: fact.subjectId } : {}),
+      });
+    }
+
+    return { messages, channels, episodes, facts };
   }
 
   /** Canal de texto donde se publican medios o encuestas pedidos en voz. */

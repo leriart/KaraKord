@@ -11,6 +11,8 @@ function fakeManager(
     judgeBrain?: unknown;
     access?: Record<string, unknown>;
     users?: string[];
+    memory?: Record<string, unknown>;
+    social?: unknown;
   } = {},
 ): {
   manager: VoiceManager;
@@ -43,7 +45,8 @@ function fakeManager(
     client: client as never,
     brain: (options.brain ?? {}) as never,
     judgeBrain: options.judgeBrain as never,
-    memory: { listFacts: () => [] } as never,
+    memory: { listFacts: () => [], listChannels: () => [], ...options.memory } as never,
+    social: options.social as never,
     settings: {
       get: () => ({
         voice: { dmAnnounce: true, ttsEnabled: true },
@@ -382,5 +385,205 @@ describe('VoiceManager: puente de MD y expectativa', () => {
     });
     expect(notified).toBe(0);
     expect(session.timeline.recentDirectMessages()).toHaveLength(0);
+  });
+});
+
+interface FakeGuild {
+  members: { cache: Map<string, unknown> };
+  channels: { cache: Map<string, unknown> };
+}
+
+function guildOf(manager: VoiceManager): FakeGuild {
+  return (
+    manager as unknown as { deps: { client: { guilds: { cache: Map<string, FakeGuild> } } } }
+  ).deps.client.guilds.cache.get('g1') as FakeGuild;
+}
+
+function buildTextContext(manager: VoiceManager, session: unknown, query: string): string {
+  return (
+    manager as unknown as {
+      buildTextChannelsContext: (session: unknown, query: string) => string;
+    }
+  ).buildTextChannelsContext(session, query);
+}
+
+function addChannel(
+  guild: FakeGuild,
+  id: string,
+  name: string,
+  visible: boolean,
+  textBased = true,
+): void {
+  guild.channels.cache.set(id, {
+    id,
+    name,
+    type: textBased ? ChannelType.GuildText : ChannelType.GuildVoice,
+    isTextBased: () => textBased,
+    permissionsFor: () => ({ has: () => visible }),
+  });
+}
+
+function addMember(guild: FakeGuild, id: string, displayName: string): void {
+  guild.members.cache.set(id, { id, displayName, user: { bot: false } });
+}
+
+describe('VoiceManager: memoria del servidor en la llamada', () => {
+  it('incluye mensajes, resúmenes y hechos visibles y excluye lo privado', () => {
+    const now = Date.now();
+    const { manager, session } = fakeManager({
+      memory: {
+        recentGuildMessages: () => [
+          {
+            id: 'm1',
+            channelId: 'tx-general',
+            guildId: 'g1',
+            userId: 'u3',
+            authorName: 'Ana',
+            role: 'user',
+            content: 'hola desde general',
+            createdAt: now - 60_000,
+            isDm: false,
+            surface: 'text',
+          },
+          {
+            id: 'm2',
+            channelId: 'tx-private',
+            guildId: 'g1',
+            userId: 'u3',
+            authorName: 'Ana',
+            role: 'user',
+            content: 'secreto privado',
+            createdAt: now - 30_000,
+            isDm: false,
+            surface: 'text',
+          },
+        ],
+        listEpisodes: () => [
+          {
+            id: 'e1',
+            channelId: 'tx-general',
+            guildId: 'g1',
+            day: '2026-12-10',
+            summary: 'Se habló del torneo del sábado',
+            topics: ['torneo', 'equipo'],
+            messageCount: 12,
+            createdAt: now - 86_400_000,
+          },
+        ],
+        listFacts: () => [
+          {
+            id: 'f1',
+            subjectId: 'u1',
+            text: 'El torneo es el sábado a las nueve',
+            channelId: 'tx-general',
+          },
+          {
+            id: 'f2',
+            subjectId: 'u2',
+            text: 'A u2 no le gusta el ruido',
+            channelId: 'tx-general',
+          },
+          {
+            id: 'f3',
+            subjectId: 'u1',
+            text: 'Hecho de un canal privado',
+            channelId: 'tx-private',
+          },
+        ],
+      },
+      social: { canRemember: (userId: string) => userId !== 'u2' },
+    });
+    const guild = guildOf(manager);
+    addMember(guild, 'u1', 'Juan');
+    addChannel(guild, 'c1', 'sala', true, false);
+    addChannel(guild, 'tx-general', 'general', true);
+    addChannel(guild, 'tx-private', 'privado', false);
+
+    const context = buildTextContext(manager, session, '¿cuándo es el torneo?');
+
+    expect(context).toContain('hola desde general');
+    expect(context).toContain('Se habló del torneo');
+    expect(context).toContain('El torneo es el sábado');
+    expect(context).not.toContain('secreto privado');
+    expect(context).not.toContain('no le gusta el ruido');
+    expect(context).not.toContain('canal privado');
+    expect(context.length).toBeLessThanOrEqual(4_200);
+  });
+
+  it('no arma contexto sin humanos resolubles en la llamada', () => {
+    const { manager, session } = fakeManager({
+      users: [],
+      memory: {
+        recentGuildMessages: () => [
+          {
+            id: 'm1',
+            channelId: 'tx-general',
+            guildId: 'g1',
+            userId: 'u3',
+            authorName: 'Ana',
+            role: 'user',
+            content: 'hola desde general',
+            createdAt: Date.now(),
+            isDm: false,
+            surface: 'text',
+          },
+        ],
+        listEpisodes: () => [],
+        listFacts: () => [],
+      },
+    });
+    const guild = guildOf(manager);
+    addChannel(guild, 'tx-general', 'general', true);
+
+    expect(buildTextContext(manager, session, '¿qué pasó?')).toBe('');
+  });
+
+  it('cachea las fuentes y las invalida si cambia la audiencia visible', () => {
+    let allowPrivate = false;
+    let reads = 0;
+    const now = Date.now();
+    const { manager, session } = fakeManager({
+      memory: {
+        recentGuildMessages: () => {
+          reads += 1;
+          return [
+            {
+              id: 'm1',
+              channelId: 'tx-general',
+              guildId: 'g1',
+              userId: 'u3',
+              authorName: 'Ana',
+              role: 'user',
+              content: 'hola desde general',
+              createdAt: now - 60_000,
+              isDm: false,
+              surface: 'text',
+            },
+          ];
+        },
+        listEpisodes: () => [],
+        listFacts: () => [],
+      },
+    });
+    const guild = guildOf(manager);
+    addMember(guild, 'u1', 'Juan');
+    addChannel(guild, 'c1', 'sala', true, false);
+    addChannel(guild, 'tx-general', 'general', true);
+    guild.channels.cache.set('tx-private', {
+      id: 'tx-private',
+      name: 'privado',
+      type: ChannelType.GuildText,
+      isTextBased: () => true,
+      permissionsFor: () => ({ has: () => allowPrivate }),
+    });
+
+    buildTextContext(manager, session, 'hola');
+    buildTextContext(manager, session, 'hola');
+    expect(reads).toBe(1);
+
+    // Al hacerse visible un canal nuevo cambia la firma de audiencia: se relee.
+    allowPrivate = true;
+    buildTextContext(manager, session, 'hola');
+    expect(reads).toBe(2);
   });
 });

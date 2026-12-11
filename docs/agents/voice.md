@@ -149,6 +149,29 @@ por lotes.
 - La transcripción de un turno no dirigido que llega después de 8 s se guarda
   como contexto pero no se responde; un turno dirigido conserva 45 s de margen.
 
+### Memoria del servidor en llamadas
+
+`buildTextChannelsContext` arma, en cada turno, un bloque con lo que pasó fuera
+de la llamada usando `src/voice/callMemory.ts`:
+
+- Mensajes recientes de los canales de texto que todos los presentes pueden ver
+  (hasta 5 por canal, 6 canales), excluyendo el canal de voz actual, la voz y
+  los MD.
+- Resúmenes diarios de esos mismos canales (hasta 3).
+- Hechos del servidor relevantes a lo que se acaba de preguntar (hasta 6),
+  ordenados por coincidencia con la consulta.
+
+El bloque se corta a 4.200 caracteres. Las lecturas de mensajes, resúmenes,
+hechos y canales se cachean 60 s por guild y firma de canales visibles: el
+ranking por consulta y el formateo se repiten en cada turno, pero no la consulta
+a SQLite. La caché no usa timers: caduca al consultarse y se acota a 20 guilds.
+
+La privacidad manda: solo entran canales que **todos** los humanos presentes
+pueden ver; los canales privados, los de política `off` y los que no se pueden
+resolver quedan fuera. También se descartan los hechos de personas sin
+consentimiento de memoria (`canRemember`). Si no hay humanos resolubles, no se
+arma contexto en vez de filtrar a ciegas.
+
 ### Barge-in
 
 - `KARAKORD_VOICE_BARGE_IN=true` permite interrumpir al bot.
