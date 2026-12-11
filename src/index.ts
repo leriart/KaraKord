@@ -509,6 +509,16 @@ async function main(): Promise<void> {
                 )
                 .map((entry) => entry.userId),
             ).size;
+        // Temas ya preguntados por el bot en las últimas dos semanas.
+        const askedBefore = memory
+          .recentMessages(input.channelId, 200)
+          .filter(
+            (entry) =>
+              entry.role === 'assistant' &&
+              /[?¿]/.test(entry.content) &&
+              Date.now() - entry.createdAt < 14 * 24 * 3_600_000,
+          )
+          .map((entry) => entry.content.toLowerCase());
         const decision = decideCuriosity({
           incoming: input.text,
           direct: input.direct,
@@ -516,6 +526,9 @@ async function main(): Promise<void> {
           botAskedLast,
           ...(turnsSinceBotQuestion !== undefined ? { turnsSinceBotQuestion } : {}),
           knownInterests: profile?.interests ?? [],
+          exhaustedTopics: (profile?.interests ?? []).filter((interest) =>
+            askedBefore.some((question) => question.includes(interest.toLowerCase())),
+          ),
           warmth: relationship?.warmth ?? null,
           familiarity: relationship?.familiarity ?? null,
           humans,
