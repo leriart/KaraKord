@@ -25,4 +25,12 @@ describe('elección del mejor modelo de imagen', () => {
   it('en otros proveedores respeta el modelo del panel', () => {
     expect(pickImageModel('aihorde', 'anime nsfw', 'Juggernaut XL')).toBe('Juggernaut XL');
   });
+  it('el flag NSFW explícito manda aunque el prompt no lo diga', () => {
+    expect(pickImageModel('replicate', 'un retrato de una chica anime', base, true)).toBe(
+      'datacte/proteus-v0.3',
+    );
+    expect(pickImageModel('replicate', 'un retrato de una mujer', base, true)).toBe(
+      'lucataco/realistic-vision-v5.1',
+    );
+  });
 });

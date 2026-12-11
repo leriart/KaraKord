@@ -48,6 +48,8 @@ export interface CloudImageRequest {
   timeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** La petición es de contenido adulto aunque el prompt no lo diga. */
+  nsfw?: boolean;
 }
 
 export interface CloudImageResult {
@@ -122,12 +124,18 @@ export function looksNsfw(text: string): boolean {
   return NSFW_RE.test(String(text || ''));
 }
 
-export function pickImageModel(providerId: string, prompt: string, configuredModel: string): string {
+export function pickImageModel(
+  providerId: string,
+  prompt: string,
+  configuredModel: string,
+  nsfwRequested = false,
+): string {
   if (providerId.trim().toLowerCase() !== 'replicate') return configuredModel;
   const text = String(prompt || '');
-  if (ANIME_RE.test(text) && NSFW_RE.test(text)) return 'datacte/proteus-v0.3';
+  const nsfw = nsfwRequested || NSFW_RE.test(text);
+  if (ANIME_RE.test(text) && nsfw) return 'datacte/proteus-v0.3';
   if (ANIME_RE.test(text)) return 'cjwbw/anything-v4.0';
-  if (NSFW_RE.test(text)) return 'lucataco/realistic-vision-v5.1';
+  if (nsfw) return 'lucataco/realistic-vision-v5.1';
   // Si piden máxima calidad, FLUX 2 Max; si no, el modelo configurado (FLUX 3.1).
   if (QUALITY_RE.test(text)) return 'black-forest-labs/flux-2-max';
   return configuredModel;
@@ -312,7 +320,7 @@ async function generateReplicateImage(
   };
   // Modelos con interruptor de seguridad propio: se desactiva solo cuando la
   // petición es NSFW; si no, se deja el filtro del modelo.
-  if (SAFETY_TOGGLE_MODELS.has(model) && NSFW_RE.test(request.prompt)) {
+  if (SAFETY_TOGGLE_MODELS.has(model) && (request.nsfw === true || NSFW_RE.test(request.prompt))) {
     input.disable_safety_checker = true;
   }
 

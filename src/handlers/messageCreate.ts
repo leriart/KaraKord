@@ -779,6 +779,7 @@ export async function handleMessageCreate(
       prompt: pedidoAdulto,
       channelId: message.channelId,
       userId: ownerId,
+      nsfw: true,
     });
     if (job) {
       // Sin respuesta instantánea: se entrega cuando el dibujo esté listo.

@@ -529,7 +529,7 @@ export class AgentService implements AgentToolPort {
       force: true,
       // Y la entrega no depende de que el modelo decida enviarla.
       autoDeliver: true,
-      ...(input.nsfw ? { engineOverride: 'flux2-nsfw' as const } : {}),
+      ...(input.nsfw ? { nsfw: true, engineOverride: 'flux2-nsfw' as const } : {}),
       ...(input.references?.length ? { references: input.references } : {}),
     });
     // El dibujo va en paralelo: no se marca "escribiendo" ni se bloquea el

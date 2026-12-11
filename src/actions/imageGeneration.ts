@@ -74,6 +74,8 @@ export interface ImageGenerationRequest {
   autoDeliver?: boolean;
   /** Forzar un motor concreto (p. ej. SDXL para contenido adulto). */
   engineOverride?: 'flux2' | 'flux2-nsfw' | 'sdxl' | 'kontext' | 'qwen';
+  /** La petición es adulta aunque el prompt compuesto no lo parezca. */
+  nsfw?: boolean;
   /** Referencias ya cargadas; si vienen, se usan en vez de leerlas del disco. */
   references?: Array<{ mime: string; base64: string }>;
 }
@@ -484,8 +486,9 @@ export class ImageGenerationService {
     const prompt = input.prompt.replace(/\s+/g, ' ').trim().slice(0, 1_200);
     if (!prompt) throw new Error('falta el prompt');
     this.assertPromptAllowed(prompt);
+    const wantsNsfw = input.nsfw === true || looksNsfw(prompt);
     // Contenido adulto: solo el dueño y quien él autorice.
-    if (looksNsfw(prompt) && !this.deps.isNsfwAuthorized?.(input.userId, input.guildId)) {
+    if (wantsNsfw && !this.deps.isNsfwAuthorized?.(input.userId, input.guildId)) {
       throw new Error(
         'contenido NSFW: solo el dueño del servidor o una persona autorizada puede pedirlo',
       );
@@ -519,7 +522,7 @@ export class ImageGenerationService {
     const { data, model, providerId } = config.localEnabled
       ? await this.requestLocal(config, fullPrompt, references, input.engineOverride)
       : cloudTarget
-        ? await this.requestCloud(config, cloudTarget, fullPrompt, references)
+        ? await this.requestCloud(config, cloudTarget, fullPrompt, references, wantsNsfw)
         : await this.requestImage(config, fullPrompt, references);
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);
@@ -577,6 +580,7 @@ export class ImageGenerationService {
     target: CloudImageTarget,
     prompt: string,
     references: Array<{ mime: string; base64: string }>,
+    nsfw = false,
   ): Promise<{
     data: { bytes: Buffer; contentType: string; url?: string };
     model: string;
@@ -587,7 +591,7 @@ export class ImageGenerationService {
       ? references
       : [];
     // El modelo se elige por el tipo de petición, no solo por el panel.
-    const picked = pickImageModel(target.providerId, prompt, target.model);
+    const picked = pickImageModel(target.providerId, prompt, target.model, nsfw);
     const effective = picked === target.model ? target : { ...target, model: picked };
     if (picked !== target.model) {
       this.deps.logger.info(
@@ -598,6 +602,7 @@ export class ImageGenerationService {
     try {
       const result = await generateCloudImage(effective, {
         prompt,
+        nsfw,
         timeoutMs: config.timeoutMs,
         ...(acceptedReferences.length > 0 ? { references: acceptedReferences } : {}),
         fetchImpl: this.fetchImpl,
