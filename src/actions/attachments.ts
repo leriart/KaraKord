@@ -10,6 +10,7 @@ import {
   MAX_TOTAL_IMAGE_BYTES,
 } from './vision.js';
 import { collectExtraVisualParts } from './visuals.js';
+import { collectVideoParts, isVideoAttachment } from './video.js';
 
 export interface AttachmentDeps {
   stt?: SttService;
@@ -81,6 +82,7 @@ function attachmentList(message: Message): Array<{ name?: string; contentType?: 
 function audioAttachments(message: Message): Array<{ url: string; name: string }> {
   return attachmentList(message)
     .filter((attachment) => {
+      if (isVideoAttachment(attachment)) return false;
       const mime = (attachment.contentType ?? '').toLowerCase();
       return mime.startsWith('audio/') || AUDIO_EXTENSION.test(attachment.name ?? '');
     })
@@ -110,6 +112,24 @@ async function enrichInner(message: Message, deps: AttachmentDeps): Promise<Enri
     notes.push('no se pudieron leer las imagenes: ' + (error instanceof Error ? error.message : 'error'));
   }
 
+  // Videos adjuntos: se reparten en fotogramas segun la duracion con lo que
+  // quede de cupo (el modelo acepta 4 imagenes por turno).
+  const videoLines: string[] = [];
+  let videoHandled = new Set<string>();
+  try {
+    const video = await collectVideoParts(message, {
+      fetchImpl: deps.fetchImpl,
+      ffmpeg: deps.ffmpeg,
+      maxFrames: Math.max(0, 4 - parts.length),
+    });
+    parts = limitParts([...parts, ...video.parts], 4);
+    videoLines.push(...video.lines);
+    notes.push(...video.notes);
+    videoHandled = video.handled;
+  } catch (error) {
+    notes.push('no se pudo leer el video: ' + (error instanceof Error ? error.message : 'error'));
+  }
+
   const lines: string[] = [];
   const base = message.content?.trim() ?? '';
   if (base) lines.push(base);
@@ -117,6 +137,7 @@ async function enrichInner(message: Message, deps: AttachmentDeps): Promise<Enri
   if (parts.length > 0) {
     lines.push('[El autor adjunto ' + parts.length + (parts.length === 1 ? ' imagen' : ' imagenes') + ' y las estas viendo.]');
   }
+  lines.push(...videoLines);
   for (const note of notes) lines.push('[Aviso de adjunto] ' + note);
 
   for (const audio of audioAttachments(message)) {
@@ -132,7 +153,9 @@ async function enrichInner(message: Message, deps: AttachmentDeps): Promise<Enri
     .filter((attachment) => {
       const mime = (attachment.contentType ?? '').toLowerCase();
       const isImage = mime.startsWith('image/');
-      const isAudio = mime.startsWith('audio/') || AUDIO_EXTENSION.test(attachment.name ?? '');
+      const isVideo = isVideoAttachment(attachment);
+      const isAudio = !isVideo && (mime.startsWith('audio/') || AUDIO_EXTENSION.test(attachment.name ?? ''));
+      if (isVideo && videoHandled.has(attachment.name ?? attachment.url)) return false;
       return !isImage && !isAudio;
     })
     .slice(0, 5)

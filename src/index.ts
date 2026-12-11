@@ -7,6 +7,7 @@ import { EmbeddingService } from './memory/embeddings.js';
 import { MemoryStore } from './memory/store.js';
 import { SocialMemory } from './memory/social.js';
 import { describeOwnActions } from './human/ownActions.js';
+import { pickPendingChat } from './filter/pendingChats.js';
 import { isAdmin } from './security/access.js';
 import { SettingsService } from './settings/service.js';
 import { SecretStore } from './security/secrets.js';
@@ -1298,7 +1299,10 @@ async function main(): Promise<void> {
       let candidate: ReturnType<typeof findProactiveChannel> = null;
       for (let offset = 0; offset < guilds.length; offset += 1) {
         const current = guilds[(proactiveGuildIndex + offset) % guilds.length];
-        const found = findProactiveChannel(memory, current.id);
+        const found = findProactiveChannel(memory, current.id, {
+          ...(readyClient.user?.id ? { botId: readyClient.user.id } : {}),
+          names: [settings.get().identity.name, settings.get().identity.nickname ?? ''].filter(Boolean),
+        });
         if (!found) continue;
         // En un canal, retomar una conversación abierta no es contacto frío:
         // el agente decide con el contexto. El consentimiento proactivo se
@@ -1516,20 +1520,31 @@ main().catch((error) => {
   setTimeout(() => process.exit(1), 100);
 });
 
-/** Elige un canal con actividad humana reciente para el pulso de iniciativa. */
+/**
+ * Elige el chat con más pendiente para el pulso de iniciativa: alguien le habló
+ * y no contestó, hay una pregunta abierta, etc. Si ninguno lo merece devuelve
+ * null y el pulso no escribe a nadie.
+ */
 function findProactiveChannel(
   memory: MemoryStore,
   guildId: string,
-): { channelId: string; userId: string } | null {
+  identity: { botId?: string; names: string[] },
+): { channelId: string; userId: string; reasons: string[] } | null {
   const now = Date.now();
-  for (const channel of memory.listChannels(40, guildId)) {
-    if (channel.policy === 'off') continue;
-    const recent = memory.recentMessages(channel.id, 12);
-    if (recent.length === 0) continue;
-    const last = recent[recent.length - 1];
-    if (!last || now - last.createdAt > 2 * 60 * 60_000) continue;
-    const user = [...recent].reverse().find((entry) => entry.role === 'user');
-    if (user) return { channelId: channel.id, userId: user.userId };
-  }
-  return null;
+  const channels = memory
+    .listChannels(40, guildId)
+    .filter((channel) => channel.policy !== 'off')
+    .map((channel) => ({
+      channelId: channel.id,
+      messages: memory.recentMessages(channel.id, 20).map((entry) => ({
+        id: entry.id,
+        userId: entry.userId,
+        role: entry.role,
+        content: entry.content,
+        createdAt: entry.createdAt,
+        ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
+      })),
+    }));
+  const best = pickPendingChat(channels, identity, now);
+  return best ? { channelId: best.channelId, userId: best.userId, reasons: best.reasons } : null;
 }
