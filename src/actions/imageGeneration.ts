@@ -9,7 +9,6 @@ import {
   generateCloudImage,
   imageApiStyleFor,
   imageStyleAcceptsReferences,
-  looksNsfw,
   pickImageModel,
   sniffImageMime,
   type CloudImageTarget,
@@ -486,13 +485,8 @@ export class ImageGenerationService {
     const prompt = input.prompt.replace(/\s+/g, ' ').trim().slice(0, 1_200);
     if (!prompt) throw new Error('falta el prompt');
     this.assertPromptAllowed(prompt);
-    const wantsNsfw = input.nsfw === true || looksNsfw(prompt);
-    // Contenido adulto: solo el dueño y quien él autorice.
-    if (wantsNsfw && !this.deps.isNsfwAuthorized?.(input.userId, input.guildId)) {
-      throw new Error(
-        'contenido NSFW: solo el dueño del servidor o una persona autorizada puede pedirlo',
-      );
-    }
+    // El filtro lo pone el modelo (Nano Banana). Aquí solo se bloquean
+    // menores y escenas sin consentimiento, en assertPromptAllowed.
     // Con el backend local habilitado no depende de Abacus ni de su API key;
     // un destino de nube elegido tampoco usa la configuración clásica.
     if (!config.localEnabled && !config.apiKey && !cloudTarget) {
@@ -522,7 +516,7 @@ export class ImageGenerationService {
     const { data, model, providerId } = config.localEnabled
       ? await this.requestLocal(config, fullPrompt, references, input.engineOverride)
       : cloudTarget
-        ? await this.requestCloud(config, cloudTarget, fullPrompt, references, wantsNsfw)
+        ? await this.requestCloud(config, cloudTarget, fullPrompt, references)
         : await this.requestImage(config, fullPrompt, references);
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);

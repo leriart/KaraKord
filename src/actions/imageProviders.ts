@@ -128,18 +128,26 @@ export function pickImageModel(
   providerId: string,
   prompt: string,
   configuredModel: string,
-  nsfwRequested = false,
+  _nsfwRequested = false,
 ): string {
   if (providerId.trim().toLowerCase() !== 'replicate') return configuredModel;
   const text = String(prompt || '');
-  const nsfw = nsfwRequested || NSFW_RE.test(text);
-  if (ANIME_RE.test(text) && nsfw) return 'datacte/proteus-v0.3';
-  if (ANIME_RE.test(text)) return 'cjwbw/anything-v4.0';
-  if (nsfw) return 'lucataco/realistic-vision-v5.1';
-  // Si piden máxima calidad, FLUX 2 Max; si no, el modelo configurado (FLUX 3.1).
+  // Si piden máxima calidad, FLUX 2 Max; si no, el modelo configurado
+  // (Nano Banana), que cubre ilustración y referencias.
   if (QUALITY_RE.test(text)) return 'black-forest-labs/flux-2-max';
   return configuredModel;
 }
+
+/** Modelos de Replicate que aceptan imágenes de referencia. */
+const REPLICATE_REFERENCE_MODELS = new Set([
+  'google/nano-banana',
+  'black-forest-labs/flux-2-pro',
+  'black-forest-labs/flux-2-flex',
+  'black-forest-labs/flux-2-max',
+  'black-forest-labs/flux-2-dev',
+  'black-forest-labs/flux-kontext-pro',
+  'black-forest-labs/flux-kontext-max',
+]);
 
 export function imageStyleAcceptsReferences(
   style: ImageApiStyle,
@@ -147,9 +155,7 @@ export function imageStyleAcceptsReferences(
   providerId = '',
 ): boolean {
   // OpenAI y Copilot admiten referencias por `/images/edits`.
-  // Replicate recibe las referencias en el `input` del modelo, que aquí no se
-  // usa: no se promete edición con imágenes de referencia.
-  if (style === 'replicate') return false;
+  if (style === 'replicate') return REPLICATE_REFERENCE_MODELS.has(model.trim());
   if (style === 'openai-images') return supportsImageEdits(providerId);
   if (style === 'gemini') return !/^imagen/i.test(model.trim().replace(/^models\//i, ''));
   return true;
@@ -313,15 +319,29 @@ async function generateReplicateImage(
     'content-type': 'application/json',
   };
   const match = /^(\d+)x(\d+)$/.exec(request.size ?? '');
-  const input: Record<string, unknown> = {
-    prompt: request.prompt,
-    num_outputs: 1,
-    ...(match ? { width: Number(match[1]), height: Number(match[2]) } : {}),
-  };
-  // Modelos con interruptor de seguridad propio: se desactiva solo cuando la
-  // petición es NSFW; si no, se deja el filtro del modelo.
-  if (SAFETY_TOGGLE_MODELS.has(model) && (request.nsfw === true || NSFW_RE.test(request.prompt))) {
-    input.disable_safety_checker = true;
+  // Las imágenes de Neisa (apariencia y estilo) viajan como data URI.
+  const references = (request.references ?? []).slice(0, 8);
+  const dataUrls = references.map((ref) => `data:${ref.mime};base64,${ref.base64}`);
+  const numberMatch = match;
+  const input: Record<string, unknown> = { prompt: request.prompt };
+
+  if (model === 'google/nano-banana') {
+    // Nano Banana usa aspect_ratio; con referencias, «match_input_image» por
+    // defecto conserva el encuadre de la imagen de Neisa.
+    input.output_format = 'png';
+    if (dataUrls.length > 0) input.image_input = dataUrls;
+  } else {
+    input.num_outputs = 1;
+    if (numberMatch) {
+      input.width = Number(numberMatch[1]);
+      input.height = Number(numberMatch[2]);
+    }
+    if (model.startsWith('black-forest-labs/flux-2') && dataUrls.length > 0) {
+      input.input_images = dataUrls;
+    }
+    if (/flux-kontext-(pro|max)/.test(model) && dataUrls[0]) {
+      input.input_image = dataUrls[0];
+    }
   }
 
   // Resolver la version antes de crear evita un POST que responde 404 y
