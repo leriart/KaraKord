@@ -1668,20 +1668,33 @@ export class VoiceManager {
     ]
       .filter((value): value is string => typeof value === 'string' && value.trim().length >= 2)
       .join(' ');
-    const liveStt = this.deps.stt.streamingEnabled
-      ? this.deps.stt.openStream({
-          ...(hotwords ? { hotwords } : {}),
-          keyterms: this.voiceKeyterms(session, userId),
-          onPartial: (text: string) => {
-            session.bargePartial?.set(userId, text);
-            this.deps.logger.debug(
-              { userId, chars: text.length, text: text.slice(0, 120) },
-              'STT parcial',
-            );
-            this.observePartial(session, userId, text);
-          },
-        })
-      : null;
+    const liveEnabled = this.deps.stt.streamingEnabled;
+    // El STT en vivo se abre solo cuando hay voz de verdad. Antes se abría con
+    // cualquier ruido y Scribe inventaba palabras sobre el silencio: 169
+    // utterances descartados en una sola llamada.
+    const gateRms = Math.max(this.deps.settings.get().voice.minRms, 0.01);
+    const preBuffer: Buffer[] = [];
+    let preBufferBytes = 0;
+    let loudChunks = 0;
+    let liveStt: ReturnType<SttService['openStream']> = null;
+    const openLive = (): void => {
+      if (liveStt || !liveEnabled) return;
+      liveStt = this.deps.stt.openStream({
+        ...(hotwords ? { hotwords } : {}),
+        keyterms: this.voiceKeyterms(session, userId),
+        onPartial: (text: string) => {
+          session.bargePartial?.set(userId, text);
+          this.deps.logger.debug(
+            { userId, chars: text.length, text: text.slice(0, 120) },
+            'STT parcial',
+          );
+          this.observePartial(session, userId, text);
+        },
+      });
+      for (const buffered of preBuffer) liveStt?.write(buffered);
+      preBuffer.length = 0;
+      preBufferBytes = 0;
+    };
     let stream;
     try {
       stream = session.connection.receiver.subscribe(userId, {
@@ -1689,13 +1702,13 @@ export class VoiceManager {
           behavior: EndBehaviorType.AfterSilence,
           // Sin STT en streaming, 600 ms cortaba la frase en la primera
           // pausa natural. Se usa el mismo margen configurado (1.2 s).
-          duration: liveStt
+          duration: liveEnabled
             ? (this.deps.config.voice.endSilenceMs ?? VOICE_STREAMING_END_SILENCE_MS)
             : Math.max(1_000, this.deps.config.voice.endSilenceMs ?? 1_200),
         },
       });
     } catch (error) {
-      liveStt?.cancel();
+      (liveStt as { cancel?: () => void } | null)?.cancel?.();
       session.activeUsers.delete(userId);
       session.timeline.stopSpeaking(userId, Date.now());
       this.deps.logger.debug({ err: error, userId }, 'No se pudo suscribir al audio');
@@ -1717,6 +1730,16 @@ export class VoiceManager {
       session.activeUsers.delete(userId);
       session.bargeVoice.delete(userId);
       session.timeline.stopSpeaking(userId, endedAt);
+      // Nunca hubo voz por encima del umbral: ni STT ni jurado. Esto es lo que
+      // evitaba transcribir el ruido de fondo de la llamada.
+      if (liveEnabled && !liveStt) {
+        this.deps.metrics.counter('karakord_voice_gate_skips_total');
+        this.deps.logger.debug(
+          { userId, ms: endedAt - speakingStartedAt },
+          'Audio por debajo del umbral de voz: se ignora',
+        );
+        return;
+      }
       const streamingTranscript = liveStt
         ? liveStt.finish(this.deps.config.stt.streamingTimeoutMs ?? 1_500)
         : undefined;
@@ -1739,7 +1762,26 @@ export class VoiceManager {
         return;
       }
       accumulator.add(chunk);
-      liveStt?.write(chunk);
+      {
+        const level = computeRms(chunk);
+        // Tres tramas seguidas por encima del umbral (~60 ms) para distinguir
+        // voz de un golpe o un chasquido.
+        if (level >= gateRms) loudChunks += 1;
+        else loudChunks = Math.max(0, loudChunks - 1);
+        if (liveStt) {
+          liveStt.write(chunk);
+        } else if (liveEnabled && loudChunks >= 3) {
+          openLive();
+        } else if (liveEnabled) {
+          preBuffer.push(chunk);
+          preBufferBytes += chunk.length;
+          // Nunca se guarda más de ~1.5 s de audio previo.
+          while (preBufferBytes > 16_000 * 2 * 1.5 && preBuffer.length > 0) {
+            const dropped = preBuffer.shift();
+            preBufferBytes -= dropped?.length ?? 0;
+          }
+        }
+      }
       // Nivel máximo del turno: sirve para descartar barge-in nacido de ruido
       // o del eco del propio bot (Scribe Live inventa palabras en silencio).
       {
