@@ -743,6 +743,7 @@ describe('Replicate · buildReplicateInput', () => {
       images: { type: 'array', items: { type: 'string' } },
       mode: { type: 'string', enum: ['quality', 'fast'] },
       resolution: { type: 'string', enum: ['1MP', '2MP', '4MP', '8MP'] },
+      safety_tolerance: { type: 'integer', minimum: 0, maximum: 4 },
       aspect_ratio: { type: 'string', enum: ['1:1', '16:9', '9:16'] },
     };
     expect(
@@ -759,6 +760,7 @@ describe('Replicate · buildReplicateInput', () => {
       aspect_ratio: '9:16',
       mode: 'quality',
       resolution: '4MP',
+      safety_tolerance: 4,
     });
   });
 
@@ -859,6 +861,16 @@ describe('Replicate · buildReplicateInput', () => {
     expect(
       buildReplicateInput({ model: 'acme/modelo', prompt: 'x', nsfw: true, schema: plain }),
     ).toEqual({ prompt: 'x' });
+  });
+
+  it('desactiva siempre el filtro de Seedream 4.5, aunque la petición no sea nsfw', () => {
+    const schema: ReplicateInputSchema = {
+      prompt: { type: 'string' },
+      disable_safety_checker: { type: 'boolean' },
+    };
+    expect(
+      buildReplicateInput({ model: 'bytedance/seedream-4.5', prompt: 'ella en la playa', schema }),
+    ).toEqual({ prompt: 'ella en la playa', disable_safety_checker: true });
   });
 });
 

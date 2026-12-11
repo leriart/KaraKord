@@ -317,12 +317,23 @@ async function generatePollinationsImage(
 /** Modelos que aceptan `disable_safety_checker` en su input. */
 const SAFETY_TOGGLE_MODELS = new Set(['datacte/proteus-v0.3']);
 
+/**
+ * Modelos cuyo filtro de seguridad se desactiva siempre.
+ *
+ * Son las imágenes de Neisa: el filtro por defecto recorta ropa y poses
+ * normales, y en la API de Replicate estos modelos permiten apagarlo. Solo
+ * queda el bloqueo de contenido ilegal (CSAM), que no se toca.
+ */
+const ALWAYS_DISABLE_SAFETY_MODELS = new Set(['bytedance/seedream-4.5']);
+
 /** Propiedades del objeto `Input` del esquema OpenAPI de una versión. */
 export interface ReplicateInputProperty {
   type?: string;
   default?: unknown;
   enum?: unknown[];
   items?: { type?: string };
+  minimum?: number;
+  maximum?: number;
 }
 
 export type ReplicateInputSchema = Record<string, ReplicateInputProperty>;
@@ -416,6 +427,12 @@ export function buildReplicateInput(options: ReplicateInputOptions): Record<stri
     const preferred = ['4MP', '4mp', '4K', '4k'];
     const resolution = preferred.find((value) => resolutionValues.includes(value));
     if (resolution) input.resolution = resolution;
+    // Tolerancia máxima de moderación: el default (2) censura de más en
+    // retratos y ropa normal. El máximo del esquema es el más permisivo.
+    if (isIntegerProperty(schema.safety_tolerance)) {
+      const max = schema.safety_tolerance.maximum;
+      input.safety_tolerance = typeof max === 'number' ? max : 4;
+    }
   }
 
   // Modelos con tamaño por niveles (Seedream: 2K/4K/custom) no aceptan "WxH".
@@ -442,7 +459,10 @@ export function buildReplicateInput(options: ReplicateInputOptions): Record<stri
   }
 
   // El filtro solo se toca cuando el modelo expone el interruptor.
-  if (options.nsfw && isBooleanProperty(schema.disable_safety_checker)) {
+  if (
+    isBooleanProperty(schema.disable_safety_checker) &&
+    (options.nsfw || ALWAYS_DISABLE_SAFETY_MODELS.has(options.model))
+  ) {
     input.disable_safety_checker = true;
   }
 
@@ -508,6 +528,10 @@ function isArrayProperty(property: ReplicateInputProperty): boolean {
 
 function isBooleanProperty(property: ReplicateInputProperty | undefined): boolean {
   return Boolean(property) && (property?.type === undefined || property.type === 'boolean');
+}
+
+function isIntegerProperty(property: ReplicateInputProperty | undefined): boolean {
+  return property?.type === 'integer' || property?.type === 'number';
 }
 
 function parseImageSize(size: string | undefined): { width: number; height: number } | undefined {
@@ -616,6 +640,8 @@ function inputPropertiesFromSchema(value: unknown): ReplicateInputSchema | undef
     if (typeof property.type === 'string') parsed.type = property.type;
     if ('default' in property) parsed.default = property.default;
     if (Array.isArray(property.enum)) parsed.enum = property.enum;
+    if (typeof property.minimum === 'number') parsed.minimum = property.minimum;
+    if (typeof property.maximum === 'number') parsed.maximum = property.maximum;
     const items = asRecord(property.items);
     if (typeof items.type === 'string') parsed.items = { type: items.type };
     properties[key] = parsed;

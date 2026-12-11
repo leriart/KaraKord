@@ -537,7 +537,7 @@ export class ImageGenerationService {
     const { data, model, providerId } = config.localEnabled
       ? await this.requestLocal(config, fullPrompt, references, input.engineOverride)
       : cloudTarget
-        ? await this.requestCloud(config, cloudTarget, fullPrompt, references)
+        ? await this.requestCloud(config, cloudTarget, fullPrompt, references, input.nsfw)
         : await this.requestImage(config, fullPrompt, references);
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);
