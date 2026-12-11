@@ -14,6 +14,26 @@ entre 2026-12-05 y 2026-12-09.
 
 ### Añadido
 
+- Llamadas de voz guardadas en SQLite: fecha, canal, participantes, resumen,
+  temas y número de mensajes; se actualizan durante la llamada y se cierran al
+  salir. La retención las poda con los mensajes.
+- El bot recuerda en llamada las llamadas anteriores compatibles con los
+  presentes y busca en llamadas y canales de texto cuando le preguntan por el
+  pasado.
+- Herramientas de agente `summarize_chat`, `list_calls`, `get_call` y
+  `search_calls`, disponibles también en llamada, con permisos por participante
+  o admin.
+- En llamada el agente puede escribir por privado (`send_message`,
+  `request_dm`) y buscar historial; si piden «por privado», no lo dice en voz
+  alta. La lista de herramientas incluye resumen, canales e interacciones.
+
+### Corregido
+
+- El eco del propio TTS se mide desde el fin real de la reproducción, no desde
+  la síntesis; se descartan trozos casi idénticos y las respuestas repetidas,
+  salvo que la persona pida «repítelo».
+
+
 - Catálogo de modelos de imagen de Replicate consultado por API desde el panel:
   colección `text-to-image`, búsqueda libre, caché de 10 minutos y filtros para
   descartar modelos retirados, SVG, workflows y editores que exigen imagen.
