@@ -213,6 +213,28 @@ Lógica en `src/agent/lifeTools.ts`. Cada herramienta exige
 | `voice_play` | Reproducir una pista local |
 | `voice_soundboard` | Reproducir un sonido del servidor |
 
+### Resumen y llamadas
+
+Lecturas para resumir chats y consultar lo guardado de las llamadas de voz. No
+consumen el presupuesto de acciones y no llaman a un segundo modelo: devuelven
+episodios, mensajes y transcripciones para que el modelo que ya responde
+sintetice.
+
+| Herramienta | Uso y parámetros |
+| --- | --- |
+| `summarize_chat` | `channelId`, `channelName`, `days` (1-30, por defecto 3), `allChannels` (solo admin) y `limit` (1-8 canales, por defecto 4). Devuelve `scope`, `channel`, `episodes`, `recent`, `messageCount` y un `hint` para sintetizar. |
+| `list_calls` | `limit` (1-10, por defecto 5), `days` (1-90, por defecto 30), `channelId` y `mine` (por defecto true para quien no es admin). Cabecera de cada llamada, sin transcripción. |
+| `get_call` | `callId`, `latest` y `limit` (1-40 líneas, por defecto 20). Resumen, participantes y transcripción de voz. |
+| `search_calls` | `query` (2-120 caracteres), `days` y `limit`. Busca en resumen y temas y, si hay pocas coincidencias, también en la transcripción de las últimas llamadas permitidas. |
+
+Permisos: un admin ve todas las llamadas del servidor; el resto solo las que
+tengan su `userId` entre los participantes, y `mine: false` se rechaza. En un
+evento `voice` el canal del evento es el VC, no un canal de texto: `summarize_chat`
+exige `channelName` (se resuelve entre los canales de texto que el actor ve, sin
+distinguir mayúsculas y tolerando acentos) o `allChannels` si es admin. Un canal
+privado que el actor no ve, un nombre ambiguo o uno inexistente devuelven error.
+La transcripción de llamadas ajenas no se lee.
+
 `no_action` solo existe para el formato de respaldo: con herramientas nativas
 basta con no llamar a ninguna.
 
@@ -277,8 +299,25 @@ turno.
 | `access.mediaBlockedGuilds` | Memes solamente; bloquea stickers, GIFs, archivos, imágenes y notas de voz |
 | `ai`/`judgeAi` separados | El juez decide, el respondedor redacta |
 
-Además, el agente de voz usa un subconjunto (`voiceTools()`): no puede enviar
-MD, notas de voz, unirse a otro VC ni duplicar la voz.
+Además, el agente de voz usa un subconjunto (`voiceTools()`): puede leer y
+escribir, pero no encadenar mensajes de texto (`send_consecutive`,
+`send_followup`, `reply_message`, `edit_own_message`), ni notas de voz, ni unirse
+a otro VC, ni generar dibujos (tardan minutos y bloquean la llamada). Sí puede
+`send_message` y `request_dm`: en una llamada, `send_message` sin destino escribe
+por privado a quien habla, y una petición explícita de privado («por privado»,
+«por MD», «por escrito») desactiva el habla en voz alta.
+
+### Herramientas en llamada
+
+- El bucle solo se activa si `looksLikeVoiceToolRequest()` reconoce un pedido de
+  acción (buscar, escribir, dictar, resumir, recordar, etc.). La charla casual no
+  paga la latencia del bucle.
+- Flujo: hint → `voiceTools()` → `executeTool(..., { type: 'voice' })` →
+  máximo 3 rondas y 1-2 entregas por turno.
+- Un evento `voice` no pasa por la decisión de retomes ni por el presupuesto de
+  iniciativa: los envíos en llamada no son iniciativa social.
+- Si piden privado de forma explícita, se manda el MD aunque la persona esté en
+  la llamada a solas; sin esa petición se conserva el habla en voz alta.
 
 ## DM y consentimiento
 

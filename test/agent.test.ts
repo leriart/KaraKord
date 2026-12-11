@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
-import { AgentService, parseAgentPlan, shouldRunConversationCheck, type AgentTtsPort } from '../src/agent/service.js';
+import { AgentService, asksForPrivateMessage, parseAgentPlan, shouldRunConversationCheck, type AgentTtsPort } from '../src/agent/service.js';
 import { AGENT_TOOLS } from '../src/agent/tools.js';
 import { HumanStateService } from '../src/human/state.js';
 import type { GifService } from '../src/actions/gifs.js';
@@ -11,6 +11,7 @@ import type { ImageGenerationService } from '../src/actions/imageGeneration.js';
 import { CostService } from '../src/observability/cost.js';
 import { Metrics } from '../src/observability/metrics.js';
 import { logger } from '../src/logger.js';
+import { dayKey } from '../src/util/ids.js';
 import { FakeBrain } from './helpers/fakeBrain.js';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
 
@@ -86,6 +87,10 @@ function fakeVoice() {
       soundboard.push(name);
       return true;
     },
+    userInBotCall(userId: string) {
+      if (!connected || userId !== 'user-1') return null;
+      return { guildId: 'guild-1', channelId: 'voice-1', humans: 1 };
+    },
   };
 }
 
@@ -103,6 +108,7 @@ function build(
     tts?: AgentTtsPort;
     humanState?: HumanStateService;
     image?: ImageGenerationService;
+    channels?: Map<string, unknown>;
   } = {},
 ) {
   env = createTestEnv();
@@ -205,7 +211,8 @@ function build(
     user: { id: 'bot', username: 'KaraKord' },
     guilds: { cache: new Map([['guild-1', guild]]) },
     channels: {
-      fetch: async (id: string) => (id === 'dm-channel-1' ? dmChannel : channel),
+      fetch: async (id: string) =>
+        options.channels?.get(id) ?? (id === 'dm-channel-1' ? dmChannel : channel),
     },
     users: {
       fetch: async (id: string) => ({
@@ -1528,10 +1535,21 @@ describe('agente autónomo', () => {
     });
     const names = agent.voiceTools().map((tool) => tool.function.name);
     expect(names).toEqual(
-      expect.arrayContaining(['web_search', 'search_memory', 'send_media', 'voice_leave']),
+      expect.arrayContaining([
+        'web_search',
+        'search_memory',
+        'send_media',
+        'send_message',
+        'request_dm',
+        'voice_leave',
+      ]),
     );
-    expect(names).not.toContain('send_message');
     expect(names).not.toContain('send_voice_note');
+    expect(names).not.toContain('send_consecutive');
+    expect(names).not.toContain('send_followup');
+    expect(names).not.toContain('reply_message');
+    expect(names).not.toContain('edit_own_message');
+    expect(names).not.toContain('draw_image');
     expect(names).not.toContain('voice_join');
     expect(names).not.toContain('voice_backchannel');
   });
@@ -2080,5 +2098,605 @@ describe('texto saliente sin directivas internas', () => {
       messageId: 'message-1',
     });
     expect(spoken[0]).toBe('Hola, aquí va el audio');
+  });
+});
+
+describe('herramientas en llamada de voz', () => {
+  it('detecta peticiones explícitas de privado', () => {
+    expect(asksForPrivateMessage('escríbeme en privado lo que te dicté')).toBe(true);
+    expect(asksForPrivateMessage('mándamelo por MD')).toBe(true);
+    expect(asksForPrivateMessage('pásame el resumen por escrito')).toBe(true);
+    expect(asksForPrivateMessage('quiero un mensaje directo con eso')).toBe(true);
+    expect(asksForPrivateMessage('mándame un audio')).toBe(false);
+    expect(asksForPrivateMessage('¿qué tal el día?')).toBe(false);
+    expect(asksForPrivateMessage('')).toBe(false);
+  });
+
+  it('envía un MD a quien habla aunque esté en la llamada a solas', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    voice.setConnected(true);
+    const { agent, dms } = build(sent, '{"thought":"no aporta","actions":[]}', undefined, {
+      voice: voice as unknown as VoiceManager,
+    });
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
+    const outcome = await agent.executeTool(
+      'send_message',
+      { text: 'lo dictado' },
+      {
+        type: 'voice',
+        guildId: 'guild-1',
+        channelId: 'voice-1',
+        userId: 'user-1',
+        goal: 'escríbeme en privado lo que te dicté',
+      },
+    );
+    expect(outcome.kind).toBe('write');
+    if (outcome.kind === 'write') {
+      expect(outcome.ok).toBe(true);
+      expect(outcome.sent).toBe(true);
+    }
+    expect(dms.map((entry) => entry.userId)).toEqual(['user-1']);
+    expect(dms[0]?.content).toBe('lo dictado');
+    expect(voice.spoken).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('request_dm explícito tampoco se dice en voz alta', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    voice.setConnected(true);
+    const { agent, dms } = build(sent, '{"thought":"no aporta","actions":[]}', undefined, {
+      voice: voice as unknown as VoiceManager,
+    });
+    env.settings.update({ access: { ownerUsers: ['111111111111111111'] } });
+    const outcome = await agent.executeTool(
+      'request_dm',
+      { userId: '111111111111111111', text: 'lo dictado' },
+      {
+        type: 'voice',
+        guildId: 'guild-1',
+        channelId: 'voice-1',
+        userId: 'user-1',
+        goal: 'mándamelo por privado, por escrito',
+      },
+    );
+    expect(outcome.kind).toBe('write');
+    if (outcome.kind === 'write') expect(outcome.sent).toBe(true);
+    expect(dms.map((entry) => entry.userId)).toEqual(['111111111111111111']);
+    expect(voice.spoken).toHaveLength(0);
+  });
+
+  it('sin petición explícita mantiene el habla en la llamada a solas', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const voice = fakeVoice();
+    voice.setConnected(true);
+    const { agent, dms } = build(sent, '{"thought":"no aporta","actions":[]}', undefined, {
+      voice: voice as unknown as VoiceManager,
+    });
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
+    const outcome = await agent.executeTool(
+      'send_message',
+      { text: 'lo dictado' },
+      {
+        type: 'voice',
+        guildId: 'guild-1',
+        channelId: 'voice-1',
+        userId: 'user-1',
+        goal: 'repíteme lo que te dicté',
+      },
+    );
+    expect(outcome.kind).toBe('write');
+    expect(dms).toHaveLength(0);
+    expect(voice.spoken).toEqual(['lo dictado']);
+  });
+
+  it('un envío en llamada no se bloquea por la guarda de retomes', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, dms } = build(sent, '');
+    const now = Date.now();
+    recordHistory('channel-1', 'user', 'Hablemos de trenes.', 'human-1', now - 30 * 60_000);
+    recordHistory('channel-1', 'assistant', 'Buena idea.', 'bot-1', now - 25 * 60_000);
+    recordHistory('channel-1', 'assistant', '¿Seguimos?', 'bot-2', now - 20 * 60_000);
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
+    const outcome = await agent.executeTool(
+      'send_message',
+      { text: 'lo dictado' },
+      {
+        type: 'voice',
+        guildId: 'guild-1',
+        channelId: 'channel-1',
+        userId: 'user-1',
+        goal: 'escríbeme por privado lo que te dicté',
+      },
+    );
+    expect(outcome.kind).toBe('write');
+    expect(outcome).not.toHaveProperty('blocked');
+    if (outcome.kind === 'write') {
+      expect(outcome.sent).toBe(true);
+    }
+    expect(dms.map((entry) => entry.userId)).toEqual(['user-1']);
+  });
+});
+
+describe('resumen de chats y llamadas de voz', () => {
+  const now = Date.now();
+  const privateChannelId = '200000000000000002';
+  const privateChannel = {
+    id: privateChannelId,
+    name: 'staff',
+    type: 0,
+    guildId: 'guild-1',
+    isTextBased: () => true,
+    isVoiceBased: () => false,
+    send: async () => ({ id: 'private-sent' }),
+    permissionsFor: () => ({ has: () => false }),
+  };
+
+  function recordVoiceLine(input: {
+    id: string;
+    channelId: string;
+    userId: string;
+    authorName: string;
+    content: string;
+    createdAt: number;
+    surface?: 'voice' | 'text';
+  }): void {
+    env.memory.recordMessage({
+      id: input.id,
+      channelId: input.channelId,
+      guildId: 'guild-1',
+      userId: input.userId,
+      authorName: input.authorName,
+      role: 'user',
+      content: input.content,
+      createdAt: input.createdAt,
+      surface: input.surface ?? 'voice',
+    });
+  }
+
+  function textResult(outcome: Awaited<ReturnType<AgentService['executeTool']>>): Record<string, unknown> {
+    expect(outcome.kind).toBe('read');
+    if (outcome.kind !== 'read') throw new Error('se esperaba una lectura');
+    return outcome.value;
+  }
+
+  it('resume el canal actual con episodios y mensajes, sin el canal privado', async () => {
+    const { agent, guild } = build([], '');
+    env.memory.ensureChannel('channel-1', 'guild-1', 'general');
+    env.memory.ensureChannel(privateChannelId, 'guild-1', 'staff');
+    addGuildVisibilityChannel(guild, 'channel-1', 'general', true);
+    addGuildVisibilityChannel(guild, privateChannelId, 'staff', false);
+    recordHistory('channel-1', 'user', 'Hablamos de trenes y de viajes.', 'm-1', now - 60_000);
+    recordHistory(privateChannelId, 'user', 'El secreto 4242 es de staff.', 'm-2', now - 40_000);
+    env.memory.saveEpisode({
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      day: dayKey(new Date()),
+      summary: 'Trenes, viajes y planes',
+      topics: ['trenes'],
+      messageCount: 2,
+    });
+    env.memory.saveEpisode({
+      channelId: privateChannelId,
+      guildId: 'guild-1',
+      day: dayKey(new Date()),
+      summary: 'Secreto de staff',
+      topics: ['staff'],
+      messageCount: 2,
+    });
+
+    const value = textResult(
+      await agent.executeTool(
+        'summarize_chat',
+        {},
+        {
+          type: 'after_reply',
+          guildId: 'guild-1',
+          channelId: 'channel-1',
+          userId: 'user-1',
+          messageId: 'message-1',
+        },
+      ),
+    );
+    expect(value.scope).toBe('channel');
+    expect(value.channel).toMatchObject({ id: 'channel-1', name: 'general' });
+    expect(value.days).toBe(3);
+    const episodes = value.episodes as Array<{ summary: string }>;
+    const recent = value.recent as Array<{ text: string }>;
+    expect(episodes.map((entry) => entry.summary)).toContain('Trenes, viajes y planes');
+    expect(episodes.map((entry) => entry.summary)).not.toContain('Secreto de staff');
+    expect(recent.map((entry) => entry.text).join('\n')).toContain('trenes');
+    expect(recent.map((entry) => entry.text).join('\n')).not.toContain('4242');
+  });
+
+  it('el resumen de todo el servidor exige admin y el owner ve los canales visibles', async () => {
+    const { agent, guild } = build([], '');
+    env.memory.ensureChannel('channel-1', 'guild-1', 'general');
+    env.memory.ensureChannel(privateChannelId, 'guild-1', 'staff');
+    addGuildVisibilityChannel(guild, 'channel-1', 'general', true);
+    addGuildVisibilityChannel(guild, privateChannelId, 'staff', false);
+    recordHistory('channel-1', 'user', 'En general hablamos de Terraria.', 'm-1', now - 60_000);
+    env.settings.update({ access: { ownerUsers: ['owner-1'] } });
+
+    const denied = textResult(
+      await agent.executeTool(
+        'summarize_chat',
+        { allChannels: true },
+        {
+          type: 'after_reply',
+          guildId: 'guild-1',
+          channelId: 'channel-1',
+          userId: 'user-1',
+          messageId: 'message-1',
+        },
+      ),
+    );
+    expect(String(denied.error)).toContain('admin');
+
+    const value = textResult(
+      await agent.executeTool(
+        'summarize_chat',
+        { allChannels: true },
+        {
+          type: 'after_reply',
+          guildId: 'guild-1',
+          channelId: 'channel-1',
+          userId: 'owner-1',
+          messageId: 'message-1',
+        },
+      ),
+    );
+    expect(value.scope).toBe('guild');
+    const recent = value.recent as Array<{ text: string }>;
+    expect(recent.map((entry) => entry.text).join('\n')).toContain('Terraria');
+  });
+
+  it('resuelve el canal por nombre, tolera #, acentos y rechaza privados o inexistentes', async () => {
+    const { agent, guild } = build([], '');
+    env.memory.ensureChannel('channel-1', 'guild-1', 'general');
+    env.memory.ensureChannel(privateChannelId, 'guild-1', 'staff');
+    addGuildVisibilityChannel(guild, 'channel-1', 'general', true);
+    addGuildVisibilityChannel(guild, privateChannelId, 'staff', false);
+    recordHistory('channel-1', 'user', 'Aquí se habla de música.', 'm-1', now - 60_000);
+
+    const value = textResult(
+      await agent.executeTool(
+        'summarize_chat',
+        { channelName: '#General' },
+        {
+          type: 'after_reply',
+          guildId: 'guild-1',
+          channelId: 'channel-1',
+          userId: 'user-1',
+          messageId: 'message-1',
+        },
+      ),
+    );
+    expect(value.channel).toMatchObject({ id: 'channel-1', name: 'general' });
+    expect((value.recent as Array<{ text: string }>).map((entry) => entry.text).join('\n')).toContain(
+      'música',
+    );
+
+    const hidden = textResult(
+      await agent.executeTool(
+        'summarize_chat',
+        { channelName: 'staff' },
+        {
+          type: 'after_reply',
+          guildId: 'guild-1',
+          channelId: 'channel-1',
+          userId: 'user-1',
+          messageId: 'message-1',
+        },
+      ),
+    );
+    expect(String(hidden.error)).toContain('staff');
+
+    const missing = textResult(
+      await agent.executeTool(
+        'summarize_chat',
+        { channelName: 'inexistente' },
+        {
+          type: 'after_reply',
+          guildId: 'guild-1',
+          channelId: 'channel-1',
+          userId: 'user-1',
+          messageId: 'message-1',
+        },
+      ),
+    );
+    expect(String(missing.error)).toContain('no encontré');
+  });
+
+  it('un no-admin no lee un canal privado ni por id ni por nombre', async () => {
+    const { agent } = build([], '', undefined, {
+      channels: new Map([[privateChannelId, privateChannel]]),
+    });
+    env.memory.ensureChannel(privateChannelId, 'guild-1', 'staff');
+    recordHistory(privateChannelId, 'user', 'Solo staff puede leer esto.', 'm-1', now - 60_000);
+
+    const byId = textResult(
+      await agent.executeTool(
+        'summarize_chat',
+        { channelId: privateChannelId },
+        {
+          type: 'after_reply',
+          guildId: 'guild-1',
+          channelId: 'channel-1',
+          userId: 'user-1',
+          messageId: 'message-1',
+        },
+      ),
+    );
+    expect(String(byId.error)).toContain('canal no disponible');
+  });
+
+  it('lista solo las llamadas propias para un no-admin y todas para un admin', async () => {
+    const { agent } = build([], '');
+    env.memory.upsertVoiceCall({
+      id: '300000000000000001',
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      startedAt: now - 3_600_000,
+      participants: [{ id: 'user-1', name: 'Alex' }],
+      summary: 'Hablamos de trenes',
+      topics: ['trenes'],
+      messageCount: 4,
+    });
+    env.memory.upsertVoiceCall({
+      id: '300000000000000002',
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      startedAt: now - 1_800_000,
+      participants: [{ id: 'user-2', name: 'Bea' }],
+      summary: 'Hablamos de otra cosa',
+      topics: ['cocina'],
+      messageCount: 2,
+    });
+    env.settings.update({ access: { ownerUsers: ['owner-1'] } });
+    const event = {
+      type: 'after_reply' as const,
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    };
+
+    const mine = textResult(await agent.executeTool('list_calls', {}, event));
+    expect((mine.calls as Array<{ id: string }>).map((call) => call.id)).toEqual([
+      '300000000000000001',
+    ]);
+
+    const denied = textResult(await agent.executeTool('list_calls', { mine: false }, event));
+    expect(String(denied.error)).toContain('admin');
+
+    const admin = textResult(
+      await agent.executeTool('list_calls', {}, { ...event, userId: 'owner-1' }),
+    );
+    expect((admin.calls as Array<{ id: string }>).map((call) => call.id)).toEqual([
+      '300000000000000002',
+      '300000000000000001',
+    ]);
+  });
+
+  it('lee una llamada con resumen y solo la transcripción de voz', async () => {
+    const { agent } = build([], '');
+    env.memory.upsertVoiceCall({
+      id: '300000000000000011',
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      startedAt: now - 7_200_000,
+      participants: [{ id: 'user-1', name: 'Alex' }],
+      summary: 'Charla antigua',
+      topics: ['varios'],
+      messageCount: 2,
+    });
+    env.memory.finishVoiceCall({
+      id: '300000000000000011',
+      endedAt: now - 7_000_000,
+      summary: 'Charla antigua',
+      messageCount: 2,
+    });
+    env.memory.upsertVoiceCall({
+      id: '300000000000000012',
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      startedAt: now - 120_000,
+      participants: [{ id: 'user-2', name: 'Bea' }],
+      summary: 'Llamada ajena',
+      topics: ['cocina'],
+      messageCount: 1,
+    });
+    env.memory.finishVoiceCall({ id: '300000000000000012', endedAt: now - 60_000 });
+    env.memory.upsertVoiceCall({
+      id: '300000000000000013',
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      startedAt: now - 900_000,
+      participants: [{ id: 'user-1', name: 'Alex' }],
+      summary: 'Última permitida',
+      topics: ['música'],
+      messageCount: 2,
+    });
+    env.memory.finishVoiceCall({ id: '300000000000000013', endedAt: now - 600_000 });
+    recordVoiceLine({
+      id: 'vm-1',
+      channelId: 'voice-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      content: 'Quedamos en ensayar el sábado.',
+      createdAt: now - 800_000,
+    });
+    recordVoiceLine({
+      id: 'tm-1',
+      channelId: 'voice-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      content: 'Este texto del canal no debe salir.',
+      createdAt: now - 790_000,
+      surface: 'text',
+    });
+    env.settings.update({ access: { ownerUsers: ['owner-1'] } });
+    const event = {
+      type: 'after_reply' as const,
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    };
+
+    const latest = textResult(await agent.executeTool('get_call', {}, event));
+    expect(latest.id).toBe('300000000000000013');
+    expect(latest.summary).toBe('Última permitida');
+    const transcript = latest.transcript as Array<{ text: string }>;
+    expect(transcript.map((line) => line.text).join('\n')).toContain('ensayar');
+    expect(transcript.map((line) => line.text).join('\n')).not.toContain('texto del canal');
+
+    const foreign = textResult(
+      await agent.executeTool('get_call', { callId: '300000000000000012' }, event),
+    );
+    expect(String(foreign.error)).toContain('no participaste');
+
+    const byId = textResult(
+      await agent.executeTool('get_call', { callId: '300000000000000011' }, event),
+    );
+    expect(byId.summary).toBe('Charla antigua');
+  });
+
+  it('busca por resumen y por transcripción sin devolver llamadas ajenas', async () => {
+    const { agent } = build([], '');
+    env.memory.upsertVoiceCall({
+      id: '300000000000000021',
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      startedAt: now - 3_600_000,
+      participants: [{ id: 'user-1', name: 'Alex' }],
+      summary: 'Ensayo de guitarra eléctrica',
+      topics: ['música'],
+      messageCount: 3,
+    });
+    env.memory.finishVoiceCall({ id: '300000000000000021', endedAt: now - 3_000_000 });
+    env.memory.upsertVoiceCall({
+      id: '300000000000000022',
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      startedAt: now - 2_400_000,
+      participants: [{ id: 'user-1', name: 'Alex' }],
+      summary: 'Cosas de casa',
+      topics: ['hogar'],
+      messageCount: 2,
+    });
+    env.memory.finishVoiceCall({ id: '300000000000000022', endedAt: now - 2_000_000 });
+    env.memory.upsertVoiceCall({
+      id: '300000000000000023',
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      startedAt: now - 1_200_000,
+      participants: [{ id: 'user-2', name: 'Bea' }],
+      summary: 'Charla de Bea',
+      topics: ['hogar'],
+      messageCount: 2,
+    });
+    env.memory.finishVoiceCall({ id: '300000000000000023', endedAt: now - 1_000_000 });
+    recordVoiceLine({
+      id: 'vm-2',
+      channelId: 'voice-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      content: 'La contraseña del wifi está en el cajón.',
+      createdAt: now - 2_100_000,
+    });
+    recordVoiceLine({
+      id: 'vm-3',
+      channelId: 'voice-1',
+      userId: 'user-2',
+      authorName: 'Bea',
+      content: 'La contraseña del wifi de Bea es otra.',
+      createdAt: now - 1_100_000,
+    });
+    env.settings.update({ access: { ownerUsers: ['owner-1'] } });
+    const event = {
+      type: 'after_reply' as const,
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    };
+
+    const bySummary = textResult(await agent.executeTool('search_calls', { query: 'guitarra' }, event));
+    expect((bySummary.calls as Array<{ id: string }>).map((call) => call.id)).toEqual([
+      '300000000000000021',
+    ]);
+
+    const byTranscript = textResult(
+      await agent.executeTool('search_calls', { query: 'wifi' }, event),
+    );
+    expect(byTranscript.calls).toEqual([]);
+    const matches = byTranscript.matches as Array<{ callId: string; text: string }>;
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.callId).toBe('300000000000000022');
+    expect(matches[0]?.text).toContain('wifi');
+    expect(matches.some((match) => match.callId === '300000000000000023')).toBe(false);
+  });
+
+  it('en llamada pide el canal por nombre o el servidor completo', async () => {
+    const { agent, guild } = build([], '');
+    env.memory.ensureChannel('channel-1', 'guild-1', 'general');
+    addGuildVisibilityChannel(guild, 'channel-1', 'general', true);
+    recordHistory('channel-1', 'user', 'En general hablamos de cine.', 'm-1', now - 60_000);
+    env.settings.update({ access: { ownerUsers: ['owner-1'] } });
+    const voiceEvent = {
+      type: 'voice' as const,
+      guildId: 'guild-1',
+      channelId: 'voice-1',
+      userId: 'user-1',
+      goal: 'resume el chat',
+    };
+
+    const missing = textResult(await agent.executeTool('summarize_chat', {}, voiceEvent));
+    expect(String(missing.error)).toContain('llamada');
+
+    const byName = textResult(
+      await agent.executeTool('summarize_chat', { channelName: 'general' }, voiceEvent),
+    );
+    expect(byName.channel).toMatchObject({ id: 'channel-1', name: 'general' });
+    expect((byName.recent as Array<{ text: string }>).map((entry) => entry.text).join('\n')).toContain(
+      'cine',
+    );
+
+    const guildWide = textResult(
+      await agent.executeTool(
+        'summarize_chat',
+        { allChannels: true },
+        { ...voiceEvent, userId: 'owner-1' },
+      ),
+    );
+    expect(guildWide.scope).toBe('guild');
+  });
+
+  it('las cuatro herramientas son de solo lectura y no registran acciones', async () => {
+    const names = ['summarize_chat', 'list_calls', 'get_call', 'search_calls'];
+    for (const name of names) {
+      const tool = AGENT_TOOLS.find((entry) => entry.name === name);
+      expect(tool?.readOnly).toBe(true);
+      expect(tool?.reply).toBe(true);
+    }
+    const { agent } = build([], '');
+    const event = {
+      type: 'after_reply' as const,
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    };
+    await agent.executeTool('summarize_chat', {}, event);
+    await agent.executeTool('list_calls', {}, event);
+    await agent.executeTool('search_calls', { query: 'nada' }, event);
+    await agent.executeTool('get_call', {}, event);
+    const actions = env.social
+      .initiativesSince(0, 'guild-1')
+      .filter((entry) => entry.kind.startsWith('agent.'));
+    expect(actions).toHaveLength(0);
   });
 });

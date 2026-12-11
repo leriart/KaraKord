@@ -75,10 +75,10 @@ resto se queda en silencio.
    eso» son charla: la purga exige una petición inequívoca sobre sus datos
    («olvídate de mí», «borra mis datos», «no guardes nada de mí») y deja una
    entrada de auditoría `privacy.memory_purge` con IDs, sin contenido privado.
-   Aquí también se atiende el **autoservicio de privacidad**
-   (`src/handlers/selfService.ts`): dirigiéndose al bot, una persona puede
-   pedir «¿qué sabes de mí?», «exporta mis datos», «olvídame» o cambiar si se
-   le puede escribir por privado. El detalle y el archivo solo salen por MD.
+   La consulta, exportación y borrado de datos se gestionan desde el panel
+   (Privacidad por persona); el flujo de mensajes solo aplica la revocación
+   cuando la petición es inequívoca y va dirigida al bot. El borrado usa
+   `MemoryStore.deleteUserData` con ámbito de servidor o global.
    Con **pausa global** (`behavior.paused`) el flujo termina tras este paso:
    escucha y recuerda, pero no responde, reacciona ni lanza el agente; solo el
    owner por MD recibe respuesta.

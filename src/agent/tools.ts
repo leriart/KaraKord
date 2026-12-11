@@ -581,7 +581,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'send_message',
     description:
-      'Enviar un mensaje a un canal o iniciar un MD con una persona autorizada. Usa userId para MD y mentionUserId para mencionar en un canal.',
+      'Enviar un mensaje a un canal o iniciar un MD con una persona autorizada. Usa userId para MD y mentionUserId para mencionar en un canal. En una llamada, sin userId ni channelId escribe por privado a quien habla; si piden «por privado» o «por MD», se envía el MD de verdad y no se dice en voz alta.',
     parameters: object(
       {
         text: string('Mensaje que se envía.'),
@@ -636,7 +636,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'request_dm',
     description:
-      'Escribir por MD a otra persona. Si está autorizada se envía; si no, queda pendiente de aprobación del dueño.',
+      'Escribir por MD a otra persona. Si está autorizada se envía; si no, queda pendiente de aprobación del dueño. En una llamada solo se dice en voz alta si no pidieron el privado de forma explícita.',
     parameters: object(
       {
         userId: string('ID de Discord de la persona.'),
@@ -971,6 +971,61 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     parameters: object({
       guildId: string('Servidor a consultar; en MD es necesario.'),
     }),
+  },
+  {
+    name: 'summarize_chat',
+    description:
+      'Reúne lo hablado en un canal o en el servidor para resumirlo. Úsalo cuando te pidan un resumen de un chat o de lo que pasó en un servidor. En llamada, indica channelName o pide el resumen del servidor con allChannels (solo admin).',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      channelId: string('Canal de texto a resumir; por defecto el canal actual.'),
+      channelName:
+        string('Nombre del canal de texto (por ejemplo general o #general); útil en una llamada, donde no hay un canal de texto actual.'),
+      days: integer('Días hacia atrás.', 1, 30),
+      allChannels: boolean('true: resumen de los canales visibles del servidor (solo admin).'),
+      limit: integer('Máximo de canales con allChannels.', 1, 8),
+    }),
+  },
+  {
+    name: 'list_calls',
+    description:
+      'Lista las llamadas de voz recientes guardadas, con fecha, participantes y resumen. Úsalo cuando pregunten por una llamada o por lo hablado en voz.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      limit: integer('Máximo de llamadas.', 1, 10),
+      days: integer('Días hacia atrás.', 1, 90),
+      channelId: string('Solo llamadas de este canal de voz.'),
+      mine: boolean('true: solo las llamadas en las que participaste.'),
+    }),
+  },
+  {
+    name: 'get_call',
+    description:
+      'Lee una llamada guardada: resumen, participantes y un fragmento de la transcripción. Úsalo para responder qué se dijo en una llamada concreta.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      callId: string('ID de la llamada; sin él se usa la última permitida.'),
+      latest: boolean('true: la última llamada permitida.'),
+      limit: integer('Líneas de transcripción.', 1, 40),
+    }),
+  },
+  {
+    name: 'search_calls',
+    description:
+      'Buscar en lo que se habló en llamadas de voz guardadas. Úsalo cuando pregunten si se acordó de algo dicho en una llamada.',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      {
+        query: string('Texto a buscar (2-120 caracteres).'),
+        days: integer('Días hacia atrás.', 1, 90),
+        limit: integer('Máximo de coincidencias.', 1, 10),
+      },
+      ['query'],
+    ),
   },
   {
     name: 'remember_bond',

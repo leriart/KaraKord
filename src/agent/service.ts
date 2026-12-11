@@ -17,7 +17,7 @@ import { BrainError, type Brain, type ChatMessage, type ChatTool } from '../brai
 import { HUMAN_CHAT_RULES, formatClock } from '../brain/context.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { Logger } from '../logger.js';
-import type { MemoryStore, MessageRecord } from '../memory/store.js';
+import type { MemoryStore, MessageRecord, VoiceCallRecord } from '../memory/store.js';
 import {
   decideFollowUp,
   validateFollowUpDraft,
@@ -45,9 +45,9 @@ import type { SpeechStyle } from '../voice/prosody.js';
 import { detectStyle } from '../voice/prosody.js';
 import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
-import { isQuietNow, safeTimezone } from '../util/ids.js';
+import { dayKey, isQuietNow, safeTimezone } from '../util/ids.js';
 import { alreadyIntroducedReason, repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
-import { truncate } from '../util/text.js';
+import { normalize, truncate } from '../util/text.js';
 import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
@@ -106,7 +106,7 @@ import {
 } from './lifeTools.js';
 import type { AgentToolPort, ToolOutcome } from './port.js';
 
-export type AgentTrigger = 'after_reply' | 'scheduled';
+export type AgentTrigger = 'after_reply' | 'scheduled' | 'voice';
 
 export interface AgentEvent {
   type: AgentTrigger;
@@ -232,6 +232,14 @@ const MAX_SCHEDULE_DAYS = 60;
 /** Un dibujo de hace más de esto no se considera pendiente por iniciativa. */
 const IMAGE_PENDING_WINDOW_MS = 2 * 60 * 60_000;
 const MEME_TEMPLATE_SET = new Set<string>(MEME_TEMPLATES);
+/**
+ * Subconjunto de herramientas que sí tiene sentido en una llamada. Fuera:
+ * envíos que encadenan mensajes de texto (`send_consecutive`, `send_followup`,
+ * `reply_message`, `edit_own_message`), notas de voz (la voz ya es audio),
+ * unirse a otro VC y dibujos (tardan minutos y bloquean la llamada).
+ * Añadir una herramienta nueva es sumar su nombre aquí: el filtro por catálogo
+ * ignora los nombres que aún no existen.
+ */
 const VOICE_AGENT_TOOL_NAMES = new Set([
   'web_search',
   'read_link',
@@ -241,6 +249,19 @@ const VOICE_AGENT_TOOL_NAMES = new Set([
   'look_around',
   'list_voice',
   'search_notes',
+  'send_message',
+  'request_dm',
+  'search_history',
+  'read_channel',
+  'get_message',
+  'who_is',
+  'list_channels',
+  'last_interaction',
+  'count_mentions',
+  'summarize_chat',
+  'list_calls',
+  'get_call',
+  'search_calls',
   'roll_dice',
   'pick_option',
   'remember',
@@ -488,10 +509,27 @@ export function followUpTriggerFor(
   event: Pick<AgentEvent, 'type' | 'reason' | 'goal'>,
 ): FollowUpTrigger {
   if (event.type === 'after_reply') return 'after_reply';
+  // Un turno de voz no es iniciativa social: no hay retome que decidir. Se
+  // mapea a `scheduled` solo para no romper el tipo; `guardOutgoingText` se
+  // salta por completo cuando el evento es `voice`.
+  if (event.type === 'voice') return 'scheduled';
   const text = `${event.reason ?? ''} ${event.goal ?? ''}`.toLowerCase();
   if (/chequeo de conversaci[oó]n/.test(text)) return 'conversation_check';
   if (/pulso de iniciativa/.test(text)) return 'silence';
   return 'scheduled';
+}
+
+/**
+ * Petición explícita de escribir por privado («por privado», «por MD»,
+ * «mensaje directo», «por escrito»). En una llamada cambia el canal: no se
+ * dice en voz alta lo que la persona pidió recibir por escrito.
+ */
+const ASKS_FOR_PRIVATE_RE =
+  /\b(?:por\s+privado|en\s+privado|privado|por\s+md|en\s+md|al\s+dm|al\s+md|mensaje\s+directo|por\s+escrito|dm)\b/iu;
+
+export function asksForPrivateMessage(text: string): boolean {
+  if (!text) return false;
+  return ASKS_FOR_PRIVATE_RE.test(text);
 }
 
 /**
@@ -658,8 +696,11 @@ export class AgentService implements AgentToolPort {
     // Las lecturas y el estado humano no consumen el presupuesto; el resto
     // respeta el tope por hora y el de escrituras por turno.
     // El límite por hora protege contra bucles autónomos, no contra pedidos
-    // del owner: con una persona hablando, sus encargos siempre pasan.
-    const userInitiated = Boolean(event.userId && isAdmin(settings.access, event.userId));
+    // del owner: con una persona hablando, sus encargos siempre pasan. En una
+    // llamada siempre hay una persona detrás del pedido, aunque no sea admin.
+    const userInitiated = Boolean(
+      (event.userId && isAdmin(settings.access, event.userId)) || event.type === 'voice',
+    );
     if (writeTool && !HUMAN_TOOLS.has(name) && !userInitiated) {
       if (this.agentActionsLastHour(event) >= settings.agent.maxActionsPerHour) {
         return {
@@ -1036,6 +1077,9 @@ export class AgentService implements AgentToolPort {
     event: AgentEvent,
     settings: ReturnType<SettingsService['get']>,
   ): boolean {
+    // Dentro de una llamada el pedido viene de quien está hablando: las
+    // herramientas de voz (salir, reproducir, soundboard) son suyas.
+    if (event.type === 'voice') return true;
     if (event.autonomous === true && settings.agent.autonomy) return true;
     return Boolean(event.userId && isAdmin(settings.access, event.userId));
   }
@@ -1529,6 +1573,10 @@ export class AgentService implements AgentToolPort {
     now: number;
   }): { blocked: false } | { blocked: true; reason: string; message: string } {
     const { tool, texts, channelId, event, settings, now } = params;
+    // Un envío pedido en una llamada no es iniciativa social ni un retome: las
+    // herramientas de voz ya acotan rondas y entregas. Solo se limpian
+    // directivas en `cleanTextForSend`.
+    if (event.type === 'voice') return { blocked: false };
     const trigger = followUpTriggerFor(event);
     const isFollowUpTool = tool === 'send_followup';
     const initiative = event.type === 'scheduled' || event.autonomous === true;
@@ -3285,8 +3333,14 @@ export class AgentService implements AgentToolPort {
           return { kind: 'write', sent: false, ok: false, error: 'faltan userId válido y text' };
         }
         // Si la persona está en la misma llamada y están solos, se le dice en
-        // voz alta: mandarle un MD teniéndola delante sobra.
-        const saidInCall = await this.speakInsteadOfDm(targetId, dmText);
+        // voz alta: mandarle un MD teniéndola delante sobra. Salvo que haya
+        // pedido el privado de forma explícita.
+        const explicitPrivate = asksForPrivateMessage(
+          `${event.goal ?? ''} ${event.reason ?? ''}`,
+        );
+        const saidInCall = explicitPrivate
+          ? null
+          : await this.speakInsteadOfDm(targetId, dmText);
         if (saidInCall) {
           return {
             kind: 'write',
@@ -3351,7 +3405,7 @@ export class AgentService implements AgentToolPort {
         const text = this.cleanTextForSend(event, stringArg(args.text) ?? '', 'send_message') || undefined;
         if (!text) return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
         const rawUserId = args.userId;
-        const dmUserId = idArg(rawUserId);
+        let dmUserId = idArg(rawUserId);
         if (
           rawUserId !== undefined &&
           rawUserId !== null &&
@@ -3367,10 +3421,26 @@ export class AgentService implements AgentToolPort {
             error: 'userId inválido; no se envió nada al canal',
           };
         }
+        const rawChannelIdEarly = args.channelId;
+        const hasChannelArg =
+          rawChannelIdEarly !== undefined &&
+          rawChannelIdEarly !== null &&
+          String(rawChannelIdEarly).trim() !== '';
+        // En una llamada el canal actual es un VC: si no se indica destino, se
+        // escribe por privado a quien habla, nunca al canal de voz.
+        if (!dmUserId && !hasChannelArg && event.type === 'voice' && event.userId) {
+          dmUserId = event.userId;
+        }
+        const explicitPrivate = asksForPrivateMessage(
+          `${event.goal ?? ''} ${event.reason ?? ''}`,
+        );
         if (dmUserId) {
           // Estar en la misma llamada cambia el canal: si están solos, se dice
           // en voz alta en vez de mandar un privado a alguien que está delante.
-          const saidInCall = await this.speakInsteadOfDm(dmUserId, text);
+          // Si pidió el privado, se manda de verdad.
+          const saidInCall = explicitPrivate
+            ? null
+            : await this.speakInsteadOfDm(dmUserId, text);
           if (saidInCall) {
             return {
               kind: 'write',
@@ -3434,6 +3504,15 @@ export class AgentService implements AgentToolPort {
           !targetChannelId
         ) {
           return { kind: 'write', sent: false, ok: false, error: 'channelId inválido' };
+        }
+        // En una llamada el canal del evento es el VC: nunca publicar texto ahí.
+        if (event.type === 'voice' && !targetChannelId) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'en llamada el destino es un userId (privado) o un channelId de texto',
+          };
         }
         const channel = await this.resolveTextChannel(targetChannelId ?? event.channelId, event);
         if (!channel) return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
@@ -5126,6 +5205,375 @@ export class AgentService implements AgentToolPort {
           value: this.voiceStatusContext(guild, settings.agent.allowVoice, event.userId),
         };
       }
+      case 'summarize_chat': {
+        const admin = Boolean(event.userId && isAdmin(settings.access, event.userId));
+        const days = Math.max(1, Math.min(30, Number(args.days) || 3));
+        const allChannels = boolArg(args.allChannels, false);
+        if (allChannels && !admin) {
+          return {
+            kind: 'read',
+            value: { error: 'solo un admin puede resumir todos los canales del servidor' },
+          };
+        }
+        const rawChannelId = args.channelId;
+        const requestedChannelId = idArg(rawChannelId);
+        if (
+          rawChannelId !== undefined &&
+          rawChannelId !== null &&
+          String(rawChannelId).trim() !== '' &&
+          !requestedChannelId
+        ) {
+          return { kind: 'read', value: { error: 'channelId inválido' } };
+        }
+        const channelName = stringArg(args.channelName);
+        const since = now - days * 86_400_000;
+        const cutoffDay = dayKey(new Date(since), safeTimezone(settings.participation.quietHours.timezone));
+        const maxChannels = Math.max(1, Math.min(8, Number(args.limit) || 4));
+        let scope: 'channel' | 'guild' = 'channel';
+        let targets: Array<{ id: string; name: string }> = [];
+
+        if (allChannels) {
+          if (!event.guildId) {
+            return { kind: 'read', value: { error: 'solo funciona en servidores' } };
+          }
+          const guild = this.deps.client.guilds.cache.get(event.guildId);
+          if (!guild) return { kind: 'read', value: { error: 'servidor no disponible' } };
+          scope = 'guild';
+          targets = [...guild.channels.cache.values()]
+            .filter((channel) => Boolean(channel?.id) && this.isTextChannelLike(channel))
+            .filter((channel) => !this.deps.ignoredChannels?.has(channel.id))
+            .filter((channel) => this.deps.memory.getChannel(channel.id)?.policy !== 'off')
+            .map((channel) => ({
+              id: channel.id,
+              name: String(channel.name ?? channel.id),
+            }));
+        } else {
+          let channel: { id: string; name?: string | null } | null = null;
+          if (requestedChannelId) {
+            const resolved = await this.resolveTextChannel(requestedChannelId, event);
+            if (!resolved) return { kind: 'read', value: { error: 'canal no disponible' } };
+            const shape = resolved as unknown as {
+              id: string;
+              name?: string | null;
+              type?: number;
+              isVoiceBased?: () => boolean;
+            };
+            if (shape.isVoiceBased?.() === true || shape.type === 2 || shape.type === 13) {
+              return { kind: 'read', value: { error: 'ese canal es de voz; indica un canal de texto' } };
+            }
+            channel = { id: shape.id, name: shape.name ?? null };
+          } else if (channelName) {
+            const found = this.findTextChannelByName(channelName, event, admin);
+            if (!found.channel) return { kind: 'read', value: { error: found.error } };
+            channel = found.channel;
+          } else if (event.type === 'voice') {
+            return {
+              kind: 'read',
+              value: {
+                error:
+                  'en llamada indica el canal (channelName) o pide el resumen del servidor con allChannels',
+              },
+            };
+          } else if (event.channelId) {
+            const resolved = await this.resolveTextChannel(event.channelId, event);
+            if (!resolved) return { kind: 'read', value: { error: 'canal no disponible' } };
+            const shape = resolved as unknown as {
+              id: string;
+              name?: string | null;
+              type?: number;
+              isVoiceBased?: () => boolean;
+            };
+            if (shape.isVoiceBased?.() === true || shape.type === 2 || shape.type === 13) {
+              return { kind: 'read', value: { error: 'canal no disponible' } };
+            }
+            channel = { id: shape.id, name: shape.name ?? null };
+          }
+          if (!channel) {
+            return { kind: 'read', value: { error: 'falta channelId o channelName' } };
+          }
+          targets = [{ id: channel.id, name: channel.name ?? channel.id }];
+        }
+
+        const sampled = targets.map((target) => ({
+          target,
+          messages: this.deps.memory
+            .messagesSince(target.id, since, 80)
+            .filter((message) => !message.isDm),
+        }));
+        // En el servidor se muestran los canales con más actividad, con una
+        // muestra corta de cada uno; en un canal concreto, su cola reciente.
+        const chosen =
+          scope === 'guild'
+            ? sampled
+                .sort((a, b) => b.messages.length - a.messages.length)
+                .slice(0, Math.min(maxChannels, 3))
+                .filter((entry) => entry.messages.length > 0)
+            : sampled;
+        const chosenIds = new Set(chosen.map((entry) => entry.target.id));
+        const channelInfo =
+          scope === 'channel' && targets[0]
+            ? { id: targets[0].id, name: targets[0].name }
+            : null;
+
+        if (scope === 'guild' && chosen.length === 0) {
+          return {
+            kind: 'read',
+            value: {
+              scope,
+              channel: null,
+              channels: [],
+              days,
+              episodes: [],
+              recent: [],
+              messageCount: 0,
+              hint: 'No hay actividad guardada en ese periodo.',
+            },
+          };
+        }
+
+        const episodes = this.deps.memory
+          .listEpisodes({
+            ...(scope === 'channel' && targets[0]
+              ? { channelIds: [targets[0].id] }
+              : { channelIds: [...chosenIds] }),
+            limit: 12,
+          })
+          .filter((episode) => episode.day >= cutoffDay)
+          .map((episode) => ({ day: episode.day, summary: truncate(episode.summary, 400) }));
+
+        const consented = (message: MessageRecord): boolean =>
+          message.role === 'assistant' ||
+          !message.userId ||
+          this.deps.social.canRemember(message.userId, event.guildId ?? '');
+        const recent: Array<{ at: string; author: string; text: string }> = [];
+        let messageCount = 0;
+        for (const entry of chosen) {
+          const kept = entry.messages.filter(consented);
+          messageCount += kept.length;
+          const tail = scope === 'channel' ? kept.slice(-40) : kept.slice(-12);
+          recent.push(
+            ...tail.map((message) => ({
+              at: new Date(message.createdAt).toISOString(),
+              author:
+                message.authorName ??
+                (message.role === 'assistant' ? settings.identity.name : message.userId),
+              text: truncate(message.content, 240),
+            })),
+          );
+        }
+
+        if (episodes.length === 0 && recent.length === 0) {
+          return {
+            kind: 'read',
+            value: {
+              scope,
+              channel: channelInfo,
+              days,
+              episodes: [],
+              recent: [],
+              messageCount: 0,
+              hint: 'No hay actividad guardada en ese periodo.',
+            },
+          };
+        }
+        return {
+          kind: 'read',
+          value: {
+            scope,
+            channel: channelInfo,
+            ...(scope === 'guild'
+              ? {
+                  channels: chosen.map((entry) => ({
+                    id: entry.target.id,
+                    name: entry.target.name,
+                  })),
+                }
+              : {}),
+            days,
+            episodes,
+            recent,
+            messageCount,
+            hint: 'Sintetiza tú: usa los episodios y los mensajes recientes para decir qué se habló, qué se decidió y qué quedó pendiente; no inventes nada que no aparezca.',
+          },
+        };
+      }
+      case 'list_calls': {
+        if (!event.guildId) {
+          return { kind: 'read', value: { error: 'solo funciona en servidores' } };
+        }
+        const admin = Boolean(event.userId && isAdmin(settings.access, event.userId));
+        const mine = boolArg(args.mine, !admin);
+        if (!admin && !mine) {
+          return {
+            kind: 'read',
+            value: { error: 'solo un admin puede ver las llamadas de otras personas' },
+          };
+        }
+        const rawChannelId = args.channelId;
+        const channelId = idArg(rawChannelId);
+        if (
+          rawChannelId !== undefined &&
+          rawChannelId !== null &&
+          String(rawChannelId).trim() !== '' &&
+          !channelId
+        ) {
+          return { kind: 'read', value: { error: 'channelId inválido' } };
+        }
+        if (!admin && !event.userId) {
+          return {
+            kind: 'read',
+            value: { calls: [], hint: 'No hay llamadas guardadas en ese periodo.' },
+          };
+        }
+        const limit = Math.max(1, Math.min(10, Number(args.limit) || 5));
+        const days = Math.max(1, Math.min(90, Number(args.days) || 30));
+        const since = now - days * 86_400_000;
+        const calls = this.deps.memory
+          .listVoiceCalls({
+            guildId: event.guildId,
+            since,
+            ...(channelId ? { channelId } : {}),
+            ...(mine && event.userId ? { participantId: event.userId } : {}),
+            limit: mine ? 50 : limit,
+          })
+          .slice(0, limit);
+        if (calls.length === 0) {
+          return {
+            kind: 'read',
+            value: { calls: [], hint: 'No hay llamadas guardadas en ese periodo.' },
+          };
+        }
+        return {
+          kind: 'read',
+          value: { calls: calls.map((call) => this.formatVoiceCall(call, now)) },
+        };
+      }
+      case 'get_call': {
+        if (!event.guildId) {
+          return { kind: 'read', value: { error: 'solo funciona en servidores' } };
+        }
+        const admin = Boolean(event.userId && isAdmin(settings.access, event.userId));
+        const limit = Math.max(1, Math.min(40, Number(args.limit) || 20));
+        const rawCallId = args.callId;
+        const callId = idArg(rawCallId);
+        if (
+          rawCallId !== undefined &&
+          rawCallId !== null &&
+          String(rawCallId).trim() !== '' &&
+          !callId
+        ) {
+          return { kind: 'read', value: { error: 'callId inválido' } };
+        }
+        const latest = boolArg(args.latest, !callId);
+        let call: VoiceCallRecord | null = null;
+        if (callId) {
+          call = this.deps.memory.getVoiceCall(callId);
+          if (!call || call.guildId !== event.guildId) {
+            return { kind: 'read', value: { error: 'llamada no encontrada' } };
+          }
+        } else if (latest) {
+          const calls = this.deps.memory.listVoiceCalls({
+            guildId: event.guildId,
+            ...(admin || !event.userId ? {} : { participantId: event.userId }),
+            limit: 1,
+          });
+          call = calls[0] ?? null;
+          if (!call) {
+            return {
+              kind: 'read',
+              value: { calls: [], hint: 'No hay llamadas guardadas.' },
+            };
+          }
+        } else {
+          return { kind: 'read', value: { error: 'indica callId o latest' } };
+        }
+        if (!this.canReadVoiceCall(call, event, admin)) {
+          return { kind: 'read', value: { error: 'no participaste en esa llamada' } };
+        }
+        const transcript = this.deps.memory
+          .listVoiceCallMessages(call.id, 60)
+          .filter((message) => message.surface === 'voice')
+          .slice(-limit)
+          .map((message) => ({
+            at: new Date(message.createdAt).toISOString(),
+            author: message.authorName ?? message.userId,
+            text: truncate(message.content, 240),
+          }));
+        const end = call.endedAt ?? now;
+        return {
+          kind: 'read',
+          value: {
+            id: call.id,
+            startedAt: new Date(call.startedAt).toISOString(),
+            endedAt: call.endedAt ? new Date(call.endedAt).toISOString() : null,
+            durationMin: Math.max(0, Math.round((end - call.startedAt) / 60_000)),
+            participants: call.participants.map((person) => person.name ?? person.id),
+            summary: call.summary ? truncate(call.summary, 1_200) : '',
+            topics: call.topics,
+            transcript,
+            note: 'Puede contener datos privados; no lo leas en voz alta si hay más gente.',
+          },
+        };
+      }
+      case 'search_calls': {
+        if (!event.guildId) {
+          return { kind: 'read', value: { error: 'solo funciona en servidores' } };
+        }
+        const rawQuery = stringArg(args.query);
+        if (!rawQuery || rawQuery.length < 2 || rawQuery.length > 120) {
+          return { kind: 'read', value: { error: 'query inválido (2-120 caracteres)' } };
+        }
+        const admin = Boolean(event.userId && isAdmin(settings.access, event.userId));
+        const limit = Math.max(1, Math.min(10, Number(args.limit) || 5));
+        const days = Math.max(1, Math.min(90, Number(args.days) || 30));
+        const since = now - days * 86_400_000;
+        const calls = this.deps.memory
+          .searchVoiceCalls({ guildId: event.guildId, query: rawQuery, since })
+          .filter((call) => this.canReadVoiceCall(call, event, admin))
+          .slice(0, limit);
+        const matches: Array<{ callId: string; at: string; author: string; text: string }> = [];
+        if (calls.length < limit) {
+          // La cabecera solo guarda resumen y temas: si hay pocas coincidencias
+          // se mira también la transcripción de las últimas llamadas permitidas.
+          const recentCalls = this.deps.memory
+            .listVoiceCalls({
+              guildId: event.guildId,
+              since,
+              ...(admin || !event.userId ? {} : { participantId: event.userId }),
+              limit: 50,
+            })
+            .filter((call) => this.canReadVoiceCall(call, event, admin))
+            .slice(0, 10);
+          const needle = normalize(rawQuery);
+          for (const call of recentCalls) {
+            for (const message of this.deps.memory.listVoiceCallMessages(call.id, 60)) {
+              if (message.surface !== 'voice') continue;
+              if (!normalize(message.content).includes(needle)) continue;
+              matches.push({
+                callId: call.id,
+                at: new Date(message.createdAt).toISOString(),
+                author: message.authorName ?? message.userId,
+                text: truncate(message.content, 240),
+              });
+            }
+            if (matches.length >= limit) break;
+          }
+        }
+        const found = matches.slice(0, limit);
+        if (calls.length === 0 && found.length === 0) {
+          return {
+            kind: 'read',
+            value: { calls: [], matches: [], hint: 'No hay llamadas que coincidan.' },
+          };
+        }
+        return {
+          kind: 'read',
+          value: {
+            calls: calls.map((call) => this.formatVoiceCall(call, now)),
+            matches: found,
+          },
+        };
+      }
       case 'remember_bond': {
         if (!this.deps.bonds) {
           return { kind: 'write', sent: false, ok: false, error: 'vínculos no configurados' };
@@ -6060,6 +6508,74 @@ export class AgentService implements AgentToolPort {
     });
   }
 
+  /** Canal de texto de verdad: fuera los de voz y los hilos no textuales. */
+  private isTextChannelLike(channel: {
+    type?: number;
+    isTextBased?: () => boolean;
+    isVoiceBased?: () => boolean;
+  }): boolean {
+    if (typeof channel.isVoiceBased === 'function' && channel.isVoiceBased()) return false;
+    if (channel.type === 2 || channel.type === 13) return false;
+    if (typeof channel.isTextBased === 'function') return channel.isTextBased();
+    return channel.type === 0 || channel.type === 5;
+  }
+
+  /**
+   * Resuelve un canal por nombre entre los que el actor puede ver. Sin acentos
+   * y sin distinguir mayúsculas; el `#` inicial es opcional. Si el nombre se
+   * repite devuelve un error en vez de elegir uno al azar.
+   */
+  private findTextChannelByName(
+    rawName: string,
+    event: AgentEvent,
+    admin: boolean,
+  ): { channel?: { id: string; name?: string | null }; error?: string } {
+    if (!event.guildId) return { error: 'solo funciona en servidores' };
+    const guild = this.deps.client.guilds.cache.get(event.guildId);
+    if (!guild) return { error: 'servidor no disponible' };
+    const clean = rawName.replace(/^#/, '').trim();
+    const needle = normalize(clean);
+    if (!needle) return { error: 'nombre de canal inválido' };
+    const visible = admin ? undefined : this.visibleChannelIdsFor(event);
+    const matches = [...guild.channels.cache.values()].filter((channel) => {
+      if (!channel?.id || !this.isTextChannelLike(channel)) return false;
+      if (this.deps.ignoredChannels?.has(channel.id)) return false;
+      if (this.deps.memory.getChannel(channel.id)?.policy === 'off') return false;
+      if (visible && !visible.has(channel.id)) return false;
+      return normalize(String(channel.name ?? '')) === needle;
+    });
+    if (matches.length === 0) {
+      return { error: `no encontré un canal de texto llamado «${clean}»` };
+    }
+    if (matches.length > 1) {
+      return { error: 'hay varios canales con ese nombre; indica el nombre exacto o el id' };
+    }
+    return { channel: matches[0] as { id: string; name?: string | null } };
+  }
+
+  /** Un admin ve todas las llamadas del servidor; el resto, solo las suyas. */
+  private canReadVoiceCall(call: VoiceCallRecord, event: AgentEvent, admin: boolean): boolean {
+    if (admin) return true;
+    return Boolean(
+      event.userId && call.participants.some((person) => person.id === event.userId),
+    );
+  }
+
+  /** Cabecera de una llamada sin transcripción, para listar o buscar. */
+  private formatVoiceCall(call: VoiceCallRecord, now: number): Record<string, unknown> {
+    const end = call.endedAt ?? now;
+    return {
+      id: call.id,
+      startedAt: new Date(call.startedAt).toISOString(),
+      endedAt: call.endedAt ? new Date(call.endedAt).toISOString() : null,
+      durationMin: Math.max(0, Math.round((end - call.startedAt) / 60_000)),
+      channelId: call.channelId,
+      participants: call.participants.map((person) => person.name ?? person.id),
+      summary: call.summary ? truncate(call.summary, 400) : '',
+      topics: call.topics,
+    };
+  }
+
   private async resolveTextChannel(
     channelId: string | undefined,
     event: AgentEvent,
@@ -6133,16 +6649,21 @@ export class AgentService implements AgentToolPort {
       return;
     }
     try {
-      this.deps.social.logInitiative({
-        kind: `agent.${action.tool}`,
-        userId: event.userId,
-        channelId: event.channelId,
-        guildId: event.guildId,
-        reason: truncate(event.reason ?? event.goal ?? event.type, 200),
-        status,
-        payload: { args: action.args, result: result.result, error: result.error },
-        dedupeKey: `agent:${event.type}:${event.channelId ?? ''}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
-      });
+      // Lo que se hace en una llamada no es una iniciativa social del canal de
+      // texto: contarlo ahí frenaría retomes legítimos y ensuciaría el
+      // historial de iniciativa. La auditoría y la métrica sí se registran.
+      if (event.type !== 'voice') {
+        this.deps.social.logInitiative({
+          kind: `agent.${action.tool}`,
+          userId: event.userId,
+          channelId: event.channelId,
+          guildId: event.guildId,
+          reason: truncate(event.reason ?? event.goal ?? event.type, 200),
+          status,
+          payload: { args: action.args, result: result.result, error: result.error },
+          dedupeKey: `agent:${event.type}:${event.channelId ?? ''}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+        });
+      }
       this.deps.memory.audit({
         actor: settings.identity.name,
         action: `agent.${action.tool}`,
