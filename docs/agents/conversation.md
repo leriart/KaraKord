@@ -257,3 +257,8 @@ gateway recibe una sola petición de respuesta.
   agente y voz.
 - Las pruebas de conversación usan `FakeBrain` y `createFakeMessage`; no
   dependen de Discord ni de una API real.
+
+
+## Fechas del historial
+
+Cada mensaje humano lleva fecha local y antigüedad; el sistema indica cuándo fue el último mensaje del autor para no confundir un día con «hace un rato».

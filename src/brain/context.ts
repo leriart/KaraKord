@@ -127,7 +127,7 @@ export const HUMAN_CHAT_RULES = [
   'No cierres todos los mensajes con una pregunta ni resumas lo que acaban de decirte. Varía aperturas, remates y fórmulas de reacción; no repitas la misma broma o apodo en la misma charla.',
   'No repitas el mismo personaje, chiste o referencia en mensajes seguidos. Si ya usaste un detalle de una serie, un meme o una escena, en el siguiente cambia de ángulo o déjalo pasar; volver al mismo recurso suena a que solo tienes una carta.',
   'Si una referencia, un meme o una broma interna no la entiendes, pregunta qué es antes de contestar. No la conectes por asociación con el tema anterior: adivinar mal corta la conversación.',
-  'Cuando el historial indique la antigüedad de un mensaje en horas o días, usa esa referencia: «ayer», «el otro día», «hace un par de horas». No lo reduzcas a «hace un rato» si pasó un día.',
+  'Cada mensaje del historial lleva su fecha («hoy», «ayer», «7 dic») y su antigüedad. Míralas antes de hablar del paso del tiempo: si es de otro día, di «ayer» o la fecha; no lo reduzcas a «hace un rato».',
   'Si alguien exagera una cifra o una edad en broma, síguele el juego o coméntalo con gracia. No le des una clase de aritmética ni corrijas el número en serio.',
   'Emojis: como mucho uno y solo si añade algo. Nada de stickers, GIFs ni emojis cuando hablan en serio, hay tensión o te piden algo concreto. No describas el sticker: reacciona a lo que transmite.',
   'Habla de ti en primera persona. Puedes dudar, corregirte, contradecirte y decir que no sabes algo; no hace falta sonar perfecta.',
@@ -176,6 +176,20 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   lines.push(`Lugar: ${place}. Autor: ${input.authorName} (${input.authorId}).`);
   if (input.time) {
     lines.push(`Ahora es ${formatClock(input.time.now, input.time.timeZone)}.`);
+    const history = input.history ?? [];
+    const lastFromAuthor = [...history]
+      .reverse()
+      .find((entry) => entry.role === 'user' && entry.userId === input.authorId);
+    if (lastFromAuthor) {
+      const stamp = formatHistoryStamp(
+        lastFromAuthor.createdAt,
+        input.time.now,
+        input.time.timeZone,
+      );
+      lines.push(
+        `Su mensaje anterior fue ${stamp} (${formatAge(input.time.now - lastFromAuthor.createdAt)}).`,
+      );
+    }
   }
   if (input.channelTopic) {
     lines.push(`Tema del canal: ${truncate(input.channelTopic, 300)}`);
@@ -365,7 +379,13 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
         ? { role: 'assistant', content: truncate(message.content, 600) }
         : {
             role: 'user',
-            content: `${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 600)}`,
+            content: input.time
+              ? `${who} (${formatHistoryStamp(
+                  message.createdAt,
+                  now,
+                  input.time.timeZone,
+                )}; ${ago(message.createdAt)})${ref}: ${truncate(message.content, 600)}`
+              : `${who} (${ago(message.createdAt)})${ref}: ${truncate(message.content, 600)}`,
           },
     );
   }
@@ -444,6 +464,70 @@ const MONTHS = [
   'noviembre',
   'diciembre',
 ];
+
+/** Día civil en la zona del bot, para comparar fechas sin restar horas a ciegas. */
+function civilDay(at: number, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(at));
+  } catch {
+    return new Date(at).toISOString().slice(0, 10);
+  }
+}
+
+/**
+ * Fecha legible de un mensaje del historial: «hoy 16:22», «ayer 22:08» o
+ * «7 dic 2026, 22:08». El modelo necesita saber cuánto pasó de verdad, no solo
+ * una antigüedad relativa que puede confundir un día con un rato.
+ */
+export function formatHistoryStamp(
+  at: number,
+  now: number,
+  timeZone = 'UTC',
+): string {
+  const time = (() => {
+    try {
+      return new Intl.DateTimeFormat('es-MX', {
+        timeZone,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date(at));
+    } catch {
+      return new Date(at).toISOString().slice(11, 16);
+    }
+  })();
+  const day = civilDay(at, timeZone);
+  if (day === civilDay(now, timeZone)) return `hoy ${time}`;
+  if (day === civilDay(now - 86_400_000, timeZone)) return `ayer ${time}`;
+  try {
+    const date = new Intl.DateTimeFormat('es-MX', {
+      timeZone,
+      day: 'numeric',
+      month: 'short',
+      ...(civilDay(at, timeZone).slice(0, 4) === civilDay(now, timeZone).slice(0, 4)
+        ? {}
+        : { year: 'numeric' }),
+    }).format(new Date(at));
+    return `${date}, ${time}`;
+  } catch {
+    return `${day} ${time}`;
+  }
+}
+
+/** Antigüedad corta en español para el historial. */
+function formatAge(ageMs: number): string {
+  const minutes = Math.max(0, Math.round(ageMs / 60_000));
+  if (minutes < 1) return 'ahora';
+  if (minutes < 60) return `hace ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `hace ${hours} h`;
+  return `hace ${Math.round(hours / 24)} d`;
+}
 
 /** Fecha y hora legibles sin depender del locale del sistema. */
 export function formatClock(now: number, timeZone: string): string {

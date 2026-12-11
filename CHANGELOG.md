@@ -36,6 +36,9 @@ entre 2026-12-05 y 2026-12-09.
   recurso en mensajes seguidos, piden no corregir con aritmética una cifra dicha
   en broma, usar «ayer» cuando el historial lo marca y no forzar una conexión
   con una referencia que no se entiende.
+- El historial incluye la fecha y la antigüedad de cada mensaje humano, y el
+  contexto indica cuándo fue el último mensaje del autor. Así el bot distingue
+  «ayer» de «hace un rato» sin calcular a ciegas.
 
 
 - Catálogo de modelos de imagen de Replicate consultado por API desde el panel:
