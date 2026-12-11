@@ -324,6 +324,13 @@ export function decideFollowUp(input: FollowUpInput): FollowUpDecision {
     }
   }
 
+  // Si el bot escribió y nadie contestó, se deja así: nada de volver media hora
+  // después con «me quedo por aquí por si te pasas».
+  if (input.trigger === 'conversation_check' && unansweredBotMessages > 0) {
+    note('nadie contestó tu último mensaje: se deja así');
+    return make(false, 'none', 'left_unanswered');
+  }
+
   // Permitido: un único empujón amable.
   const mode: FollowUpMode = openQuestion ? 'gentle_check_in' : 'new_thought';
   if (unansweredBotMessages > 0) {

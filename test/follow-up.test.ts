@@ -62,7 +62,7 @@ describe('el caso real: insistir sin respuesta', () => {
     expect(decision.notes.some((note) => note.includes('ya insististe 1 vez'))).toBe(true);
   });
 
-  it('permite un chequeo amable antes del primer retome', () => {
+  it('deja el mensaje sin respuesta tal cual (ya no insiste)', () => {
     const humanAt = CLOCK - 31 * MIN;
     const history = [
       rec('user', 'ana', humanAt, { name: 'Ana', content: '¿Te cuento lo del trabajo?' }),
@@ -74,12 +74,12 @@ describe('el caso real: insistir sin respuesta', () => {
 
     const decision = decide(history, 'conversation_check');
 
-    expect(decision.allowed).toBe(true);
-    expect(decision.mode).toBe('gentle_check_in');
-    expect(decision.reason).toBe('one_nudge');
+    expect(decision.allowed).toBe(false);
+    expect(decision.reason).toBe('left_unanswered');
+    expect(decision.mode).toBe('none');
     expect(decision.priorAttempts).toBe(0);
     expect(decision.openQuestion).toBe('¿Qué pasó con lo del trabajo?');
-    expect(decision.notes.some((note) => note.includes('no repitas la pregunta'))).toBe(true);
+    expect(decision.openQuestion).toBe('¿Qué pasó con lo del trabajo?');
   });
 });
 
@@ -224,7 +224,7 @@ describe('tope de retomes', () => {
     expect(decision.reason).toBe('not_welcome_now');
   });
 
-  it('permite un segundo retome en MD con calidez alta', () => {
+  it('tampoco insiste en MD aunque haya calidez alta', () => {
     const history = [
       rec('user', 'ana', CLOCK - 40 * MIN, { name: 'Ana', content: 'Luego hablamos.' }),
       rec('assistant', 'bot', CLOCK - 39 * MIN, { content: 'Te leo.' }),
@@ -235,10 +235,9 @@ describe('tope de retomes', () => {
 
     const decision = decide(history, 'conversation_check', { isDM: true, warmth: 0.7 });
 
-    expect(decision.maxAttempts).toBe(2);
     expect(decision.priorAttempts).toBe(1);
-    expect(decision.allowed).toBe(true);
-    expect(decision.mode).toBe('gentle_check_in');
+    expect(decision.allowed).toBe(false);
+    expect(decision.reason).toBe('left_unanswered');
   });
 });
 

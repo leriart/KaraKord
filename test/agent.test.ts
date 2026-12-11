@@ -1801,7 +1801,8 @@ describe('retomes y segundos mensajes', () => {
     expect(repeated.kind).toBe('write');
     if (repeated.kind === 'write') {
       expect(repeated.ok).toBe(false);
-      expect(repeated.error).toContain('Ya hiciste esa pregunta');
+      // Ya no insiste: si nadie contestó, el mensaje se queda así.
+      expect(repeated.error).toContain('nadie contestó');
     }
     expect(sent).toHaveLength(0);
     const fresh = await agent.executeTool(
@@ -1811,10 +1812,11 @@ describe('retomes y segundos mensajes', () => {
     );
     expect(fresh.kind).toBe('write');
     if (fresh.kind === 'write') {
-      expect(fresh.ok).toBe(true);
-      expect(fresh.sent).toBe(true);
+      // Nadie contestó: tampoco manda un mensaje nuevo.
+      expect(fresh.ok).toBe(false);
+      expect(fresh.sent).toBe(false);
     }
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(0);
   });
 
   it('no aplica la decisión cuando el turno escribe en otro canal', async () => {
@@ -1915,7 +1917,9 @@ describe('retomes y segundos mensajes', () => {
     recordHistory('channel-1', 'assistant', 'Claro, suena bien.', 'bot-1', now - 30 * 60_000);
     const history = env.memory.recentMessages('channel-1', 40);
     const allowed = shouldRunConversationCheck(history, { now, isDM: false });
-    expect(allowed.allowed).toBe(true);
+    // El bot habló y nadie contestó: se deja así, no se insiste.
+    expect(allowed.allowed).toBe(false);
+    expect(allowed.reason).toBe('left_unanswered');
     const closed = shouldRunConversationCheck(history, { now, isDM: false, closed: true });
     expect(closed.allowed).toBe(false);
   });
