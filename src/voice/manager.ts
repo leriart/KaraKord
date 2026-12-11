@@ -288,6 +288,11 @@ interface VoiceSession {
   bargeLevel: Map<string, number>;
   /** Nombres vistos en el VC, incluso después de que alguien se salga. */
   knownNames: Map<string, { names: string[]; seenAt: number }>;
+  /** Resumen rodante de la llamada para no perder el hilo en charlas largas. */
+  callSummary?: string;
+  /** Turnos desde el último resumen. */
+  turnsSinceSummary: number;
+  summarizing: boolean;
 }
 
 export interface VoiceStatus {
@@ -430,6 +435,8 @@ export class VoiceManager {
       bargeVoice: new Map(),
       bargeLevel: new Map(),
       knownNames: new Map(),
+      turnsSinceSummary: 0,
+      summarizing: false,
     };
     this.sessions.set(guild.id, session);
     for (const state of guild.voiceStates.cache.values()) {
@@ -538,6 +545,53 @@ export class VoiceManager {
       session.connection.destroy();
     } catch {
       // ya destruida
+    }
+  }
+
+  /**
+   * Resumen rodante de la llamada: cada ~10 turnos se resume lo que ya salió
+   * de la ventana reciente y se guarda en la sesión. Así una llamada de una
+   * hora no pierde los temas del principio y el prompt no crece sin control.
+   */
+  private async refreshCallSummary(session: VoiceSession): Promise<void> {
+    if (session.summarizing || session.destroyed) return;
+    session.summarizing = true;
+    try {
+      const all = this.deps.memory
+        .messagesSince(session.channelId, session.startedAt, 400)
+        .filter((entry) => entry.content.trim().length > 0);
+      // Solo lo que quedó fuera de la ventana reciente (los últimos 32).
+      if (all.length < 36) return;
+      const older = all.slice(0, all.length - 32);
+      const transcript = older
+        .map(
+          (entry) =>
+            `${entry.role === 'assistant' ? 'BOT' : entry.authorName ?? entry.userId}: ${entry.content}`,
+        )
+        .join('\n')
+        .slice(-6_000);
+      const reply = await this.deps.brain.chat({
+        sessionKey: `karakord:voice-rollup:${session.channelId}`,
+        maxTokens: 450,
+        temperature: 0.3,
+        timeoutMs: 12_000,
+        maxRetries: 0,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Resume esta conversación de voz en 2 a 4 frases, en el idioma dominante. Qué se habló, qué se decidió y qué quedó pendiente. Sin listas, sin opiniones, sin inventar. Si había un resumen anterior, intégralo.',
+          },
+          ...(session.callSummary
+            ? [{ role: 'user' as const, content: `Resumen previo: ${session.callSummary}` }]
+            : []),
+          { role: 'user', content: transcript },
+        ],
+      });
+      const summary = reply.text.trim();
+      if (summary) session.callSummary = summary.slice(0, 1_200);
+    } finally {
+      session.summarizing = false;
     }
   }
 
@@ -2470,6 +2524,15 @@ export class VoiceManager {
         kind,
       });
       this.deps.metrics.counter('karakord_voice_turns_total');
+      // Cada ~10 turnos se resume lo antiguo para conservar el hilo en
+      // llamadas largas sin inflar el prompt con todo el historial.
+      session.turnsSinceSummary += 1;
+      if (session.turnsSinceSummary >= 10) {
+        session.turnsSinceSummary = 0;
+        void this.refreshCallSummary(session).catch((error: unknown) => {
+          this.deps.logger.debug({ err: error, guildId: session.guildId }, 'No se pudo resumir la llamada');
+        });
+      }
 
       // El STT a veces termina tarde. El turno ya quedó guardado como contexto,
       // pero responder ahora hablaría encima de una conversación que siguió.
@@ -2674,7 +2737,9 @@ export class VoiceManager {
       // El historial de la llamada manda: si se mezclaba con los últimos
       // mensajes del guild, una conversación activa en otro canal podía
       // desplazar lo que se acababa de decir en voz.
-      const recentVoiceHistory = this.deps.memory.recentMessages(session.channelId, 24);
+      // Charlas largas: 48 mensajes guardados y 32 en el prompt (antes 16)
+      // para que no pierda el hilo de lo que se dijo hace un par de minutos.
+      const recentVoiceHistory = this.deps.memory.recentMessages(session.channelId, 48);
       const history = recentVoiceHistory
         .filter((entry) => entry.id !== turnId)
         .map((entry) => ({
@@ -2684,7 +2749,7 @@ export class VoiceManager {
               ? entry.authorName
               : (guild?.members.cache.get(entry.userId)?.displayName ?? entry.authorName),
         }))
-        .slice(-16);
+        .slice(-32);
       const authorMessages = history
         .filter((entry) => entry.role === 'user' && entry.userId === userId)
         .slice(-12)
@@ -2750,12 +2815,21 @@ export class VoiceManager {
         now,
         timeZone,
         botName: runtime.identity.name,
-        maxTurns: 8,
+        maxTurns: 14,
         maxDirectMessages: panoramaDirectMessages(humanParticipants, 4),
-        maxChars: 1_800,
+        maxChars: 2_400,
       });
       const textContext = this.buildTextChannelsContext(session);
-      const situation = [callContext, panorama, textContext].filter(Boolean).join('\n\n');
+      const situation = [
+        callContext,
+        session.callSummary
+          ? `Resumen de lo hablado antes en esta llamada: ${session.callSummary}`
+          : '',
+        panorama,
+        textContext,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
       const guildContext = buildGuildContext(guild, {
         memory: this.deps.memory,
         channelId: session.channelId,
@@ -2812,7 +2886,7 @@ export class VoiceManager {
         isMentioned: true,
         replyToBot: false,
         history,
-        historyWindow: 16,
+        historyWindow: 32,
         situation,
         guildContext,
         recallContext: recall.context,
