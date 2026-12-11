@@ -245,7 +245,15 @@ describe('herramientas de historial', () => {
 
   it('count_mentions separa el total de las de hoy y excluye el mensaje actual', async () => {
     const { agent } = build();
-    seed({ id: mid(9), userId: ALEX_ID, content: 'Tengo el informe casi listo', createdAt: minutesAgo(60) });
+    // El conteo de "hoy" usa el día local (UTC en tests). Un mensaje de hace una
+    // hora cae en el día anterior si la suite corre pasada la medianoche UTC, así
+    // que se ancla al inicio del día actual sin salirse de él.
+    const startOfDayUtc = (() => {
+      const now = new Date(NOW);
+      return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    })();
+    const todayTs = Math.min(NOW, Math.max(startOfDayUtc + 60_000, NOW - 60_000));
+    seed({ id: mid(9), userId: ALEX_ID, content: 'Tengo el informe casi listo', createdAt: todayTs });
     seed({ id: mid(10), userId: ALEX_ID, content: 'El informe está en el drive', createdAt: daysAgo(2) });
     seed({ id: mid(11), userId: ANA_ID, authorName: 'Ana', content: 'Mi informe también', createdAt: minutesAgo(30) });
     seed({ id: CURRENT_ID, userId: ALEX_ID, content: '¿Otra vez con el informe?', createdAt: minutesAgo(1) });
