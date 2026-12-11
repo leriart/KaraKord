@@ -355,6 +355,16 @@ export class OpenClawBrain implements Brain {
     const text = extractContent(message?.content);
     const toolCalls = extractToolCalls(message?.tool_calls);
     if (!text && toolCalls.length === 0) {
+      // El modelo razonó y agotó el presupuesto antes de escribir nada. En vez
+      // de devolver silencio, se repite una vez con el doble de margen.
+      const finish = data.choices?.[0]?.finish_reason;
+      const budget = request.maxTokens ?? this.maxTokens;
+      if (finish === 'length' && budget && budget < 4_000) {
+        return this.requestJson(
+          { ...request, maxTokens: Math.min(Math.round(budget * 2), 4_000) },
+          started,
+        );
+      }
       throw new BrainError('El gateway devolvio una respuesta sin contenido', 200, { retryable: false });
     }
     return {
