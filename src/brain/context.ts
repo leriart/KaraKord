@@ -44,6 +44,8 @@ export interface DiscordContextInput {
   conversationMood?: string;
   /** Estado de ánimo propio y persistente del bot. */
   botMood?: string;
+  /** Tope de caracteres del historial que viaja en el prompt. */
+  maxHistoryChars?: number;
   /** Tope de caracteres del bloque de sistema (0/undefined = sin límite). */
   maxContextChars?: number;
   /** El autor está en llamada de voz con el bot. */
@@ -359,7 +361,17 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
       '\n\n[contexto intermedio recortado para ahorrar tokens]\n\n' +
       systemText.slice(systemText.length - tail);
   }
-  const history = (input.history ?? []).slice(-Math.min(input.historyWindow ?? 12, 40));
+  // Ventana de historial por número de mensajes y por presupuesto de
+  // caracteres: si las respuestas son largas, se descartan primero los turnos
+  // más viejos en vez de mandar 40 mensajes completos.
+  const historyLimit = Math.min(input.historyWindow ?? 12, 60);
+  let history = (input.history ?? []).slice(-historyLimit);
+  const historyChars = input.maxHistoryChars ?? 12_000;
+  let historyTotal = history.reduce((sum, entry) => sum + (entry.content?.length ?? 0), 0);
+  while (history.length > 2 && historyTotal > historyChars) {
+    const dropped = history.shift();
+    historyTotal -= dropped?.content?.length ?? 0;
+  }
   const now = Date.now();
   const ago = (at: number): string => {
     const minutes = Math.max(0, Math.round((now - at) / 60_000));
