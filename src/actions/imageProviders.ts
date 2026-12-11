@@ -109,15 +109,11 @@ const NSFW_RE =
   /(?:^|\b)(nsfw|desnud[oa]?|tetas|pechos|culo|nalgas|pene|vagina|sexo|sexual|erotic[oa]?|sensual|lencer[ií]a|bikini|ropa interior|hentai|lewd|explicit|topless|nude)(?:\b|$)/i;
 const ANIME_RE =
   /(?:^|\b)(anime|manga|ilustraci[oó]n|chibi|waifu|dibujo|cel.?shad|caricatura|kawaii)(?:\b|$)/i;
-const QUALITY_RE =
-  /(?:^|\b)(4k|8k|ultra|ultradetalle|m[aá]xima calidad|alta resoluci[oó]n|hiperrealista|hiperrealismo|detalle m[aá]ximo)(?:\b|$)/i;
 
 /**
- * En Replicate, cada tarea tiene su mejor modelo:
- * - anime/ilustración: Anything V4 (estética anime, admite NSFW)
- * - NSFW fotorrealista: Realistic Vision 5.1
- * - todo lo demás: el modelo configurado (FLUX 1.1 Pro por defecto)
- * En otros proveedores se respeta el modelo del panel.
+ * En Replicate, cada tarea tiene su mejor modelo, pero el modelo del panel
+ * manda: Neisa usa Seedream 4.5 para todo, incluidas las peticiones de
+ * máxima calidad. Se conserva la firma para no tocar a los llamadores.
  */
 /** ¿La petición es de contenido adulto? Se usa para el control de acceso. */
 export function looksNsfw(text: string): boolean {
@@ -125,16 +121,11 @@ export function looksNsfw(text: string): boolean {
 }
 
 export function pickImageModel(
-  providerId: string,
-  prompt: string,
+  _providerId: string,
+  _prompt: string,
   configuredModel: string,
   _nsfwRequested = false,
 ): string {
-  if (providerId.trim().toLowerCase() !== 'replicate') return configuredModel;
-  const text = String(prompt || '');
-  // Si piden máxima calidad, FLUX 2 Max; si no, el modelo configurado
-  // (Nano Banana), que cubre ilustración y referencias.
-  if (QUALITY_RE.test(text)) return 'black-forest-labs/flux-3.1-image';
   return configuredModel;
 }
 

@@ -9,10 +9,8 @@ describe('elección del modelo de imagen', () => {
     expect(pickImageModel('replicate', 'una chica anime con espada', base)).toBe(base);
   });
 
-  it('usa FLUX 2 Max cuando piden máxima calidad', () => {
-    expect(pickImageModel('replicate', 'retrato hiperrealista 4k', base)).toBe(
-      'black-forest-labs/flux-3.1-image',
-    );
+  it('respeta el modelo del panel incluso cuando piden máxima calidad', () => {
+    expect(pickImageModel('replicate', 'retrato hiperrealista 4k', base)).toBe(base);
   });
 
   it('ya no enruta a modelos NSFW', () => {
