@@ -793,7 +793,34 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
-
+  {
+    version: 21,
+    name: 'llamadas_de_voz',
+    up: (db) => {
+      // Registro consultable de llamadas de voz: cabecera con fecha, canal,
+      // participantes, resumen y temas. Los mensajes de la llamada siguen en
+      // `messages` (surface 'voice'); esta tabla solo guarda el contexto.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS voice_calls (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL,
+          channel_id TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          ended_at INTEGER,
+          participants TEXT NOT NULL DEFAULT '[]',
+          summary TEXT,
+          topics TEXT NOT NULL DEFAULT '[]',
+          message_count INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_voice_calls_guild_started
+          ON voice_calls(guild_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_voice_calls_channel_started
+          ON voice_calls(channel_id, started_at DESC);
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {

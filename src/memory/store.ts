@@ -125,6 +125,25 @@ export interface EpisodeRecord {
   createdAt: number;
 }
 
+/** Quién estuvo en una llamada de voz; el nombre es cosmético. */
+export interface VoiceCallParticipant {
+  id: string;
+  name?: string;
+}
+
+/** Cabecera consultable de una llamada de voz. */
+export interface VoiceCallRecord {
+  id: string;
+  guildId: string;
+  channelId: string;
+  startedAt: number;
+  endedAt?: number;
+  participants: VoiceCallParticipant[];
+  summary?: string;
+  topics: string[];
+  messageCount: number;
+}
+
 export interface RecallHit {
   kind: 'fact' | 'message' | 'episode' | 'person';
   id: string;
@@ -316,6 +335,20 @@ interface EpisodeRow {
   created_at: number;
 }
 
+interface VoiceCallRow {
+  id: string;
+  guild_id: string;
+  channel_id: string;
+  started_at: number;
+  ended_at: number | null;
+  participants: string | null;
+  summary: string | null;
+  topics: string | null;
+  message_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface MemoryStoreOptions {
   defaultPolicies?: Record<string, ChannelPolicy>;
   socialChannels?: ReadonlySet<string>;
@@ -349,6 +382,8 @@ export interface UserDataDeletionResult {
   socialEvents: number;
   jobs: number;
   episodes: number;
+  /** Llamadas de voz donde la persona figuraba como participante. */
+  voiceCalls: number;
 }
 
 export class MemoryStore {
@@ -1754,6 +1789,24 @@ export class MemoryStore {
               .all(...channelIds) as Array<{ id: string }>
           ).map((row) => row.id)
         : [];
+      // Las llamadas se borran por participación real, no por mención en el
+      // resumen: no hay forma fiable de saber a quién se refería el texto.
+      const voiceCallIds = (
+        this.db
+          .prepare(
+            scoped
+              ? 'SELECT id, participants FROM voice_calls WHERE guild_id = ?'
+              : 'SELECT id, participants FROM voice_calls',
+          )
+          .all(...(scoped ? [guildId] : [])) as Array<{
+          id: string;
+          participants: string | null;
+        }>
+      )
+        .filter((row) =>
+          parseVoiceParticipants(row.participants).some((person) => person.id === userId),
+        )
+        .map((row) => row.id);
 
       // Referencias indirectas: otras personas pueden responder a un mensaje o
       // citarlo en un hecho. Se limpian antes de borrar el mensaje original.
@@ -1862,6 +1915,7 @@ export class MemoryStore {
           ...jobsParams,
         ),
         episodes: episodeIds.length,
+        voiceCalls: voiceCallIds.length,
       };
 
       // Perfiles sociales, relaciones, compromisos, feedback, bromas,
@@ -1905,6 +1959,11 @@ export class MemoryStore {
         this.db
           .prepare(`DELETE FROM episodes WHERE id IN (${episodeIds.map(() => '?').join(',')})`)
           .run(...episodeIds);
+      }
+      if (voiceCallIds.length > 0) {
+        this.db
+          .prepare(`DELETE FROM voice_calls WHERE id IN (${voiceCallIds.map(() => '?').join(',')})`)
+          .run(...voiceCallIds);
       }
       // El borrado global se lleva además las frases del bot dichas en el MD
       // de esta persona (`scope = 'dm:<userId>'`), que llevan su contexto.
@@ -2043,6 +2102,210 @@ export class MemoryStore {
       .prepare(`SELECT * FROM episodes ${where} ORDER BY day DESC LIMIT ?`)
       .all(...params, options.limit ?? 30) as EpisodeRow[];
     return rows.map(mapEpisode);
+  }
+
+  // ------------------------------------------------------------ voice calls
+
+  /**
+   * Crea o actualiza la cabecera de una llamada. Los campos opcionales que no
+   * se pasan conservan su valor anterior (`COALESCE`), así el cierre o un
+   * resumen parcial no borran lo que ya había. `created_at` solo se escribe en
+   * el insert.
+   */
+  upsertVoiceCall(input: {
+    id: string;
+    guildId: string;
+    channelId: string;
+    startedAt: number;
+    participants?: VoiceCallParticipant[];
+    summary?: string;
+    topics?: string[];
+    messageCount?: number;
+  }): void {
+    const id = cleanVoiceId(input.id);
+    const guildId = cleanVoiceId(input.guildId);
+    const channelId = cleanVoiceId(input.channelId);
+    if (!id || !guildId || !channelId || !isValidTimestamp(input.startedAt)) return;
+    const now = Date.now();
+    const participants =
+      input.participants === undefined
+        ? null
+        : JSON.stringify(normalizeVoiceParticipants(input.participants));
+    const topics =
+      input.topics === undefined ? null : JSON.stringify(normalizeVoiceTopics(input.topics));
+    const summary =
+      input.summary === undefined ? null : truncate(input.summary.trim(), 4_000, '');
+    const messageCount =
+      input.messageCount === undefined || !Number.isFinite(input.messageCount)
+        ? null
+        : Math.max(0, Math.floor(input.messageCount));
+    this.db
+      .prepare(
+        `INSERT INTO voice_calls(
+           id, guild_id, channel_id, started_at, ended_at, participants, summary,
+           topics, message_count, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, NULL, COALESCE(?, '[]'), ?, COALESCE(?, '[]'), COALESCE(?, 0), ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           guild_id = excluded.guild_id,
+           channel_id = excluded.channel_id,
+           started_at = excluded.started_at,
+           participants = CASE WHEN ? THEN excluded.participants ELSE voice_calls.participants END,
+           summary = CASE WHEN ? THEN excluded.summary ELSE voice_calls.summary END,
+           topics = CASE WHEN ? THEN excluded.topics ELSE voice_calls.topics END,
+           message_count = CASE WHEN ? THEN excluded.message_count ELSE voice_calls.message_count END,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        id,
+        guildId,
+        channelId,
+        Math.floor(input.startedAt),
+        participants,
+        summary,
+        topics,
+        messageCount,
+        now,
+        now,
+        participants === null ? 0 : 1,
+        summary === null ? 0 : 1,
+        topics === null ? 0 : 1,
+        messageCount === null ? 0 : 1,
+      );
+  }
+
+  /** Cierra una llamada existente; no crea filas nuevas. */
+  finishVoiceCall(input: {
+    id: string;
+    endedAt: number;
+    participants?: VoiceCallParticipant[];
+    summary?: string;
+    topics?: string[];
+    messageCount?: number;
+  }): void {
+    const id = cleanVoiceId(input.id);
+    if (!id || !isValidTimestamp(input.endedAt)) return;
+    const existing = this.getVoiceCall(id);
+    if (!existing) return;
+    const endedAt = Math.max(Math.floor(input.endedAt), existing.startedAt);
+    const participants =
+      input.participants === undefined
+        ? null
+        : JSON.stringify(normalizeVoiceParticipants(input.participants));
+    const topics =
+      input.topics === undefined ? null : JSON.stringify(normalizeVoiceTopics(input.topics));
+    const summary =
+      input.summary === undefined ? null : truncate(input.summary.trim(), 4_000, '');
+    const messageCount =
+      input.messageCount === undefined || !Number.isFinite(input.messageCount)
+        ? null
+        : Math.max(0, Math.floor(input.messageCount));
+    this.db
+      .prepare(
+        `UPDATE voice_calls SET
+           ended_at = ?,
+           participants = COALESCE(?, participants),
+           summary = COALESCE(?, summary),
+           topics = COALESCE(?, topics),
+           message_count = COALESCE(?, message_count),
+           updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(endedAt, participants, summary, topics, messageCount, Date.now(), id);
+  }
+
+  getVoiceCall(id: string): VoiceCallRecord | null {
+    const callId = cleanVoiceId(id);
+    if (!callId) return null;
+    const row = this.db
+      .prepare('SELECT * FROM voice_calls WHERE id = ?')
+      .get(callId) as VoiceCallRow | undefined;
+    return row ? mapVoiceCall(row) : null;
+  }
+
+  listVoiceCalls(options: {
+    guildId?: string;
+    channelId?: string;
+    participantId?: string;
+    since?: number;
+    limit?: number;
+  } = {}): VoiceCallRecord[] {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (options.guildId !== undefined) {
+      const guildId = cleanVoiceId(options.guildId);
+      if (!guildId) return [];
+      conditions.push('guild_id = ?');
+      params.push(guildId);
+    }
+    if (options.channelId !== undefined) {
+      const channelId = cleanVoiceId(options.channelId);
+      if (!channelId) return [];
+      conditions.push('channel_id = ?');
+      params.push(channelId);
+    }
+    if (options.since !== undefined && Number.isFinite(options.since)) {
+      conditions.push('started_at >= ?');
+      params.push(Math.floor(options.since));
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 20)));
+    const participantId = cleanVoiceId(options.participantId);
+    // El participante vive en un JSON: se filtra en JS sobre una ventana
+    // acotada de 50 filas para no traer la tabla entera.
+    const queryLimit = participantId ? 50 : limit;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM voice_calls ${where} ORDER BY started_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...params, queryLimit) as VoiceCallRow[];
+    const calls = rows.map(mapVoiceCall);
+    if (!participantId) return calls;
+    return calls
+      .filter((call) => call.participants.some((person) => person.id === participantId))
+      .slice(0, limit);
+  }
+
+  /** Busca llamadas por resumen o temas; escapa `%`, `_` y `\` del LIKE. */
+  searchVoiceCalls(options: {
+    guildId: string;
+    query: string;
+    since?: number;
+    limit?: number;
+  }): VoiceCallRecord[] {
+    const guildId = cleanVoiceId(options.guildId);
+    const query = String(options.query ?? '').trim().slice(0, 120);
+    if (!guildId || !query) return [];
+    const escaped = query.replace(/[\\%_]/g, (char) => `\\${char}`);
+    const pattern = `%${escaped}%`;
+    const conditions = ['guild_id = ?', "(summary LIKE ? ESCAPE '\\' OR topics LIKE ? ESCAPE '\\')"];
+    const params: unknown[] = [guildId, pattern, pattern];
+    if (options.since !== undefined && Number.isFinite(options.since)) {
+      conditions.push('started_at >= ?');
+      params.push(Math.floor(options.since));
+    }
+    const limit = Math.max(1, Math.min(20, Math.floor(options.limit ?? 10)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM voice_calls WHERE ${conditions.join(' AND ')}
+         ORDER BY started_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...params, limit) as VoiceCallRow[];
+    return rows.map(mapVoiceCall);
+  }
+
+  /**
+   * Mensajes de voz de la llamada dentro de su ventana. Nunca mezcla texto del
+   * canal ni mensajes de voz de otras llamadas del mismo canal.
+   */
+  listVoiceCallMessages(callId: string, limit = 40): MessageRecord[] {
+    const call = this.getVoiceCall(callId);
+    if (!call) return [];
+    const capped = Math.max(1, Math.min(100, Math.floor(limit)));
+    const until = call.endedAt ?? Number.POSITIVE_INFINITY;
+    const messages = this.messagesSince(call.channelId, call.startedAt, capped * 2).filter(
+      (message) => message.surface === 'voice' && message.createdAt <= until,
+    );
+    return messages.slice(-capped);
   }
 
   // ------------------------------------------------------------- embeddings
@@ -2523,7 +2786,10 @@ export class MemoryStore {
     return { duplicates, stale };
   }
 
-  prune(retentionDays: number, now = Date.now()): { messages: number; embeddings: number; jobs: number } {
+  prune(
+    retentionDays: number,
+    now = Date.now(),
+  ): { messages: number; embeddings: number; jobs: number; voiceCalls: number } {
     const cutoff = now - retentionDays * 24 * 60 * 60 * 1_000;
     const expiredFacts = this.db.prepare('DELETE FROM facts WHERE expires_at IS NOT NULL AND expires_at <= ?').run(now).changes;
     const messages = this.db.prepare('DELETE FROM messages WHERE created_at < ?').run(cutoff).changes;
@@ -2538,8 +2804,14 @@ export class MemoryStore {
       .prepare("DELETE FROM jobs WHERE status IN ('done','failed') AND updated_at < ?")
       .run(cutoff).changes;
     const expiredSessions = this.db.prepare('DELETE FROM dashboard_sessions WHERE expires_at < ?').run(now).changes;
+    // Las llamadas guardadas siguen la misma retención que sus mensajes: sin
+    // transcripción no aportan más contexto que el resumen, y no deben crecer
+    // sin límite.
+    const voiceCalls = this.db
+      .prepare('DELETE FROM voice_calls WHERE started_at < ?')
+      .run(cutoff).changes;
     this.db.prepare('DELETE FROM processed_messages WHERE at < ?').run(now - 7 * 24 * 60 * 60 * 1_000);
-    return { messages, embeddings: embeddings + expiredFacts, jobs: jobs + expiredSessions };
+    return { messages, embeddings: embeddings + expiredFacts, jobs: jobs + expiredSessions, voiceCalls };
   }
 }
 
@@ -2652,6 +2924,89 @@ function mapEpisode(row: EpisodeRow): EpisodeRecord {
     topics,
     messageCount: row.message_count,
     createdAt: row.created_at,
+  };
+}
+
+const VOICE_CALL_MAX_PARTICIPANTS = 50;
+const VOICE_CALL_MAX_TOPICS = 20;
+
+function cleanVoiceId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  return id.length > 0 && id.length <= 200 ? id : null;
+}
+
+function isValidTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/** Id no vacío, nombre recortado a 80, sin duplicados y con tope de 50. */
+function normalizeVoiceParticipants(
+  input: readonly VoiceCallParticipant[] | undefined,
+): VoiceCallParticipant[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const result: VoiceCallParticipant[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = cleanVoiceId(raw.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 80) : '';
+    result.push(name ? { id, name } : { id });
+    if (result.length >= VOICE_CALL_MAX_PARTICIPANTS) break;
+  }
+  return result;
+}
+
+function normalizeVoiceTopics(input: readonly string[] | undefined): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    const topic = raw.trim().slice(0, 80);
+    if (!topic || seen.has(topic)) continue;
+    seen.add(topic);
+    result.push(topic);
+    if (result.length >= VOICE_CALL_MAX_TOPICS) break;
+  }
+  return result;
+}
+
+function parseVoiceParticipants(raw: string | null): VoiceCallParticipant[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? normalizeVoiceParticipants(parsed as VoiceCallParticipant[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseVoiceTopics(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? normalizeVoiceTopics(parsed as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapVoiceCall(row: VoiceCallRow): VoiceCallRecord {
+  return {
+    id: row.id,
+    guildId: row.guild_id,
+    channelId: row.channel_id,
+    startedAt: row.started_at,
+    endedAt: row.ended_at ?? undefined,
+    participants: parseVoiceParticipants(row.participants),
+    summary: row.summary ?? undefined,
+    topics: parseVoiceTopics(row.topics),
+    messageCount: row.message_count,
   };
 }
 

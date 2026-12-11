@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTestEnv, type TestEnv } from './helpers/env.js';
+import { migrations } from '../src/memory/db.js';
 import { extractFacts } from '../src/memory/facts.js';
 import { dayKey } from '../src/util/ids.js';
 
@@ -575,5 +576,339 @@ describe('MemoryStore', () => {
     });
     const pruned = env.memory.prune(30);
     expect(pruned.messages).toBe(1);
+  });
+});
+
+describe('llamadas de voz', () => {
+  it('la retención poda las llamadas antiguas junto con sus mensajes', () => {
+    env = createTestEnv();
+    const now = Date.now();
+    env.memory.upsertVoiceCall({
+      id: 'vc:vieja',
+      guildId: 'g1',
+      channelId: 'c1',
+      startedAt: now - 400 * 24 * 60 * 60 * 1_000,
+    });
+    env.memory.upsertVoiceCall({
+      id: 'vc:nueva',
+      guildId: 'g1',
+      channelId: 'c1',
+      startedAt: now,
+    });
+    const pruned = env.memory.prune(30, now);
+    expect(pruned.voiceCalls).toBe(1);
+    expect(env.memory.getVoiceCall('vc:vieja')).toBeNull();
+    expect(env.memory.getVoiceCall('vc:nueva')).not.toBeNull();
+  });
+
+  it('la migración 21 crea voice_calls con sus índices y es idempotente', () => {
+    env = createTestEnv();
+    expect(env.db.version).toBeGreaterThanOrEqual(21);
+    const columns = env.db.prepare('PRAGMA table_info(voice_calls)').all() as Array<{
+      name: string;
+    }>;
+    expect(columns.map((column) => column.name)).toEqual([
+      'id',
+      'guild_id',
+      'channel_id',
+      'started_at',
+      'ended_at',
+      'participants',
+      'summary',
+      'topics',
+      'message_count',
+      'created_at',
+      'updated_at',
+    ]);
+    const indexes = (
+      env.db.prepare('PRAGMA index_list(voice_calls)').all() as Array<{ name: string }>
+    ).map((index) => index.name);
+    expect(indexes).toContain('idx_voice_calls_guild_started');
+    expect(indexes).toContain('idx_voice_calls_channel_started');
+    const migration = migrations.find((item) => item.version === 21);
+    expect(migration?.name).toBe('llamadas_de_voz');
+    expect(() => migration?.up(env.db.raw)).not.toThrow();
+    expect(() => migration?.up(env.db.raw)).not.toThrow();
+  });
+
+  it('upsertVoiceCall inserta y actualiza sin perder campos y normaliza participantes', () => {
+    env = createTestEnv();
+    const longName = 'N'.repeat(120);
+    env.memory.upsertVoiceCall({
+      id: 'call-1',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 1_000,
+      participants: [
+        { id: 'u1', name: '  Alex  ' },
+        { id: 'u1', name: 'Duplicado' },
+        { id: 'u2', name: longName },
+        { id: '   ' },
+        { name: 'sin id' } as unknown as { id: string },
+      ],
+      summary: 'Hablamos de anime',
+      topics: ['anime', 'anime', '  ', 'planes'],
+      messageCount: 4,
+    });
+    const created = env.memory.getVoiceCall('call-1');
+    expect(created).not.toBeNull();
+    expect(created?.participants).toEqual([
+      { id: 'u1', name: 'Alex' },
+      { id: 'u2', name: 'N'.repeat(80) },
+    ]);
+    expect(created?.topics).toEqual(['anime', 'planes']);
+    expect(created?.summary).toBe('Hablamos de anime');
+    expect(created?.messageCount).toBe(4);
+    expect(created?.endedAt).toBeUndefined();
+
+    env.memory.upsertVoiceCall({
+      id: 'call-1',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 1_000,
+      summary: 'Resumen nuevo',
+    });
+    const updated = env.memory.getVoiceCall('call-1');
+    expect(updated?.summary).toBe('Resumen nuevo');
+    expect(updated?.participants).toEqual(created?.participants);
+    expect(updated?.topics).toEqual(['anime', 'planes']);
+    expect(updated?.messageCount).toBe(4);
+
+    // Un upsert con participantes vacíos sí los limpia (se pasó el campo).
+    env.memory.upsertVoiceCall({
+      id: 'call-1',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 1_000,
+      participants: [],
+    });
+    expect(env.memory.getVoiceCall('call-1')?.participants).toEqual([]);
+  });
+
+  it('input inválido no escribe filas', () => {
+    env = createTestEnv();
+    env.memory.upsertVoiceCall({
+      id: '   ',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 1_000,
+    });
+    env.memory.upsertVoiceCall({
+      id: 'call-x',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: Number.NaN,
+    });
+    env.memory.finishVoiceCall({ id: 'call-x', endedAt: 2_000 });
+    expect(env.memory.getVoiceCall('call-x')).toBeNull();
+    const count = env.db.prepare('SELECT COUNT(*) AS count FROM voice_calls').get() as {
+      count: number;
+    };
+    expect(count.count).toBe(0);
+  });
+
+  it('finishVoiceCall fija endedAt, conserva lo existente y no crea filas', () => {
+    env = createTestEnv();
+    env.memory.finishVoiceCall({ id: 'fantasma', endedAt: 2_000 });
+    expect(env.memory.getVoiceCall('fantasma')).toBeNull();
+
+    env.memory.upsertVoiceCall({
+      id: 'call-1',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 1_000,
+      participants: [{ id: 'u1', name: 'Alex' }],
+      summary: 'Resumen previo',
+      topics: ['anime'],
+      messageCount: 3,
+    });
+    // endedAt anterior al inicio se ajusta al inicio.
+    env.memory.finishVoiceCall({ id: 'call-1', endedAt: 500 });
+    const closed = env.memory.getVoiceCall('call-1');
+    expect(closed?.endedAt).toBe(1_000);
+    expect(closed?.summary).toBe('Resumen previo');
+    expect(closed?.topics).toEqual(['anime']);
+    expect(closed?.participants).toEqual([{ id: 'u1', name: 'Alex' }]);
+    expect(closed?.messageCount).toBe(3);
+
+    env.memory.finishVoiceCall({ id: 'call-1', endedAt: 9_000, summary: 'Resumen final' });
+    expect(env.memory.getVoiceCall('call-1')?.endedAt).toBe(9_000);
+    expect(env.memory.getVoiceCall('call-1')?.summary).toBe('Resumen final');
+  });
+
+  it('listVoiceCalls filtra y ordena por guild, canal, participante y fecha', () => {
+    env = createTestEnv();
+    const seed = (
+      id: string,
+      guildId: string,
+      channelId: string,
+      startedAt: number,
+      participants: Array<{ id: string; name?: string }>,
+    ): void => {
+      env.memory.upsertVoiceCall({ id, guildId, channelId, startedAt, participants });
+    };
+    seed('a', 'g1', 'vc1', 1_000, [{ id: 'u1' }]);
+    seed('b', 'g1', 'vc1', 3_000, [{ id: 'u2' }]);
+    seed('c', 'g2', 'vc2', 5_000, [{ id: 'u1' }]);
+    seed('d', 'g1', 'vc1', 7_000, []);
+
+    expect(env.memory.listVoiceCalls({ guildId: 'g1' }).map((call) => call.id)).toEqual([
+      'd',
+      'b',
+      'a',
+    ]);
+    expect(env.memory.listVoiceCalls({ guildId: 'g1', channelId: 'vc1' }).map((c) => c.id)).toEqual([
+      'd',
+      'b',
+      'a',
+    ]);
+    expect(env.memory.listVoiceCalls({ channelId: 'vc2' }).map((call) => call.id)).toEqual(['c']);
+    expect(env.memory.listVoiceCalls({ participantId: 'u1' }).map((call) => call.id)).toEqual([
+      'c',
+      'a',
+    ]);
+    expect(
+      env.memory.listVoiceCalls({ participantId: 'u1', limit: 1 }).map((call) => call.id),
+    ).toEqual(['c']);
+    expect(
+      env.memory.listVoiceCalls({ guildId: 'g1', since: 2_000 }).map((call) => call.id),
+    ).toEqual(['d', 'b']);
+    expect(env.memory.listVoiceCalls({ guildId: 'g1', limit: 1 })).toHaveLength(1);
+    expect(env.memory.listVoiceCalls({ guildId: '   ' })).toEqual([]);
+  });
+
+  it('searchVoiceCalls busca por resumen y temas, escapa comodines y filtra', () => {
+    env = createTestEnv();
+    env.memory.upsertVoiceCall({
+      id: 'musica',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 1_000,
+      summary: 'Hablamos de Música y de la banda',
+      topics: ['planes'],
+    });
+    env.memory.upsertVoiceCall({
+      id: 'porcentaje',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 3_000,
+      summary: 'Un descuento del 50% en la tienda',
+      topics: [],
+    });
+    env.memory.upsertVoiceCall({
+      id: 'guion_bajo',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 5_000,
+      summary: 'Clave a_b para el juego',
+      topics: [],
+    });
+    env.memory.upsertVoiceCall({
+      id: 'otro-guild',
+      guildId: 'g2',
+      channelId: 'vc2',
+      startedAt: 7_000,
+      summary: 'Hablamos de Música',
+      topics: [],
+    });
+
+    expect(env.memory.searchVoiceCalls({ guildId: 'g1', query: 'música' }).map((c) => c.id)).toEqual([
+      'musica',
+    ]);
+    expect(env.memory.searchVoiceCalls({ guildId: 'g1', query: 'planes' }).map((c) => c.id)).toEqual([
+      'musica',
+    ]);
+    expect(env.memory.searchVoiceCalls({ guildId: 'g2', query: 'música' }).map((c) => c.id)).toEqual([
+      'otro-guild',
+    ]);
+    // '%' y '_' literales no deben actuar como comodines.
+    expect(
+      env.memory.searchVoiceCalls({ guildId: 'g1', query: '%' }).map((c) => c.id),
+    ).toEqual(['porcentaje']);
+    expect(
+      env.memory.searchVoiceCalls({ guildId: 'g1', query: '_' }).map((c) => c.id),
+    ).toEqual(['guion_bajo']);
+    expect(
+      env.memory.searchVoiceCalls({ guildId: 'g1', query: 'música', since: 2_000 }),
+    ).toEqual([]);
+    expect(
+      env.memory.searchVoiceCalls({ guildId: 'g1', query: 'a', limit: 1 }),
+    ).toHaveLength(1);
+    expect(env.memory.searchVoiceCalls({ guildId: 'g1', query: '   ' })).toEqual([]);
+  });
+
+  it('listVoiceCallMessages devuelve solo voz dentro de la ventana y en orden', () => {
+    env = createTestEnv();
+    env.memory.upsertVoiceCall({
+      id: 'call-1',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 1_000,
+      participants: [{ id: 'u1' }],
+    });
+    env.memory.finishVoiceCall({ id: 'call-1', endedAt: 5_000 });
+    const say = (id: string, createdAt: number, surface: 'text' | 'voice', content = id): void => {
+      env.memory.recordMessage({
+        id,
+        channelId: 'vc1',
+        guildId: 'g1',
+        userId: 'u1',
+        role: 'user',
+        content,
+        surface,
+        createdAt,
+      });
+    };
+    say('antes', 900, 'voice');
+    say('v1', 2_000, 'voice');
+    say('texto', 2_100, 'text');
+    say('v2', 4_000, 'voice');
+    say('despues', 6_000, 'voice');
+
+    expect(env.memory.listVoiceCallMessages('call-1').map((message) => message.id)).toEqual([
+      'v1',
+      'v2',
+    ]);
+    expect(
+      env.memory.listVoiceCallMessages('call-1', 1).map((message) => message.id),
+    ).toEqual(['v2']);
+    expect(env.memory.listVoiceCallMessages('no-existe')).toEqual([]);
+
+    env.memory.upsertVoiceCall({
+      id: 'solo-texto',
+      guildId: 'g2',
+      channelId: 'vc2',
+      startedAt: 1_000,
+    });
+    env.memory.recordMessage({
+      id: 't2',
+      channelId: 'vc2',
+      guildId: 'g2',
+      userId: 'u1',
+      role: 'user',
+      content: 'texto',
+      createdAt: 2_000,
+    });
+    expect(env.memory.listVoiceCallMessages('solo-texto')).toEqual([]);
+  });
+
+  it('lee JSON corrupto como listas vacías y devuelve null para ids inexistentes', () => {
+    env = createTestEnv();
+    expect(env.memory.getVoiceCall('no-existe')).toBeNull();
+    env.memory.upsertVoiceCall({
+      id: 'call-1',
+      guildId: 'g1',
+      channelId: 'vc1',
+      startedAt: 1_000,
+      participants: [{ id: 'u1', name: 'Alex' }],
+      topics: ['anime'],
+    });
+    env.db
+      .prepare("UPDATE voice_calls SET participants = 'no-es-json', topics = '{roto' WHERE id = 'call-1'")
+      .run();
+    const call = env.memory.getVoiceCall('call-1');
+    expect(call).not.toBeNull();
+    expect(call?.participants).toEqual([]);
+    expect(call?.topics).toEqual([]);
   });
 });

@@ -60,6 +60,7 @@ Tablas principales (todas en `data/karakord.db` por defecto):
 | `facts` | Hechos con sujeto, predicado, objeto, confianza, scope y caducidad |
 | `relations` | Grafo simple entre personas (si se usa) |
 | `episodes` | Resúmenes diarios por canal y resúmenes de llamadas |
+| `voice_calls` | Cabecera consultable de llamadas de voz: fecha, participantes, resumen y temas |
 | `embeddings` | Vectores por `owner_type` (`message`, `fact`, `episode`) |
 | `user_profiles` | Perfil consentido: idioma, cumpleaños, gustos, límites, estilo |
 | `relationship_state` | Calidez, familiaridad, confianza, ánimo y energía |
@@ -159,6 +160,39 @@ indexa para recall. El job diario recorre canales permitidos y omite `off`.
 Un «olvídame» borra los episodios de los canales donde participó la persona,
 porque el resumen no guarda qué usuario dijo cada frase.
 
+### Llamadas de voz
+
+Cada llamada de voz deja una cabecera consultable en `voice_calls` (migración
+21). No sustituye a los mensajes: las transcripciones siguen en `messages` con
+`surface = 'voice'`; la fila de la llamada aporta fecha, canal, participantes,
+resumen, temas y número de mensajes. Los campos `participants` y `topics` se
+guardan como JSON y se leen defensivamente: si están corruptos valen `[]`.
+
+| Campo | Uso |
+| --- | --- |
+| `id` | Identificador estable de la llamada |
+| `guild_id`, `channel_id` | Servidor y canal de voz |
+| `started_at`, `ended_at` | Inicio y cierre; `ended_at` nunca es anterior a `started_at` |
+| `participants` | JSON `[{id,name}]`; sin duplicados, máximo 50, nombre recortado a 80 |
+| `summary`, `topics` | Resumen y temas; `searchVoiceCalls` busca en ambos |
+| `message_count` | Turnos de voz contabilizados en la llamada |
+
+Métodos de `MemoryStore`:
+
+- `upsertVoiceCall()` — crea o actualiza la cabecera; los campos que no se pasan
+  conservan su valor y `created_at` solo se escribe al insertar.
+- `finishVoiceCall()` — cierra una llamada existente; no crea filas.
+- `getVoiceCall()` — una llamada o `null`.
+- `listVoiceCalls()` — filtra por servidor, canal, participante y fecha, orden
+  `started_at DESC`; el participante se filtra en JS sobre una ventana de 50.
+- `searchVoiceCalls()` — LIKE sobre `summary` y `topics`, con `%`, `_` y `\`
+  escapados y límite 1..20.
+- `listVoiceCallMessages()` — solo mensajes `surface = 'voice'` dentro de la
+  ventana `started_at..ended_at`, en orden ascendente.
+
+Los ids o timestamps inválidos no escriben: las escrituras son no-op en vez de
+crear filas a medias.
+
 ### Higiene y retención
 
 - `consolidateFacts()` expira duplicados por sujeto/predicado/objeto y hechos de
@@ -214,7 +248,9 @@ Patrones de `extractConsentHints` (`src/human/signals.ts`):
     globales aprendidos allí (por su mensaje de origen), perfil, relación,
     compromisos, feedback, bromas internas, iniciativa, aprobaciones DM,
     `human_memories`, `human_thoughts`, eventos sociales, jobs que la mencionan
-    y `episodes` de los canales donde participó. Los jobs se filtran por el
+    y `episodes` de los canales donde participó. También borra las llamadas de
+    voz de ese servidor en las que figura como participante (por el JSON de
+    `participants`, no por menciones en el resumen). Los jobs se filtran por el
     `guildId` de su payload o, si no lo traen (recordatorios), por su `channelId`
     dentro de ese servidor: nunca se borran jobs de otros servidores ni de MD.
     Deja intactos otros servidores,
@@ -222,7 +258,8 @@ Patrones de `extractConsentHints` (`src/human/signals.ts`):
     fuera de ese guild.
   - **Pedido por MD** (sin `scope`, igual que `DELETE /api/memory/users/:id`):
     todo lo anterior en todas partes, más `relations`, `users`, notas globales y
-    los `self_statements` del MD de esa persona.
+    los `self_statements` del MD de esa persona. Las llamadas en las que
+    participó caen en todos los servidores.
   - En ambos casos el consentimiento de memoria queda en `false` para el ámbito
     (al borrar el perfil, el valor por defecto volvería a permitirlo). Las
     bromas y vínculos se purgan con `BondMemory.purgeUser` y se invalida la
@@ -231,6 +268,9 @@ Patrones de `extractConsentHints` (`src/human/signals.ts`):
   - `episodes` se borran por canal: son resúmenes del canal completo y no se
     puede saber con fiabilidad qué frases mencionan a la persona; se prefiere
     perder ese resumen a conservar su contenido.
+  - `voice_calls` se borran solo si la persona aparece en `participants`. Un
+    resumen que mencione su nombre no basta: no hay forma fiable de atribuirlo
+    y borrar llamadas ajenas sería peor que conservar una mención.
   - `audit_log` se conserva a propósito como rastro de seguridad y el borrado
     queda auditado.
 - **La memoria no es un log de secretos.** No guardes tokens, contraseñas ni
