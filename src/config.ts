@@ -306,6 +306,9 @@ export const envSchema = z.object({
   KARAKORD_SUMMARY_HOUR: intFromEnv(4, 0),
   /** Cadena de respaldo: "provider:modelo,provider:modelo". */
   KARAKORD_AI_FALLBACK_CHAIN: z.string().default(''),
+  // Fuerza el esfuerzo de razonamiento en proveedores que lo admiten
+  // (DeepSeek V4.1 Flash). «none» es el más rápido para conversar.
+  KARAKORD_AI_REASONING_EFFORT: z.enum(['none', 'low', 'high', 'max']).optional(),
   KARAKORD_SUMMARY_MIN_MESSAGES: intFromEnv(20, 1),
   KARAKORD_MODERATION_ENABLED: boolFromEnv.default(false),
   KARAKORD_MODERATION_DELETE_SPAM: boolFromEnv.default(true),
@@ -466,6 +469,7 @@ export interface AiConfig {
   readonly presencePenalty: number;
   readonly stop: readonly string[];
   readonly seed?: number;
+  readonly reasoningEffort?: 'none' | 'low' | 'high' | 'max';
   readonly maxTokens: number;
   readonly timeoutMs: number;
   readonly maxRetries: number;
@@ -644,6 +648,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       presencePenalty: raw.AI_PRESENCE_PENALTY,
       stop: raw.AI_STOP.split(',').map((s) => s.trim()).filter(Boolean),
       seed: raw.AI_SEED,
+      reasoningEffort: raw.KARAKORD_AI_REASONING_EFFORT,
       maxTokens: raw.AI_MAX_TOKENS,
       timeoutMs: raw.AI_TIMEOUT_MS,
       maxRetries: raw.AI_MAX_RETRIES,

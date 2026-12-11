@@ -31,7 +31,7 @@ export interface OpenClawBrainOptions {
    * Esfuerzo de razonamiento para modelos que lo admiten (Kimi k3.x, MiniMax).
    * Se envía como `reasoning_effort`; si no se indica, no se manda el campo.
    */
-  reasoningEffort?: 'low' | 'high' | 'max';
+  reasoningEffort?: 'none' | 'low' | 'high' | 'max';
   maxConcurrent?: number;
   fetchImpl?: typeof fetch;
   streamEnabled?: boolean;
@@ -185,7 +185,7 @@ export class OpenClawBrain implements Brain {
   private readonly healthPath: string;
   private readonly providerName: string;
   private readonly temperature?: number;
-  private readonly reasoningEffort?: 'low' | 'high' | 'max';
+  private readonly reasoningEffort?: 'none' | 'low' | 'high' | 'max';
   private readonly topP?: number;
   private readonly frequencyPenalty?: number;
   private readonly presencePenalty?: number;

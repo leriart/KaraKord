@@ -262,9 +262,22 @@ export class BrainRouter implements Brain {
     };
   }
 
-  /** Los modelos de Kimi Code razonan antes de escribir; en chat basta «low». */
-  private reasoningEffortFor(connection: ResolvedConnection): 'low' | 'high' | 'max' | undefined {
-    return connection.providerId === 'kimi-code' ? 'low' : undefined;
+  /**
+   * Esfuerzo de razonamiento por proveedor y rol.
+   *
+   * Kimi Code razona siempre; en chat basta «low». DeepSeek V4.1 Flash acepta
+   * reasoning_effort: en voz se desactiva («none») porque la latencia manda y
+   * el turno es corto; en texto se queda en «low». Se puede forzar con
+   * KARAKORD_AI_REASONING_EFFORT.
+   */
+  private reasoningEffortFor(
+    connection: ResolvedConnection,
+  ): 'none' | 'low' | 'high' | 'max' | undefined {
+    if (connection.providerId === 'kimi-code') return 'low';
+    if (connection.providerId === 'deepseek') {
+      return this.config.ai.reasoningEffort ?? (this.role === 'voice' ? 'none' : 'low');
+    }
+    return undefined;
   }
 
   private safeSecret(name: string): string | undefined {
