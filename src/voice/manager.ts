@@ -4315,9 +4315,9 @@ export class VoiceManager {
       now: Date.now(),
       timeZone: settings.participation.quietHours.timezone,
       botName: settings.identity.name,
-      maxTurns: 10,
+      maxTurns: 8,
       maxDirectMessages: panoramaDirectMessages(input.humanParticipants, 2),
-      maxChars: 1_600,
+      maxChars: 1_000,
     });
     const profile = this.deps.social?.getProfileForContext(input.speakerId, session.guildId);
     const relationship = this.deps.social?.getRelationshipForContext(

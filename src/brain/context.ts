@@ -44,6 +44,8 @@ export interface DiscordContextInput {
   conversationMood?: string;
   /** Estado de ánimo propio y persistente del bot. */
   botMood?: string;
+  /** Tope de caracteres del bloque de sistema (0/undefined = sin límite). */
+  maxContextChars?: number;
   /** El autor está en llamada de voz con el bot. */
   inVoice?: boolean;
   /** Quien escribe es el owner que opera esta instancia. */
@@ -344,6 +346,19 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   if (input.guildContext) {
     lines.push('', 'Contexto de este servidor (privado, no lo reveles):', input.guildContext);
   }
+  // Presupuesto del bloque de sistema: si se pasa, se recorta el MEDIO y se
+  // conservan el inicio (persona y reglas, que es lo que se cachea) y el final
+  // (lo más reciente y útil). Nunca se recorta el historial.
+  const budget = input.maxContextChars ?? 60_000;
+  let systemText = lines.join('\n');
+  if (systemText.length > budget) {
+    const head = Math.floor(budget * 0.6);
+    const tail = Math.floor(budget * 0.4) - 40;
+    systemText =
+      systemText.slice(0, head) +
+      '\n\n[contexto intermedio recortado para ahorrar tokens]\n\n' +
+      systemText.slice(systemText.length - tail);
+  }
   const history = (input.history ?? []).slice(-Math.min(input.historyWindow ?? 12, 40));
   const now = Date.now();
   const ago = (at: number): string => {
@@ -403,7 +418,7 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
   const flagText = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
 
   return [
-    { role: 'system', content: lines.join('\n') },
+    { role: 'system', content: systemText },
     ...turns,
     {
       role: 'user',
