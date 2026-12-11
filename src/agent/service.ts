@@ -500,8 +500,6 @@ export class AgentService implements AgentToolPort {
   private readonly textSends = new WeakMap<AgentEvent, number>();
   /** Acciones de escritura por turno durante la redacción de la respuesta. */
   private readonly writeActions = new WeakMap<AgentEvent, number>();
-  /** "Escribiendo…" activo mientras se dibuja, por jobId. */
-  private readonly drawTyping = new Map<string, { stop: () => void }>();
 
   constructor(private readonly deps: AgentDeps) {}
 
@@ -534,24 +532,9 @@ export class AgentService implements AgentToolPort {
       ...(input.nsfw ? { engineOverride: 'flux2-nsfw' as const } : {}),
       ...(input.references?.length ? { references: input.references } : {}),
     });
-    if (!job) return null;
-    // Sin mensaje inmediato, el "escribiendo" cubre la espera del dibujo.
-    const channel = this.deps.client?.channels?.cache?.get?.(input.channelId) ?? null;
-    this.drawTyping.set(
-      job.id,
-      startTyping(channel as { sendTyping?: () => Promise<unknown> } | null),
-    );
-    const guard = setTimeout(() => this.stopDrawTyping(job.id), 5 * 60_000);
-    guard.unref?.();
+    // El dibujo va en paralelo: no se marca "escribiendo" ni se bloquea el
+    // canal. La imagen se entrega sola al terminar y Neisa sigue conversando.
     return job;
-  }
-
-  /** Corta el "escribiendo" del dibujo cuando el trabajo termina. */
-  stopDrawTyping(jobId: string): void {
-    const handle = this.drawTyping.get(jobId);
-    if (!handle) return;
-    handle.stop();
-    this.drawTyping.delete(jobId);
   }
 
   /** Herramientas que el modelo puede usar mientras redacta una respuesta. */
