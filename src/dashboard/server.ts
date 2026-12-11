@@ -62,7 +62,15 @@ const MAX_BODY = 1_000_000;
  */
 export const HEALTH_READY_GRACE_MS = 90_000;
 
+import type { MessageRecord } from '../memory/store.js';
 import type { ImageGenerationService } from '../actions/imageGeneration.js';
+import {
+  botActivity,
+  chatFailures,
+  enrichChatMessages,
+  formatChatExportText,
+  type ChatExportMessage,
+} from './chats.js';
 
 export interface DashboardDeps {
   config: AppConfig;
@@ -588,6 +596,25 @@ export async function createDashboard(deps: DashboardDeps): Promise<DashboardSer
     if (!guild) return reply.code(404).send({ error: 'servidor no encontrado' });
     return collectPresence(guild, { limit: 20 });
   });
+
+/** Describe cada mensaje (voz, dibujo, adjuntos) para pintarlo en el panel. */
+function describeChatMessages<T extends MessageRecord>(
+  messages: T[],
+): Array<T & { kind: string; body: string; label?: string }> {
+  return messages.map((message) => {
+    const described = describeMessageContent(message.content ?? '');
+    return {
+      ...message,
+      ...described,
+      ...(message.attachments && message.attachments.length > 0
+        ? {
+            attachments: message.attachments,
+            kind: message.attachments[0]?.kind === 'image' ? 'image' : described.kind,
+          }
+        : {}),
+    };
+  });
+}
 
 /**
  * Separa la etiqueta interna del mensaje para que el panel muestre el contenido
@@ -1966,39 +1993,138 @@ function describeMessageContent(content: string): {
     // Los mensajes enviados con éxito ya están en el historial; los fallidos
     // solo viven en la auditoría y sin esto el panel no los mostraba.
     const since = messages[0]?.createdAt ?? Date.now() - 7 * 24 * 3_600_000;
-    const failures = (
-      deps.db
-        .prepare(
-          `SELECT action, detail, created_at FROM audit_log
-            WHERE target = ? AND action LIKE 'agent.%' AND created_at >= ?
-              AND detail LIKE '%"ok":false%'
-            ORDER BY created_at DESC LIMIT 30`,
-        )
-        .all(params.data.channelId, since) as Array<{ action: string; detail: string | null; created_at: number }>
-    ).map((row) => {
-      let error = '';
-      try {
-        error = String((JSON.parse(row.detail ?? '{}') as { error?: unknown }).error ?? '');
-      } catch {
-        error = '';
-      }
-      return { action: row.action.replace(/^agent\./, ''), error, at: row.created_at };
-    });
     return {
       channelId: params.data.channelId,
-      failures,
+      failures: chatFailures(deps.db, params.data.channelId, since),
       hasMore: messages.length >= query.data.limit,
-      messages: messages.map((message) => {
-        const described = describeMessageContent(message.content ?? '');
-        return {
-          ...message,
-          ...described,
-          ...(message.attachments && message.attachments.length > 0
-            ? { attachments: message.attachments, kind: message.attachments[0]?.kind === 'image' ? 'image' : described.kind }
-            : {}),
-        };
-      }),
+      messages: enrichChatMessages(deps.db, describeChatMessages(messages)),
     };
+  });
+
+  app.get('/api/chats/search', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const query = z
+      .object({
+        q: z.string().trim().min(2).max(200),
+        guildId: z.string().min(1).max(32).optional(),
+        dmOnly: z.coerce.boolean().optional(),
+        before: z.coerce.number().int().positive().optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(60),
+      })
+      .safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: 'Escribe al menos 2 caracteres' });
+    const found = deps.memory.searchAllMessages({
+      query: query.data.q,
+      ...(query.data.guildId ? { guildId: query.data.guildId } : {}),
+      ...(query.data.dmOnly ? { dmOnly: true } : {}),
+      ...(query.data.before ? { before: query.data.before } : {}),
+      limit: query.data.limit,
+    });
+    const names = new Map(found.map((message) => [message.id, message.channelName]));
+    const guildNames = new Map<string, string | undefined>();
+    for (const message of found) {
+      if (message.guildId && !guildNames.has(message.guildId)) {
+        guildNames.set(message.guildId, deps.memory.getGuild?.(message.guildId)?.name ?? undefined);
+      }
+    }
+    const enriched = enrichChatMessages(deps.db, describeChatMessages(found));
+    return {
+      query: query.data.q,
+      hasMore: found.length >= query.data.limit,
+      results: enriched.map((message) => ({
+        ...message,
+        channelName: names.get(message.id) ?? (message.isDm ? 'MD' : message.channelId),
+        ...(message.guildId && guildNames.get(message.guildId) ? { guildName: guildNames.get(message.guildId) } : {}),
+      })),
+    };
+  });
+
+  app.get('/api/chats/:channelId/export', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = z.object({ channelId: z.string().regex(/^\d{10,25}$/) }).safeParse(request.params);
+    const query = z
+      .object({ format: z.enum(['txt', 'json']).default('txt'), limit: z.coerce.number().int().min(1).max(20_000).default(5000) })
+      .safeParse(request.query);
+    if (!params.success || !query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
+    const channelId = params.data.channelId;
+    const messages = enrichChatMessages(
+      deps.db,
+      describeChatMessages(deps.memory.exportMessages(channelId, query.data.limit)),
+    );
+    const chat = deps.memory.getChannel(channelId);
+    const title = chat?.name ?? (messages[0]?.isDm ? 'MD' : channelId);
+    const exported: ChatExportMessage[] = messages.map((message) => ({
+      at: new Date(message.createdAt).toISOString(),
+      author: message.role === 'assistant' ? deps.settings.get().identity.name : message.authorName ?? 'Persona',
+      role: message.role,
+      text: message.body,
+      ...(message.surface && message.surface !== 'text' ? { surface: message.surface } : {}),
+      ...(message.replyTo ? { replyTo: message.replyTo.found ? `${message.replyTo.author ?? ''}: ${message.replyTo.preview}` : message.replyTo.id } : {}),
+      ...(message.attachments && message.attachments.length > 0
+        ? { attachments: message.attachments.map((file) => ({ kind: file.kind, ...(file.name ? { name: file.name } : {}), url: file.url })) }
+        : {}),
+    }));
+    deps.memory.audit({
+      actor: session.user.username,
+      action: 'chats.export',
+      target: channelId,
+      detail: { format: query.data.format, messages: exported.length },
+      ip: clientIp(request),
+    });
+    const fileBase = `chat-${channelId}`;
+    if (query.data.format === 'json') {
+      return reply
+        .type('application/json; charset=utf-8')
+        .header('content-disposition', `attachment; filename="${fileBase}.json"`)
+        .send(JSON.stringify({ channelId, title, exportedAt: new Date().toISOString(), messages: exported }, null, 2));
+    }
+    return reply
+      .type('text/plain; charset=utf-8')
+      .header('content-disposition', `attachment; filename="${fileBase}.txt"`)
+      .send(formatChatExportText(title, exported));
+  });
+
+  // ------------------------------------------- actividad del bot (todo)
+  app.get('/api/activity', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const query = z
+      .object({
+        category: z.enum(['message', 'dm', 'drawing', 'reaction', 'voice', 'other']).optional(),
+        status: z.enum(['ok', 'failed', 'blocked']).optional(),
+        hours: z.coerce.number().int().min(1).max(24 * 90).default(24 * 7),
+        limit: z.coerce.number().int().min(1).max(500).default(150),
+      })
+      .safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
+    const since = Date.now() - query.data.hours * 3_600_000;
+    let entries = botActivity(deps.db, {
+      since,
+      limit: query.data.limit,
+      ...(query.data.category ? { category: query.data.category } : {}),
+    });
+    if ((!query.data.category || query.data.category === 'drawing') && deps.image) {
+      const gallery = await deps.image.gallery(40).catch(() => []);
+      for (const record of gallery) {
+        if (record.createdAt < since) continue;
+        const delivered = (record.deliveries ?? []).map((delivery) => delivery.target).join(', ');
+        entries.push({
+          id: `drawing:${record.id}`,
+          at: record.createdAt,
+          category: 'drawing',
+          action: 'dibujo',
+          status: 'ok',
+          detail: `${record.prompt.slice(0, 140)}${delivered ? ` → ${delivered}` : ''}`,
+        });
+      }
+      entries.sort((a, b) => b.at - a.at);
+    }
+    if (query.data.status) entries = entries.filter((entry) => entry.status === query.data.status);
+    const counts: Record<string, number> = {};
+    for (const entry of entries) counts[entry.category] = (counts[entry.category] ?? 0) + 1;
+    return { entries: entries.slice(0, query.data.limit), counts };
   });
 
   app.post('/api/dms/allow', async (request, reply) => {

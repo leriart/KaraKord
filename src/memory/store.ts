@@ -836,6 +836,51 @@ export class MemoryStore {
     return rows.reverse().map(mapMessage);
   }
 
+  /**
+   * Búsqueda de texto literal entre todos los chats (servidores y MD) para el
+   * panel. Devuelve el mensaje con el nombre del canal y del servidor.
+   */
+  searchAllMessages(options: {
+    query: string;
+    guildId?: string;
+    dmOnly?: boolean;
+    before?: number;
+    limit?: number;
+  }): Array<MessageRecord & { channelName?: string }> {
+    const term = options.query.trim();
+    if (!term) return [];
+    const limit = Math.max(1, Math.min(200, options.limit ?? 60));
+    const conditions = ["m.content LIKE ? ESCAPE '\\'"];
+    const params: unknown[] = [`%${term.replace(/[\\%_]/g, (char) => '\\' + char)}%`];
+    if (options.guildId) {
+      conditions.push('m.guild_id = ?');
+      params.push(options.guildId);
+    }
+    if (options.dmOnly) conditions.push('m.is_dm = 1');
+    if (typeof options.before === 'number' && Number.isFinite(options.before)) {
+      conditions.push('m.created_at < ?');
+      params.push(options.before);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, c.name AS channel_name FROM messages m LEFT JOIN channels c ON c.id = m.channel_id
+          WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC LIMIT ?`,
+      )
+      .all(...params, limit) as Array<MessageRow & { channel_name: string | null }>;
+    return rows.map((row) => ({
+      ...mapMessage(row),
+      ...(row.channel_name ? { channelName: row.channel_name } : {}),
+    }));
+  }
+
+  /** Todos los mensajes de un chat en orden cronológico (tope para exportar). */
+  exportMessages(channelId: string, limit = 5000): MessageRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(channelId, Math.max(1, Math.min(20_000, limit))) as MessageRow[];
+    return rows.reverse().map(mapMessage);
+  }
+
   /** Último mensaje de una persona en cualquier canal (servidor o MD). */
   lastMessageOfUser(userId: string, excludeId?: string): MessageRecord | null {
     const rows = this.db
