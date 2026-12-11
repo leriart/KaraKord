@@ -4324,7 +4324,7 @@ export class VoiceManager {
         // llegaba vacía o cortada y el jurado "fallaba" en cada turno.
         maxTokens: 700,
         temperature: 0.3,
-        timeoutMs: 4_000,
+        timeoutMs: 6_000,
         maxRetries: 0,
         messages: [{ role: 'system', content: prompt }],
       });
