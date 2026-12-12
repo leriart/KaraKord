@@ -687,7 +687,9 @@ async function generateReplicateImage(
     'content-type': 'application/json',
   };
   // Las imágenes de Neisa (apariencia y estilo) viajan como data URI.
-  const references = (request.references ?? []).slice(0, 8);
+  // Se deduplican aquí también: repeticiones no aportan al modelo y el filtro
+  // de entrada de Replicate rechaza listas con la misma imagen varias veces.
+  const references = dedupeDataUrls(request.references ?? []).slice(0, MAX_EDIT_REFERENCES);
   const dataUrls = references.map((ref) => `data:${ref.mime};base64,${ref.base64}`);
 
   // Resolver la version antes de crear evita un POST que responde 404 y
@@ -902,6 +904,24 @@ interface PreparedRequest {
 }
 
 const MAX_EDIT_REFERENCES = 4;
+
+/**
+ * Quita referencias repetidas comparando el contenido base64. El mismo archivo
+ * suele llegar por varias fuentes (padre, adjuntos, panel) y repetirlo solo
+ * engorda la petición: el filtro de entrada del proveedor la rechaza.
+ */
+function dedupeDataUrls(
+  refs: ReadonlyArray<{ mime: string; base64: string }>,
+): Array<{ mime: string; base64: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ mime: string; base64: string }> = [];
+  for (const ref of refs) {
+    if (seen.has(ref.base64)) continue;
+    seen.add(ref.base64);
+    out.push(ref);
+  }
+  return out;
+}
 
 /** Proveedores con el formato de OpenAI que aceptan imágenes de entrada. */
 function supportsImageEdits(providerId: string): boolean {
