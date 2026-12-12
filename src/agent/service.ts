@@ -719,7 +719,9 @@ export class AgentService implements AgentToolPort {
     if (!this.deps.image) return null;
     const records = await this.deps.image.gallery(200).catch(() => []);
     const timeZone = settings.participation?.quietHours?.timezone ?? 'UTC';
-    const since = startOfLocalDay(timeZone);
+    // Un reinicio manual de límites mueve el punto de partida del día.
+    const resetAt = await this.deps.image.limitResetAt().catch(() => 0);
+    const since = Math.max(startOfLocalDay(timeZone), resetAt);
     const isDm = !event.guildId;
     const limit = isDm ? 1 : 2;
     const used = records.filter(
@@ -4372,7 +4374,10 @@ export class AgentService implements AgentToolPort {
           userId: event.userId ?? 'owner',
           requestedBy: event.userId ?? 'owner',
           ...(correctionOf ? { correctionOf } : {}),
-          ...(wantsNsfw ? { nsfw: true } : {}),
+          // Un dibujo pedido se entrega solo al terminar: no depende de que
+          // el agente decida enviarlo después (y a veces decidía esperar y se
+          // quedaba sin mandar). El NSFW mantiene su propio control.
+          ...(wantsNsfw ? { nsfw: true } : { autoDeliver: true }),
           ...(requestKey ? { requestKey } : {}),
         });
         if (requestKey) {

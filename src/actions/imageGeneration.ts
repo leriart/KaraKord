@@ -65,6 +65,8 @@ interface ImageRecord {
 
 interface ImageState {
   records: ImageRecord[];
+  /** Desde cuándo cuentan los límites diarios (reinicio manual). */
+  limitsResetAt?: number;
 }
 
 export type { ImageRecord };
@@ -411,6 +413,21 @@ export class ImageGenerationService {
   }
 
   /** Imágenes ya generadas, de la más nueva a la más vieja. */
+  /** Marca desde la que cuentan los límites diarios (0 si nunca se reinició). */
+  async limitResetAt(): Promise<number> {
+    const config = this.deps.getConfig();
+    const state = await this.readState(config.outputDir).catch(() => null);
+    return Number(state?.limitsResetAt) || 0;
+  }
+
+  /** Reinicia los límites diarios sin tocar las imágenes ya generadas. */
+  async resetDailyLimits(now = Date.now()): Promise<void> {
+    const config = this.deps.getConfig();
+    const state = await this.readState(config.outputDir);
+    state.limitsResetAt = now;
+    await this.writeState(config.outputDir, state);
+  }
+
   async gallery(limit = 60): Promise<ImageRecord[]> {
     const config = this.deps.getConfig();
     const state = await this.readState(config.outputDir);
