@@ -668,7 +668,18 @@ export class ImageGenerationService {
     const wantsHer = /\b(neisa|ti misma|tu estilo|mi estilo|tu personaje|de ti)\b/iu.test(
       prompt,
     );
-    const pool = wantsHer ? (await this.loadReferencePool(config)).slice(0, 1) : [];
+    // Si no piden un estilo concreto y no mandan referencias, se usa el estilo
+    // de sus propias imágenes: da un acabado reconocible sin copiar personajes.
+    const asksStyle =
+      /(estilo|acuarela|óleo|oleo|anime|realista|fotorrealista|c[oó]mic|cómic|3d|pixel|boceto|tinta|blanco y negro|caricatura|l[ií]nea)/iu.test(
+        prompt,
+      );
+    const useOwnStyle = !asksStyle && userReferences.length === 0;
+    const pool = wantsHer
+      ? (await this.loadReferencePool(config)).slice(0, 1)
+      : useOwnStyle
+        ? (await this.loadReferencePool(config)).slice(0, 2)
+        : [];
     const references = dedupeReferences([...userReferences, ...pool], panelCap);
     // El estilo viaja sobre todo en el prompt que escribe el compositor con
     // visión. Al generador se le mandan pocas imágenes para que no manden
@@ -1364,8 +1375,9 @@ export class ImageGenerationService {
     // El vestuario no se toca: el compositor tendía a convertir uniformes en
     // lencería y el dibujo salía «antojando» sin que nadie lo pidiera.
     base.push(
-      'Vestuario: exactamente el que se indica o el de la referencia. No lo sustituyas por ' +
-        'lencería, ropa interior, bañador ni transparencias si la indicación no lo pide.',
+      'Vestuario: el que se indica o el de la referencia. Si la indicación pide cambiarlo, ' +
+        'cámbialo tal cual la pide. Lo que no se hace es sustituirlo por lencería, ropa interior, ' +
+        'bañador ni transparencias si nadie lo pidió.',
     );
 
     if (nsfw) {

@@ -210,7 +210,7 @@ describe('referencias rechazadas por el proveedor', () => {
     });
   });
 
-  it('sin foto de la persona no manda las referencias del panel', async () => {
+  it('sin foto de la persona usa su propio estilo si no piden uno', async () => {
     const outputDir = await tempDir();
     const { calls, fetchImpl } = replicateFetch({ rejections: 0 });
     const describeReferences = vi.fn(async () => 'no debería usarse');
@@ -231,7 +231,8 @@ describe('referencias rechazadas por el proveedor', () => {
 
     expect(result.id).toBeTruthy();
     expect(calls).toHaveLength(1);
-    expect(inputOf(calls[0]).image_input).toBeUndefined();
+    // Su estilo va como referencia de acabado, no como personaje.
+    expect(inputOf(calls[0]).image_input).toBeDefined();
     expect(describeReferences).not.toHaveBeenCalled();
   });
 });
@@ -267,6 +268,24 @@ describe('compositor del prompt con referencia de persona', () => {
     expect(prompt).toContain('conserva su rostro, rasgos, color de pelo');
     // El compositor resumía y se comía la indicación: ahora viaja literal.
     expect(prompt).toContain('Indicación literal: la misma chica, ahora con un micro bikini');
+  });
+
+  it('si piden un estilo, no mete el suyo', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = replicateFetch({ rejections: 0 });
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: replicateTarget,
+    });
+    await service.addReferenceImage({ name: 'panel', data: PNG_BYTES });
+    await service.generate({
+      prompt: 'un faro en la costa, estilo acuarela',
+      channelId: 'c1',
+      userId: 'u1',
+    });
+    expect(inputOf(calls[0]).image_input).toBeUndefined();
   });
 
   it('si el dibujo no cumple, lo reintenta una vez antes de darlo por bueno', async () => {

@@ -42,8 +42,10 @@ Reglas:
   solo en el espejo o en el reflejo. No muevas a nadie ni fusiones dos personajes en uno.
 - Conserva el número de personajes y todos los elementos que menciona la persona (ropa,
   objetos, fondo). No los cambies por otros ni los omitas.
-- Conserva el vestuario tal como se describe o se ve en la referencia. No lo cambies
-  por lencería, ropa interior ni bañador, aunque el personaje sea adulto.
+- Conserva el vestuario tal como se describe o se ve en la referencia, salvo que la
+  petición pida expresamente un cambio: si lo pide, respétalo al detalle.
+- No conviertas la ropa en lencería, ropa interior ni bañador si no se pide, aunque el
+  personaje sea adulto.
 - Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
 - Nada de explicaciones, etiquetas ni comillas: devuelve solo el prompt.`;
 
