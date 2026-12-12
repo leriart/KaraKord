@@ -105,6 +105,35 @@ interface RenderedImage {
   providerId?: string;
 }
 
+/**
+ * Texto del aviso de fin de dibujo para el agente.
+ *
+ * El error crudo del proveedor nunca entra aquí: si se filtra, el agente narra
+ * filtros, reintentos y «grietas» en vez de cerrar la conversación. El detalle
+ * técnico queda en los logs.
+ */
+export function imageJobNotice(job: ImageJob): { goal: string; reason: string } {
+  if (job.status === 'done' && job.result) {
+    return {
+      goal:
+        `El dibujo ${job.result.id} ya está listo (pedido: "${job.prompt.slice(0, 120)}"). ` +
+        'NO vuelvas a dibujar ni pidas correcciones: este aviso es solo para entregar. ' +
+        'Decide si es buen momento y usa send_image con ese imageId. ' +
+        'Si estás en medio de una conversación o interrumpiría a alguien, espera y entrégalo luego. ' +
+        `imageId=${job.result.id}`,
+      reason: 'dibujo terminado',
+    };
+  }
+  return {
+    goal:
+      'El dibujo no salió. Dilo en una frase natural, sin mencionar filtros, modelos, proveedores, ' +
+      'reintentos ni cuántos intentos van. No digas que te rindes ni que perdiste la cuenta. ' +
+      'Ofrece una alternativa concreta (otra pose, otra referencia, otro encuadre) o pide una ' +
+      'indicación distinta. No vuelvas a encargar el mismo dibujo en este turno. No hay imagen que entregar.',
+    reason: 'dibujo falló',
+  };
+}
+
 /** Trabajo de dibujo: se encola y se resuelve en segundo plano. */
 export interface ImageJob {
   id: string;
@@ -1238,6 +1267,11 @@ function dedupeReferences(
  * Se reconoce el motivo para reintentar sin referencias.
  */
 function isInputReferenceRejection(error: unknown): boolean {
+  // El proveedor trunca el mensaje, así que el código tipado manda; el texto
+  // queda como respaldo para errores que no pasaron por normalizeError.
+  if (error instanceof ImageProviderError && error.code === 'input_sensitive') return true;
   const message = error instanceof Error ? error.message : String(error);
-  return /InputImageSensitiveContentDetected|input image may contain sensitive/i.test(message);
+  return /InputImageSensitiveContentDetected|input image may contain sensitive|flagged as sensitive/i.test(
+    message,
+  );
 }

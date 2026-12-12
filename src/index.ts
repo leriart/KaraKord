@@ -37,7 +37,11 @@ import { GifService } from './actions/gifs.js';
 import { MemeService } from './actions/memes.js';
 import { WebSearchService } from './actions/webSearch.js';
 import type { CloudImageTarget } from './actions/imageProviders.js';
-import { ImageGenerationService, type ImageJob } from './actions/imageGeneration.js';
+import {
+  ImageGenerationService,
+  imageJobNotice,
+  type ImageJob,
+} from './actions/imageGeneration.js';
 import { composeImagePrompt, describeReferenceAppearance } from './actions/imagePrompt.js';
 import {
   AgentService,
@@ -1171,10 +1175,9 @@ async function main(): Promise<void> {
       return;
     }
     const result = job.status === 'done' ? job.result : undefined;
-    const describe =
-      result
-        ? `El dibujo ${result.id} ya está listo (pedido: "${job.prompt.slice(0, 120)}").`
-        : `El dibujo falló: ${job.error ?? 'error desconocido'}.`;
+    // El error crudo del proveedor no se le pasa al agente: lo usaría para
+    // narrar filtros, reintentos y «grietas» en vez de cerrar la conversación.
+    const notice = imageJobNotice(job);
     void (async () => {
       // Si otro camino ya entregó la imagen, el aviso sobra (y provocaría un
       // segundo envío). Solo se consulta cuando hay imagen.
@@ -1190,12 +1193,8 @@ async function main(): Promise<void> {
           channelId: job.channelId,
           userId: job.requestedBy,
           ...(result ? { imageId: result.id, imageReady: true } : {}),
-          goal:
-            `${describe} NO vuelvas a dibujar ni pidas correcciones: este aviso es solo para entregar. ` +
-            'Decide si es buen momento y usa send_image con ese imageId. ' +
-            'Si estás en medio de una conversación o interrumpiría a alguien, espera y entregalo luego. ' +
-            (result ? `imageId=${result.id}` : 'No hay imagen que entregar.'),
-          reason: 'dibujo terminado',
+          goal: notice.goal,
+          reason: notice.reason,
         },
         key: `image-ready:${job.id}`,
       });
