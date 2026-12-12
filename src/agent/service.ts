@@ -4566,6 +4566,21 @@ export class AgentService implements AgentToolPort {
           const limitError = await this.drawDailyLimit(event, settings);
           if (limitError) return { kind: 'read', value: { error: limitError } };
         }
+        // Nada de insinuar por cuenta propia: si la ropa sugerente no la pidió
+        // la persona (ni viene con <<nsfw>>), no se dibuja así.
+        const suggestive =
+          /(bikini|lencer[ií]a|ropa interior|tanga|brasier|sujetador|topless|desnud[ao]s?|semidesnud[ao]s?|provocativ[ao]s?)/iu;
+        const askedForIt = suggestive.test(event.goal ?? '') || suggestive.test(event.reason ?? '');
+        if (suggestive.test(prompt) && !mentionsNsfw && !askedForIt) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            blocked: true,
+            error:
+              'eso no lo pidieron: no dibujes con poca ropa ni poses sugerentes si no viene en el encargo. Pregunta o dibuja con la ropa que sí pidieron.',
+          };
+        }
         // Si acaba de preguntar algo, no encarga: primero escucha la respuesta.
         if (this.awaitsAnswer(event)) {
           return {

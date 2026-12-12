@@ -653,7 +653,13 @@ export class ImageGenerationService {
     const panelCap = hasSubjectPhoto
       ? Math.min(MAX_REFERENCES, Math.max(2, userReferences.length + 2))
       : MAX_REFERENCES;
-    const pool = await this.loadReferencePool(config);
+    // Solo las referencias que pide la persona. Las del panel ya no se cuelan
+    // en cada dibujo: ensuciaban el encargo. Única excepción: cuando piden
+    // dibujarla a ella, que ahí su propia referencia es la que toca.
+    const wantsHer = /\b(neisa|ti misma|tu estilo|mi estilo|tu personaje|de ti)\b/iu.test(
+      prompt,
+    );
+    const pool = wantsHer ? (await this.loadReferencePool(config)).slice(0, 1) : [];
     const references = dedupeReferences([...userReferences, ...pool], panelCap);
     // El estilo viaja sobre todo en el prompt que escribe el compositor con
     // visión. Al generador se le mandan pocas imágenes para que no manden
@@ -671,9 +677,7 @@ export class ImageGenerationService {
     }
     // Si piden a Neisa, su apariencia canónica va con la pose: la referencia
     // de pose sola borraba el pelo rosa y los lentes.
-    const wantsCharacter = /\b(neisa|ti misma|tu estilo|mi estilo|tu personaje|de ti)\b/i.test(
-      prompt,
-    );
+    const wantsCharacter = wantsHer;
     // Si hay dos referencias y la escena nombra a dos personas (o un espejo),
     // se mandan las dos: con una sola, el segundo personaje se lo inventa.
     const twoSubjects =
@@ -1307,6 +1311,13 @@ export class ImageGenerationService {
     if (appearance) {
       base.push(`Apariencia y composición que hay que mantener: ${appearance}.`);
     }
+
+    // El vestuario no se toca: el compositor tendía a convertir uniformes en
+    // lencería y el dibujo salía «antojando» sin que nadie lo pidiera.
+    base.push(
+      'Vestuario: exactamente el que se indica o el de la referencia. No lo sustituyas por ' +
+        'lencería, ropa interior, bañador ni transparencias si la indicación no lo pide.',
+    );
 
     if (nsfw) {
       // Adulto permitido, pero sin forzar desnudos que la escena no pide: la

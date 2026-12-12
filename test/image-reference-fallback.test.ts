@@ -169,7 +169,7 @@ describe('referencias rechazadas por el proveedor', () => {
 
   it('si la foto de la persona también se rechaza, describe su apariencia y dibuja solo con texto', async () => {
     const outputDir = await tempDir();
-    const { calls, fetchImpl } = replicateFetch({ rejections: 2 });
+    const { calls, fetchImpl } = replicateFetch({ rejections: 1 });
     const describeReferences = vi.fn(async () =>
       'adult woman with long red hair, green eyes, glasses, seated, three-quarter framing',
     );
@@ -191,14 +191,14 @@ describe('referencias rechazadas por el proveedor', () => {
     });
 
     expect(result.id).toBeTruthy();
-    expect(calls).toHaveLength(3);
-    // Segundo intento: solo la foto de la persona.
-    expect(inputOf(calls[1]).image_input).toEqual([
+    // Ya no hay referencias de panel: primer intento con la foto de la
+    // persona, segundo sin imágenes y con la apariencia descrita.
+    expect(calls).toHaveLength(2);
+    expect(inputOf(calls[0]).image_input).toEqual([
       `data:image/jpeg;base64,${USER_REFERENCE.base64}`,
     ]);
-    // Tercer intento: sin imágenes, con la apariencia descrita.
-    expect(inputOf(calls[2]).image_input).toBeUndefined();
-    const prompt = String(inputOf(calls[2]).prompt ?? '');
+    expect(inputOf(calls[1]).image_input).toBeUndefined();
+    const prompt = String(inputOf(calls[1]).prompt ?? '');
     expect(prompt).toContain('Apariencia y composición que hay que mantener');
     expect(prompt).toContain('adult woman with long red hair');
     // El bloque adulto sigue ahí, pero ya no exige anatomía que la escena no pide.
@@ -210,9 +210,9 @@ describe('referencias rechazadas por el proveedor', () => {
     });
   });
 
-  it('si no hay foto de la persona, reintenta sin las referencias del panel', async () => {
+  it('sin foto de la persona no manda las referencias del panel', async () => {
     const outputDir = await tempDir();
-    const { calls, fetchImpl } = replicateFetch({ rejections: 1 });
+    const { calls, fetchImpl } = replicateFetch({ rejections: 0 });
     const describeReferences = vi.fn(async () => 'no debería usarse');
     const service = new ImageGenerationService({
       getConfig: () => imageConfig({ outputDir }),
@@ -230,8 +230,8 @@ describe('referencias rechazadas por el proveedor', () => {
     });
 
     expect(result.id).toBeTruthy();
-    expect(calls).toHaveLength(2);
-    expect(inputOf(calls[1]).image_input).toBeUndefined();
+    expect(calls).toHaveLength(1);
+    expect(inputOf(calls[0]).image_input).toBeUndefined();
     expect(describeReferences).not.toHaveBeenCalled();
   });
 });

@@ -677,7 +677,7 @@ describe('imágenes de referencia', () => {
     expect(await service.listReferenceImages()).toHaveLength(1);
     expect((await service.readReferenceImage(saved.id))?.data.equals(PNG_BYTES)).toBe(true);
 
-    await service.generate({ prompt: 'una foto suya', channelId: 'c1', userId: 'u1' });
+    await service.generate({ prompt: 'un dibujo de ti misma', channelId: 'c1', userId: 'u1' });
     expect(calls[0]?.url).toBe('https://api.githubcopilot.com/v1/images/edits');
     expect((bodyOf(calls[0]?.init).images as unknown[]).length).toBe(1);
 
