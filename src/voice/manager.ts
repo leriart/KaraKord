@@ -785,6 +785,10 @@ export class VoiceManager {
           : undefined;
       const callContext = this.buildCallContext(session, guild, userId);
       const textContext = this.buildTextChannelsContext(session, query);
+      this.deps.logger.debug(
+        { chars: textContext.length, channels: (textContext.match(/^#/gm) ?? []).length },
+        'Contexto de canales para el chat de la llamada',
+      );
       const callHistory = this.buildCallHistoryContext(
         session,
         humansInCall,
@@ -804,8 +808,14 @@ export class VoiceManager {
         maxDirectMessages: panoramaDirectMessages(humansInCall.length, 4),
         maxChars: 2_400,
       });
+      // Recordatorio explícito: el contexto de canales está, pero sin esto el
+      // modelo lo ignora y la llamada suena como si no supiera nada del server.
+      const channelHint = textContext
+        ? 'Tienes lo que se habló hace poco en los canales de texto del servidor. Úsalo con naturalidad si viene al caso, sin recitarlo ni decir que lo leíste.'
+        : '';
       const situation = [
         callContext,
+        channelHint,
         session.callSummary
           ? `Resumen de lo hablado antes en esta llamada: ${session.callSummary}`
           : '',
@@ -3790,8 +3800,18 @@ export class VoiceManager {
         maxChars: 2_400,
       });
       const textContext = this.buildTextChannelsContext(session, query);
+      this.deps.logger.debug(
+        { chars: textContext.length, channels: (textContext.match(/^#/gm) ?? []).length },
+        'Contexto de canales para la voz',
+      );
+      // Recordatorio explícito: el contexto de canales está, pero sin esto el
+      // modelo lo ignora y la llamada suena como si no supiera nada del server.
+      const channelHint = textContext
+        ? 'Tienes lo que se habló hace poco en los canales de texto del servidor. Úsalo con naturalidad si viene al caso, sin recitarlo ni decir que lo leíste.'
+        : '';
       const situation = [
         callContext,
+        channelHint,
         session.callSummary
           ? `Resumen de lo hablado antes en esta llamada: ${session.callSummary}`
           : '',

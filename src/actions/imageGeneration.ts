@@ -595,12 +595,19 @@ export class ImageGenerationService {
       : MAX_REFERENCES;
     const pool = await this.loadReferencePool(config);
     const references = dedupeReferences([...userReferences, ...pool], panelCap);
+    // El estilo viaja sobre todo en el prompt que escribe el compositor con
+    // visión. Al generador se le mandan pocas imágenes para que no manden
+    // ellas: con foto de la persona, solo esa; sin foto, dos de estilo.
+    const generationReferences = hasSubjectPhoto
+      ? userReferences.slice(0, 1)
+      : references.slice(0, 2);
     this.deps.logger.info(
       {
         sent: sent.length,
         explicit: explicit.length,
         parent: Boolean(parent?.path),
         total: references.length,
+        toModel: generationReferences.length,
         subject: hasSubjectPhoto,
       },
       'Referencias del dibujo',
@@ -630,7 +637,7 @@ export class ImageGenerationService {
     const fullPrompt = this.buildPrompt(
       finalPrompt,
       Boolean(parent),
-      references.length,
+      generationReferences.length,
       input.nsfw === true,
       hasSubjectPhoto,
     );
@@ -642,9 +649,9 @@ export class ImageGenerationService {
           : this.requestImage(config, promptText, refs);
     let rendered: RenderedImage;
     try {
-      rendered = await run(fullPrompt, references);
+      rendered = await run(fullPrompt, generationReferences);
     } catch (error) {
-      if (!isInputReferenceRejection(error) || references.length === 0) throw error;
+      if (!isInputReferenceRejection(error) || generationReferences.length === 0) throw error;
       this.deps.logger.warn(
         {
           err: error,
@@ -1127,7 +1134,7 @@ export class ImageGenerationService {
     const style = subjectReference
       ? 'Usa la imagen de referencia como base del personaje: conserva su rostro, rasgos, color de pelo, complexión y accesorios. Cambia la ropa solo si la indicación lo pide. Adapta la pose y la escena a la indicación sin cambiar quién es.'
       : references
-        ? 'Mantén exactamente el estilo de las imágenes de referencia: misma técnica de dibujo, línea, paleta, proporciones y textura. No copies la composición ni el personaje; haz una ilustración original.'
+        ? 'Mantén el estilo descrito en la indicación: técnica de dibujo, tipo de trazo, paleta, iluminación, proporciones y textura. No copies la composición ni el personaje; haz una ilustración original.'
         : 'Dibujo digital original hecho a mano, estilo ilustración personal, línea limpia, paleta intensa y expresiva.';
 
     const base = [

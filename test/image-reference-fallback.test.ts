@@ -137,9 +137,9 @@ function inputOf(call: CapturedCall | undefined): Record<string, unknown> {
 }
 
 describe('referencias rechazadas por el proveedor', () => {
-  it('si el panel dispara el filtro, reintenta solo con la foto de la persona', async () => {
+  it('con foto de la persona, el panel no se manda al modelo', async () => {
     const outputDir = await tempDir();
-    const { calls, fetchImpl } = replicateFetch({ rejections: 1 });
+    const { calls, fetchImpl } = replicateFetch({ rejections: 0 });
     const describeReferences = vi.fn(async () => 'no debería usarse');
     const service = new ImageGenerationService({
       getConfig: () => imageConfig({ outputDir }),
@@ -148,7 +148,7 @@ describe('referencias rechazadas por el proveedor', () => {
       resolveCloudTarget: replicateTarget,
       describeReferences,
     });
-    // Una referencia de panel distinta de la de la persona.
+    // El panel existe, pero su influencia va en el prompt, no como imagen.
     await service.addReferenceImage({ name: 'panel', data: PNG_BYTES });
 
     const result = await service.generate({
@@ -160,9 +160,8 @@ describe('referencias rechazadas por el proveedor', () => {
     });
 
     expect(result.id).toBeTruthy();
-    expect(calls).toHaveLength(2);
-    expect(inputOf(calls[0]).image_input).toHaveLength(2);
-    expect(inputOf(calls[1]).image_input).toEqual([
+    expect(calls).toHaveLength(1);
+    expect(inputOf(calls[0]).image_input).toEqual([
       `data:image/jpeg;base64,${USER_REFERENCE.base64}`,
     ]);
     expect(describeReferences).not.toHaveBeenCalled();
