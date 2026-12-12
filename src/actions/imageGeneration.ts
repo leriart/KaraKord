@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { newId } from '../util/ids.js';
@@ -629,6 +630,34 @@ export class ImageGenerationService {
         providerId: effective.providerId,
       };
     } catch (error) {
+      // El filtro de entrada del proveedor rechaza la imagen de referencia, no el
+      // prompt. Sin referencias ese bloqueo no aplica, así que se reintenta
+      // describiendo la escena solo con texto.
+      if (acceptedReferences.length > 0 && isInputReferenceRejection(error)) {
+        this.deps.logger.warn(
+          { err: error, providerId: target.providerId, model: target.model },
+          'La imagen de referencia fue rechazada; se reintenta sin referencia',
+        );
+        try {
+          const fallback = await generateCloudImage(effective, {
+            prompt,
+            nsfw,
+            timeoutMs: config.timeoutMs,
+            fetchImpl: this.fetchImpl,
+          });
+          return {
+            data: { bytes: fallback.data, contentType: fallback.mime },
+            model: fallback.model,
+            providerId: effective.providerId,
+          };
+        } catch (retryError) {
+          this.deps.logger.warn(
+            { err: retryError, providerId: target.providerId, model: target.model },
+            'El reintento sin referencia también falló',
+          );
+          throw retryError;
+        }
+      }
       const retryable = error instanceof ImageProviderError && error.retryable;
       if (retryable && config.enabled) {
         this.deps.logger.warn(
@@ -747,16 +776,26 @@ export class ImageGenerationService {
     extraUrls: string[] = [],
   ): Promise<Array<{ mime: string; base64: string }>> {
     const refs: Array<{ mime: string; base64: string }> = [];
-    const maxReferences = 7;
+    // Seedream 4.5 acepta hasta 14, pero el filtro de entrada de Replicate se
+    // dispara antes con listas largas. Seis referencias distintas cubren el
+    // estilo sin arriesgar un rechazo.
+    const maxReferences = 6;
+    // La misma imagen puede llegar por varias fuentes (padre, adjuntos, panel,
+    // config). Repetirla no aporta al modelo y solo engorda la petición.
+    const seen = new Set<string>();
+    const push = (mime: string, base64: string): void => {
+      if (refs.length >= maxReferences) return;
+      const digest = createHash('sha256').update(base64).digest('hex');
+      if (seen.has(digest)) return;
+      seen.add(digest);
+      refs.push({ mime, base64 });
+    };
     const addPath = async (path: string): Promise<void> => {
       if (refs.length >= maxReferences) return;
       try {
         const bytes = await readFile(path);
         const ext = extname(path).toLowerCase();
-        refs.push({
-          mime: ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg',
-          base64: bytes.toString('base64'),
-        });
+        push(ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg', bytes.toString('base64'));
       } catch (error) {
         this.deps.logger.debug({ err: error, path }, 'No se pudo leer referencia de estilo');
       }
@@ -768,14 +807,14 @@ export class ImageGenerationService {
         if (url.startsWith('data:')) {
           const match = /^data:([^;]+);base64,(.+)$/s.exec(url);
           if (!match?.[1] || !match[2]) continue;
-          refs.push({ mime: match[1], base64: match[2] });
+          push(match[1], match[2]);
           continue;
         }
         const response = await this.fetchImpl(url, { signal: AbortSignal.timeout(config.timeoutMs) });
         if (!response.ok) continue;
         const mime = response.headers.get('content-type') ?? 'image/jpeg';
         if (!mime.startsWith('image/')) continue;
-        refs.push({ mime, base64: Buffer.from(await response.arrayBuffer()).toString('base64') });
+        push(mime, Buffer.from(await response.arrayBuffer()).toString('base64'));
       } catch (error) {
         this.deps.logger.debug({ err: error }, 'No se pudo leer referencia externa');
       }
@@ -919,4 +958,14 @@ export class ImageGenerationService {
 
 function extensionOfMime(mime: string): string {
   return mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
+}
+
+/**
+ * El proveedor rechazó la imagen de entrada (no el prompt). Replicate responde
+ * `InputImageSensitiveContentDetected`; otros devuelven el mismo texto.
+ * Se reconoce el motivo para reintentar sin referencias.
+ */
+function isInputReferenceRejection(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /InputImageSensitiveContentDetected|input image may contain sensitive/i.test(message);
 }
