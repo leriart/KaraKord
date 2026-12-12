@@ -209,6 +209,9 @@ y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
 - El bypass adulto del owner (solo MD) también usa las imágenes del mensaje o
   del mensaje citado. Si pide «rehacer» sin adjunto, toma el último dibujo del
   mismo canal como base.
+- El bloque de anatomía explícita del prompt solo se activa si la persona
+  escribe `NSFW` (o usa el flag `advanced nsfw`). Palabras como «erótica»,
+  «bikini» o «desnuda» piden el dibujo, pero no añaden ese bloque.
 - Las referencias fijas viven en `<outputDir>/references/` con un `index.json`.
   Solo el owner las gestiona con `GET/POST/DELETE /api/image-references`; se
   valida la firma del archivo (PNG, JPEG o WEBP), 8 MB por imagen y 8 como

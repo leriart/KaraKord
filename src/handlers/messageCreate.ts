@@ -780,23 +780,42 @@ export async function handleMessageCreate(
     // pide «rehacer esta imagen», esa imagen es la referencia principal. Sin
     // adjunto, «rehacer» toma el último dibujo del mismo canal como base.
     const referencias = await collectDrawReferenceParts(message, deps);
+    if (hasImageAttachment(message as unknown as DrawReferenceMessage) && referencias.length === 0) {
+      // Si había una imagen pero no se pudo abrir, es mejor decirlo que
+      // dibujar a otro personaje usando solo el panel.
+      await message
+        .reply({ content: 'No pude abrir la imagen. Mándala otra vez y la rehago.' })
+        .catch(() => undefined);
+      deps.logger.warn(
+        { messageId: message.id, channelId: message.channelId },
+        'Dibujo adulto sin referencia: la imagen adjunta no se pudo abrir',
+      );
+      return;
+    }
     const correctionOf =
       referencias.length === 0 && looksLikeRedoRequest(message.content)
         ? await deps.agent.lastDrawingId(message.channelId)
         : undefined;
+    // El bloque de anatomía explícita solo se activa si la persona escribe
+    // «NSFW». «Erótica», «bikini» o «desnuda» siguen pidiendo el dibujo, pero
+    // no añaden ese bloque por su cuenta.
+    const nsfwExplicito = /\bnsfw\b/i.test(message.content);
     const job = deps.agent.forceDraw({
       prompt: pedidoAdulto,
       channelId: message.channelId,
       userId: ownerId,
       requestKey: `draw:${message.channelId}:${message.id}`,
-      nsfw: true,
+      nsfw: nsfwExplicito,
+      // El pedido es adulto aunque no diga «NSFW»: el motor local sin filtro
+      // sigue siendo el adecuado. El bloque explícito del prompt no se toca.
+      engineOverride: 'flux2-nsfw',
       ...(referencias.length > 0 ? { references: referencias } : {}),
       ...(correctionOf ? { correctionOf } : {}),
     });
     if (job) {
       // Sin respuesta instantánea: se entrega cuando el dibujo esté listo.
       deps.logger.info(
-        { jobId: job.id, references: referencias.length, correctionOf },
+        { jobId: job.id, references: referencias.length, correctionOf, nsfw: nsfwExplicito },
         'Dibujo adulto encargado por bypass del owner',
       );
       return;

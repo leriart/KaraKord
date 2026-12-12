@@ -3,7 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ImageGenerationService } from '../src/actions/imageGeneration.js';
-import { describeReferenceAppearance } from '../src/actions/imagePrompt.js';
+import {
+  composeImagePrompt,
+  describeReferenceAppearance,
+} from '../src/actions/imagePrompt.js';
 import type { ImageConfig } from '../src/config.js';
 import type { Logger } from '../src/logger.js';
 
@@ -230,6 +233,70 @@ describe('referencias rechazadas por el proveedor', () => {
     expect(calls).toHaveLength(2);
     expect(inputOf(calls[1]).image_input).toBeUndefined();
     expect(describeReferences).not.toHaveBeenCalled();
+  });
+});
+
+describe('compositor del prompt con referencia de persona', () => {
+  it('con foto propia, el compositor mira solo esa foto y conserva la identidad', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = replicateFetch({ rejections: 0 });
+    const composePrompt = vi.fn(async () => 'a woman with long red hair and glasses, micro bikini');
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir, visionPrompts: true }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: replicateTarget,
+      composePrompt,
+    });
+    await service.addReferenceImage({ name: 'panel', data: PNG_BYTES });
+
+    await service.generate({
+      prompt: 'la misma chica, ahora con un micro bikini',
+      channelId: 'dm-1',
+      userId: 'u1',
+      references: [USER_REFERENCE],
+    });
+
+    expect(composePrompt).toHaveBeenCalledWith(
+      'la misma chica, ahora con un micro bikini',
+      [USER_REFERENCE],
+      { subjectReference: true },
+    );
+    const prompt = String(inputOf(calls[0]).prompt ?? '');
+    expect(prompt).toContain('a woman with long red hair and glasses');
+    expect(prompt).toContain('conserva su rostro, rasgos, color de pelo');
+  });
+
+  it('sin foto propia, el compositor sigue usando las referencias de estilo', async () => {
+    const seen: Array<{
+      messages: Array<{
+        role: string;
+        content: string;
+        parts?: Array<{ type: string; text?: string }>;
+      }>;
+    }> = [];
+    const brain = {
+      chat: async (request: (typeof seen)[number]) => {
+        seen.push(request);
+        return { text: 'a lighthouse on a cliff, ink illustration' };
+      },
+    } as never;
+
+    const text = await composeImagePrompt({
+      brain,
+      logger: silentLogger(),
+      request: 'un faro',
+      references: [{ mime: 'image/png', base64: PNG_BYTES.toString('base64') }],
+      subjectReference: false,
+    });
+
+    expect(text).toContain('lighthouse');
+    expect(seen[0]?.messages[0]?.content).toContain('escena nueva');
+    expect(seen[0]?.messages[1]?.content).toBe('un faro');
+    expect(seen[0]?.messages[1]?.parts?.[0]?.text).toContain('Petición: un faro');
+    expect(seen[0]?.messages[1]?.parts?.[0]?.text).not.toContain(
+      'primera imagen es la persona',
+    );
   });
 });
 

@@ -1321,11 +1321,53 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(forceDraw).toHaveBeenCalledTimes(1);
     expect(forceDraw).toHaveBeenCalledWith(
       expect.objectContaining({
-        nsfw: true,
+        nsfw: false,
         references: [
           { mime: 'image/png', base64: Buffer.from(png).toString('base64') },
         ],
       }),
+    );
+
+    // Solo la palabra NSFW activa el bloque de anatomía explícita.
+    (fake.message as unknown as { content: string }).content =
+      'Neisa, rehaz esta imagen con un micro bikini, NSFW';
+    await handleMessageCreate(fake.message, deps);
+    expect(forceDraw).toHaveBeenCalledTimes(2);
+    expect(forceDraw).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nsfw: true }),
+    );
+  });
+
+  it('si había una imagen y no se pudo abrir, lo dice en vez de dibujar otro personaje', async () => {
+    const { deps } = await buildDeps(['no deberia'], {}, {
+      decision: { action: 'silent', reason: 'prueba', score: 0.1 },
+    });
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
+    const fake = createFakeMessage({
+      id: 'm-adult-rota',
+      isDM: true,
+      authorId: 'user-1',
+      content: 'Neisa, rehaz esta imagen con un micro bikini y muy erótica',
+    });
+    (fake.message.attachments as unknown as Map<string, unknown>).set('ref-1', {
+      name: 'referencia.png',
+      contentType: 'image/png',
+      size: 100,
+      url: 'https://93.184.216.34/referencia-rota.png',
+    });
+    deps.fetchImpl = (async () =>
+      new Response(null, { status: 404 })) as unknown as typeof fetch;
+    const forceDraw = vi.fn(() => ({ id: 'job-adulto' }));
+    deps.agent = {
+      forceDraw,
+      lastDrawingId: vi.fn(async () => undefined),
+    } as unknown as NonNullable<HandlerDeps['agent']>;
+
+    await handleMessageCreate(fake.message, deps);
+
+    expect(forceDraw).not.toHaveBeenCalled();
+    expect(fake.sent.map((entry) => entry.content).join(' ')).toContain(
+      'No pude abrir la imagen',
     );
   });
 });

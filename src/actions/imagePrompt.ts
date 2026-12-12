@@ -15,6 +15,11 @@ export interface ComposeImagePromptInput {
   references: PromptReference[];
   /** Sesgo de estilo configurable (paleta, técnica). */
   styleHint?: string;
+  /**
+   * La primera referencia es la persona que hay que conservar (foto enviada o
+   * dibujo que se rehace), no solo una referencia de estilo.
+   */
+  subjectReference?: boolean;
 }
 
 const SYSTEM = `Eres director de arte de una ilustradora. Escribes el prompt técnico
@@ -29,17 +34,37 @@ Reglas:
 - Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
 - Nada de explicaciones, etiquetas ni comillas: devuelve solo el prompt.`;
 
+const SUBJECT_SYSTEM = `Eres director de arte de una ilustradora. La primera imagen es la
+persona que hay que conservar; las demás (si las hay) son solo referencia de estilo.
+
+Reglas:
+- Describe a la persona de la primera imagen: color y forma del pelo, ojos, rasgos,
+  complexión, accesorios y la ropa si la indicación no pide cambiarla.
+- Aplica solo el cambio que pide la persona. Conserva su pose y su encuadre salvo que
+  la petición pida otra cosa.
+- Toma de las demás imágenes solo la técnica, la paleta y la iluminación.
+- Redacta una sola frase en INGLÉS, entre 60 y 130 palabras: sujeto y cambio, encuadre,
+  ropa, entorno, luz y estilo pictórico.
+- No cambies su identidad por otro personaje ni inventes rasgos que no se vean.
+- Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
+- Nada de explicaciones, etiquetas ni comillas: devuelve solo el prompt.`;
+
 /**
  * Genera el prompt de imagen con un modelo de visión (DeepSeek acepta imágenes).
  * Si falla, el llamador conserva el prompt original: nunca rompe el dibujo.
  */
 export async function composeImagePrompt(input: ComposeImagePromptInput): Promise<string | null> {
-  const { brain, logger, request, references, styleHint } = input;
+  const { brain, logger, request, references, styleHint, subjectReference } = input;
   if (references.length === 0) return null;
 
   try {
     const parts = [
-      { type: 'text' as const, text: `Petición: ${request}` },
+      {
+        type: 'text' as const,
+        text: subjectReference
+          ? `Petición: ${request}\nLa primera imagen es la persona que hay que conservar.`
+          : `Petición: ${request}`,
+      },
       ...references.slice(0, 3).map((reference) => ({
         type: 'image' as const,
         mimeType: reference.mime,
@@ -51,7 +76,7 @@ export async function composeImagePrompt(input: ComposeImagePromptInput): Promis
     }
 
     const messages: ChatMessage[] = [
-      { role: 'system', content: SYSTEM },
+      { role: 'system', content: subjectReference ? SUBJECT_SYSTEM : SYSTEM },
       { role: 'user', content: request, parts },
     ];
 

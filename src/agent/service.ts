@@ -603,6 +603,8 @@ export class AgentService implements AgentToolPort {
     references?: Array<{ mime: string; base64: string }>;
     /** Dibujo anterior que se rehace o corrige. */
     correctionOf?: string;
+    /** Motor local forzado; no cambia el bloque NSFW del prompt. */
+    engineOverride?: 'flux2-nsfw';
   }): ImageJob | null {
     if (!this.deps.image) return null;
     const job = this.deps.image.startJob({
@@ -618,7 +620,12 @@ export class AgentService implements AgentToolPort {
       force: true,
       // Y la entrega no depende de que el modelo decida enviarla.
       autoDeliver: true,
-      ...(input.nsfw ? { nsfw: true, engineOverride: 'flux2-nsfw' as const } : {}),
+      ...(input.engineOverride
+        ? { engineOverride: input.engineOverride }
+        : input.nsfw
+          ? { engineOverride: 'flux2-nsfw' as const }
+          : {}),
+      ...(input.nsfw ? { nsfw: true } : {}),
       ...(input.references?.length ? { references: input.references } : {}),
     });
     // El dibujo va en paralelo: no se marca "escribiendo" ni se bloquea el
@@ -3930,7 +3937,7 @@ export class AgentService implements AgentToolPort {
           } | null): string[] =>
             message?.attachments
               ? [...message.attachments.values()]
-                  .filter((file) => (file.contentType ?? '').startsWith('image/'))
+                  .filter((file) => isPossibleImageAttachment(file.contentType))
                   .map((file) => file.url)
               : [];
           try {
@@ -4008,6 +4015,9 @@ export class AgentService implements AgentToolPort {
             : undefined;
         const requestedAt = Date.now();
         const previousJobId = requestKey ? this.drawRequests.get(requestKey) : undefined;
+        // El bloque explícito solo se activa si el prompt de dibujo lo pide
+        // con la palabra NSFW; no se deduce del contexto ni de «erótica».
+        const wantsNsfw = /\bnsfw\b/i.test(prompt);
         const job = this.deps.image.startJob({
           prompt,
           ...(referenceUrls && referenceUrls.length > 0 ? { referenceUrls } : {}),
@@ -4016,6 +4026,7 @@ export class AgentService implements AgentToolPort {
           userId: event.userId ?? 'owner',
           requestedBy: event.userId ?? 'owner',
           ...(correctionOf ? { correctionOf } : {}),
+          ...(wantsNsfw ? { nsfw: true } : {}),
           ...(requestKey ? { requestKey } : {}),
         });
         if (requestKey) {
@@ -6884,6 +6895,16 @@ interface AttachmentMessage {
 }
 
 /**
+ * Un adjunto puede ser imagen aunque Discord no lo declare como tal. El tipo
+ * real se decide al descargarlo; aquí solo se descartan los formatos que no
+ * tienen nada que ver (PDF, audio, etc.).
+ */
+function isPossibleImageAttachment(contentType: string | null | undefined): boolean {
+  const mime = (contentType ?? '').toLowerCase();
+  return !mime || mime.startsWith('image/') || mime === 'application/octet-stream';
+}
+
+/**
  * Últimos adjuntos de imagen que una persona mandó al canal.
  *
  * Sirve para el flujo por MD donde la foto llega en un mensaje y la petición
@@ -6915,7 +6936,7 @@ export async function recentAttachmentUrls(
     if (!author || author.id !== userId || author.bot === true) continue;
     for (const file of message.attachments?.values() ?? []) {
       if (!file.url) continue;
-      if (!(file.contentType ?? '').startsWith('image/')) continue;
+      if (!isPossibleImageAttachment(file.contentType)) continue;
       if (!urls.includes(file.url)) urls.push(file.url);
     }
     if (urls.length >= 4) break;

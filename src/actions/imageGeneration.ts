@@ -131,7 +131,11 @@ export interface ImageGenerationDeps {
   /** Se llama cuando un trabajo termina, con éxito o no. */
   onJobSettled?: (job: ImageJob) => void;
   /** Compone el prompt final mirando las referencias (modelo con visión). */
-  composePrompt?: (request: string, references: Array<{ mime: string; base64: string }>) => Promise<string | null>;
+  composePrompt?: (
+    request: string,
+    references: Array<{ mime: string; base64: string }>,
+    options: { subjectReference: boolean },
+  ) => Promise<string | null>;
   /**
    * Describe la apariencia (y opcionalmente la pose) de las referencias que
    * envió la persona. Se usa solo si el proveedor rechaza esas imágenes: el
@@ -573,10 +577,15 @@ export class ImageGenerationService {
       'Referencias del dibujo',
     );
     // El prompt final lo escribe un modelo que ve las referencias; si falla,
-    // se usa tal cual lo pidió la persona.
+    // se usa tal cual lo pidió la persona. Con foto de la persona, el
+    // compositor mira solo esa foto: las del panel son de estilo y antes le
+    // hacían describir a otro personaje.
     let finalPrompt = prompt;
-    if (config.visionPrompts && this.deps.composePrompt && references.length > 0) {
-      const composed = await this.deps.composePrompt(prompt, references);
+    const composerReferences = hasSubjectPhoto ? userReferences.slice(0, 3) : references.slice(0, 3);
+    if (config.visionPrompts && this.deps.composePrompt && composerReferences.length > 0) {
+      const composed = await this.deps.composePrompt(prompt, composerReferences, {
+        subjectReference: hasSubjectPhoto,
+      });
       // Un modelo de visión puede negarse a reescribir la petición y devolver
       // su negativa como texto. Eso no es un prompt de dibujo: si se manda,
       // el generador dibuja literalmente «no puedo ayudarte con esto».
@@ -946,9 +955,14 @@ export class ImageGenerationService {
         }
         const response = await this.fetchImpl(url, { signal: AbortSignal.timeout(config.timeoutMs) });
         if (!response.ok) continue;
-        const mime = response.headers.get('content-type') ?? 'image/jpeg';
+        const bytes = Buffer.from(await response.arrayBuffer());
+        // Discord a veces sirve el adjunto como octet-stream o sin tipo: la
+        // firma real manda. Descartarlo aquí hacía que el panel sustituyera a
+        // la foto de la persona sin avisar.
+        const headerMime = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+        const mime = sniffImageMime(bytes) || headerMime;
         if (!mime.startsWith('image/')) continue;
-        push(mime, Buffer.from(await response.arrayBuffer()).toString('base64'));
+        push(mime, bytes.toString('base64'));
       } catch (error) {
         this.deps.logger.debug({ err: error }, 'No se pudo leer la referencia externa de la persona');
       }
@@ -1082,7 +1096,7 @@ export class ImageGenerationService {
     // personaje: se conserva su identidad y no se inventa otro. Sin foto,
     // las referencias del panel son solo de estilo.
     const style = subjectReference
-      ? 'Usa la imagen de referencia como base del personaje: conserva su rostro, rasgos, color de pelo, complexión, ropa y accesorios. Adapta la pose y la escena a la indicación sin cambiar quién es.'
+      ? 'Usa la imagen de referencia como base del personaje: conserva su rostro, rasgos, color de pelo, complexión y accesorios. Cambia la ropa solo si la indicación lo pide. Adapta la pose y la escena a la indicación sin cambiar quién es.'
       : references
         ? 'Mantén exactamente el estilo de las imágenes de referencia: misma técnica de dibujo, línea, paleta, proporciones y textura. No copies la composición ni el personaje; haz una ilustración original.'
         : 'Dibujo digital original hecho a mano, estilo ilustración personal, línea limpia, paleta intensa y expresiva.';

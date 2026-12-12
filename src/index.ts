@@ -149,6 +149,7 @@ async function main(): Promise<void> {
     composePrompt?: (
       request: string,
       references: Array<{ mime: string; base64: string }>,
+      options: { subjectReference: boolean },
     ) => Promise<string | null>;
     describeReferences?: (
       references: Array<{ mime: string; base64: string }>,
@@ -169,9 +170,9 @@ async function main(): Promise<void> {
           const guild = guildId ? client.guilds.cache.get(guildId) : null;
           return Boolean(guild && guild.ownerId === userId);
         },
-        composePrompt: (request, references) =>
+        composePrompt: (request, references, options) =>
           imageHooks.composePrompt
-            ? imageHooks.composePrompt(request, references)
+            ? imageHooks.composePrompt(request, references, options)
             : Promise.resolve(null),
         describeReferences: (references, options) =>
           imageHooks.describeReferences
@@ -1016,13 +1017,14 @@ async function main(): Promise<void> {
 
   // El prompt del dibujo lo escribe el modelo con visión, mirando las
   // referencias reales del estilo.
-  imageHooks.composePrompt = (request, references) =>
+  imageHooks.composePrompt = (request, references, options) =>
     composeImagePrompt({
       brain,
       logger,
       request,
       references,
       styleHint: config.image.stylePrompt,
+      subjectReference: options.subjectReference,
     });
   // Solo se usa si el proveedor rechaza la foto de la persona: la describe y
   // el dibujo se rehace solo con texto, conservando su apariencia y su pose.

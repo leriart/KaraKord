@@ -53,6 +53,12 @@ entre 2026-12-05 y 2026-12-09.
   dibujo del canal cuando no hay imagen nueva.
 - El compositor de prompt ya no puede colar su negativa («No puedo escribir
   este prompt…») como si fuera la descripción del dibujo.
+- El bloque NSFW del prompt solo se activa cuando la persona escribe `NSFW` o
+  usa el flag `advanced nsfw`; «erótica», «bikini» o «desnuda» ya no lo añaden
+  por su cuenta.
+- Con una foto de la persona, el compositor de prompt mira solo esa foto y pide
+  conservar su apariencia; antes podía describir al personaje del panel y
+  dibujar a otra persona con otro color de pelo.
 
 
 - Catálogo de modelos de imagen de Replicate consultado por API desde el panel:
