@@ -330,8 +330,8 @@ describe('participación proactiva', () => {
   });
 
   it('aplica el umbral por defecto y permite configurarlo', async () => {
-    expect(DEFAULT_MIN_PROACTIVE_SCORE).toBe(0.45);
-    const low = new FakeBrain('{"action":"reply","score":0.44}');
+    expect(DEFAULT_MIN_PROACTIVE_SCORE).toBe(0.38);
+    const low = new FakeBrain('{"action":"reply","score":0.37}');
     expect(
       (
         await decideContextually({
