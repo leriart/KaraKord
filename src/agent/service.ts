@@ -48,7 +48,8 @@ import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { dayKey, isQuietNow, safeTimezone } from '../util/ids.js';
 import { alreadyIntroducedReason, repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
-import { normalize, trimIncompleteEnding, truncate } from '../util/text.js';
+import { maybeTypo, normalize, trimIncompleteEnding, truncate } from '../util/text.js';
+import { pickTextFiller } from '../human/textFillers.js';
 import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
@@ -682,6 +683,7 @@ export class AgentService implements AgentToolPort {
         ? (this.deps.client?.channels?.cache?.get?.(event.channelId) ?? null)
         : null;
       const typing = startTyping(channel as { sendTyping?: () => Promise<unknown> } | null);
+      const filler = this.scheduleTextFiller(channel);
       try {
       // En pausa global el agente no actúa por su cuenta ni tras una respuesta.
       if (this.deps.settings.get().behavior.paused) {
@@ -705,8 +707,26 @@ export class AgentService implements AgentToolPort {
       }
       } finally {
         typing.stop();
+        filler.cancel();
       }
     });
+  }
+
+  /** Muletilla corta si el turno tarda; se cancela al llegar la respuesta. */
+  private scheduleTextFiller(channel: unknown): { cancel: () => void } {
+    const target = channel as { send?: (payload: unknown) => Promise<unknown> } | null;
+    if (!target || typeof target.send !== 'function') return { cancel: () => undefined };
+    const timer = setTimeout(
+      () => {
+        if (Math.random() > 0.7) return;
+        void target
+          .send?.({ content: pickTextFiller(), allowedMentions: { parse: [] } })
+          .catch(() => undefined);
+      },
+      8_000 + Math.random() * 4_000,
+    );
+    timer.unref?.();
+    return { cancel: () => clearTimeout(timer) };
   }
 
   /** Ejecuta una herramienta desde el bucle de respuesta. */
@@ -3380,13 +3400,21 @@ export class AgentService implements AgentToolPort {
             const typing = (channel as unknown as { sendTyping?: () => Promise<void> })
               .sendTyping;
             if (typeof typing === 'function') await typing.call(channel).catch(() => {});
+            const clean = trimIncompleteEnding(stripResidualDirectives(text));
+            const typo = maybeTypo(clean);
             const sent = await channel.send({
-              content: truncate(
-                trimIncompleteEnding(stripResidualDirectives(text)),
-                MAX_AGENT_TEXT,
-              ),
+              content: truncate(typo.text, MAX_AGENT_TEXT),
               allowedMentions: { parse: [] },
             });
+            if (typo.corrected) {
+              const correction = typo.corrected;
+              const timer = setTimeout(() => {
+                void channel
+                  .send({ content: `*${correction}`, allowedMentions: { parse: [] } })
+                  .catch(() => undefined);
+              }, 1_500 + Math.random() * 1_500);
+              timer.unref?.();
+            }
             messageIds.push(sent.id);
             this.deps.memory.recordMessage({
               id: sent.id,
@@ -3894,9 +3922,10 @@ export class AgentService implements AgentToolPort {
           mentionId = member.id;
         }
         const cleanText = trimIncompleteEnding(stripResidualDirectives(text));
-        const content = mentionId && !cleanText.includes('<' + '@' + mentionId + '>')
-          ? '<@' + mentionId + '> ' + truncate(cleanText, MAX_AGENT_TEXT)
-          : truncate(cleanText, MAX_AGENT_TEXT);
+        const typo = maybeTypo(cleanText);
+        const content = mentionId && !typo.text.includes('<' + '@' + mentionId + '>')
+          ? '<@' + mentionId + '> ' + truncate(typo.text, MAX_AGENT_TEXT)
+          : truncate(typo.text, MAX_AGENT_TEXT);
         const sent = await channel.send({
           content,
           allowedMentions: {

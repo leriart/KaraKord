@@ -2,6 +2,7 @@ import { ActivityType, type Client } from 'discord.js';
 import type { Logger } from '../logger.js';
 import type { Metrics } from '../observability/metrics.js';
 import type { SettingsService } from '../settings/service.js';
+import { isSleepHour } from '../util/schedule.js';
 
 /** Tope de seguridad para no quedarse «ocupada» si algo se cuelga. */
 const BUSY_MAX_MS = 20 * 60_000;
@@ -82,9 +83,35 @@ export class PresenceService {
     this.apply();
   }
 
+  /** true si la hora local está fuera del horario despierto (6:00-23:00). */
+  private isAsleep(settings: ReturnType<SettingsService['get']>): boolean {
+    return isSleepHour(settings.participation?.quietHours?.timezone || 'UTC');
+  }
+
   private apply(): void {
     if (!this.client.user) return;
     const settings = this.settings.get();
+    // Horario de sueño: de 23:00 a 6:00 aparece ausente, con la luna. Sigue
+    // respondiendo si hace falta, pero su presencia lo dice.
+    if (this.isAsleep(settings)) {
+      try {
+        this.client.user.setPresence({
+          status: 'idle',
+          activities: [
+            {
+              name: 'Custom Status',
+              type: ActivityType.Custom,
+              state: 'durmiendo…',
+              emoji: { name: '🌙' },
+            },
+          ] as never,
+        });
+        this.logger.debug('Presencia: horario de sueño');
+      } catch (error) {
+        this.logger.warn({ err: error }, 'No se pudo actualizar la presencia');
+      }
+      return;
+    }
     if (this.busyLabel) {
       try {
         this.client.user.setPresence({

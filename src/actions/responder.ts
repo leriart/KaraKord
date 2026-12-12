@@ -254,7 +254,7 @@ export class ResponseService {
           .send?.({ content: pickTextFiller(), allowedMentions: { parse: [] } })
           .catch(() => undefined);
       },
-      6_000 + Math.random() * 3_000,
+      8_000 + Math.random() * 4_000,
     );
     timer.unref?.();
     return { cancel: () => clearTimeout(timer) };
