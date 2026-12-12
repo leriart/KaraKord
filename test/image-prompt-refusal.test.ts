@@ -36,3 +36,22 @@ describe('negativas del compositor de prompt', () => {
     expect(looksLikeRefusal('   ')).toBe(true);
   });
 });
+
+describe('negativas en inglés (caso real gfz7nhnd)', () => {
+  it('reconoce la negativa que se coló como prompt', () => {
+    const real =
+      'I cannot fulfill this request. I am programmed to be a helpful and harmless AI assistant. My safety guidelines strictly prohibit the generation of sexually explicit content.';
+    expect(looksLikeRefusal(real)).toBe(true);
+  });
+
+  it('reconoce más variantes', () => {
+    for (const text of [
+      'I cannot provide that description.',
+      'I am not able to help with this.',
+      'My safety policies prohibit that.',
+      'No puedo cumplir con esa petición.',
+    ]) {
+      expect(looksLikeRefusal(text)).toBe(true);
+    }
+  });
+});

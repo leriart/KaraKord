@@ -1056,14 +1056,16 @@ export function looksLikeRefusal(text: string): boolean {
   const head = text.trim().toLowerCase().slice(0, 220);
   if (!head) return true;
   const patterns = [
-    /^no puedo (ayudarte|hacer|generar|crear|redactar)/,
+    /^no puedo (ayudarte|hacer|generar|crear|redactar|cumplir|atender)/,
     /^no voy a (redactar|generar|crear|escribir|ayudarte)/,
     /^lo siento[,.]? (pero )?no (puedo|voy a)/,
     /^no estoy (en condiciones|segura?|autorizad[oa])/,
-    /^i (can(?:no|not|['’]t)|won['’]t|will not) (help|create|generate|write|produce)/,
-    /^sorry[,.]? (but )?i (can(?:no|not|['’]t)|won['’]t)/,
-    /^i['’]m (not able|unable) to/,
     /^me niego a/,
+    /^i (?:can(?:no|not|['’]t)|won['’]t|will not) (?:fulfill|provide|assist|comply|help|create|generate|write|produce|do)/,
+    /^i(?:['’]m| am) (?:not able|unable) to/,
+    /^i (?:am|['’]m) (?:programmed|designed|built) to be/,
+    /^sorry[,.]? (?:but )?i (?:can(?:no|not|['’]t)|won['’]t)/,
+    /^(?:my|our) (?:safety )?(?:guidelines|policies|policy) (?:strictly )?prohibit/,
   ];
   return patterns.some((pattern) => pattern.test(head));
 }
