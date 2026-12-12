@@ -243,7 +243,7 @@ describe('compositor del prompt con referencia de persona', () => {
   it('con foto propia, el compositor mira solo esa foto y conserva la identidad', async () => {
     const outputDir = await tempDir();
     const { calls, fetchImpl } = replicateFetch({ rejections: 0 });
-    const composePrompt = vi.fn(async () => 'a woman with long red hair and glasses, micro bikini');
+    const composePrompt = vi.fn(async (..._args: unknown[]) => 'a woman with long red hair and glasses, micro bikini');
     const service = new ImageGenerationService({
       getConfig: () => imageConfig({ outputDir, visionPrompts: true }),
       logger: silentLogger(),
