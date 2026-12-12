@@ -58,6 +58,9 @@ entre 2026-12-05 y 2026-12-09.
 - Se quitó el comando `advanced` y sus modos `nsfw`/`sfw`/`pose`. Los dibujos
   son solo del owner; ya no hay ajuste para habilitar a admins o miembros ni
   tope diario por persona.
+- El aviso automático de un dibujo entregado no narra filtros, fallos ni
+  reintentos anteriores; si el modelo se engancha al historial, se usa un pie
+  neutro.
 - Con una foto de la persona, el compositor de prompt mira solo esa foto y pide
   conservar su apariencia; antes podía describir al personaje del panel y
   dibujar a otra persona con otro color de pelo.
