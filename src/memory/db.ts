@@ -822,6 +822,32 @@ const MIGRATIONS: Migration[] = [
     },
   },
   {
+    version: 23,
+    name: 'hilos_mentales',
+    up: (db) => {
+      // Cosas que Neisa quiere retomar por su cuenta: preguntar cómo le fue a
+      // alguien, contar algo que le quedó pendiente. No son recordatorios del
+      // usuario: son intenciones suyas con destinatario y fecha.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS open_threads (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL,
+          user_id TEXT,
+          channel_id TEXT,
+          text TEXT NOT NULL,
+          due_at INTEGER,
+          status TEXT NOT NULL DEFAULT 'open',
+          created_at INTEGER NOT NULL,
+          closed_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_open_threads_due
+          ON open_threads(status, due_at);
+        CREATE INDEX IF NOT EXISTS idx_open_threads_guild
+          ON open_threads(guild_id, status);
+      `);
+    },
+  },
+  {
     version: 22,
     name: 'base_de_conocimiento',
     up: (db) => {

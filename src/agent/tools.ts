@@ -971,6 +971,37 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     }),
   },
   {
+    name: 'note_thread',
+    description:
+      'Apunta algo que quieres retomar tú más adelante: preguntarle a alguien cómo le fue, contarle algo que te quedó pendiente. No es un recordatorio del usuario: es una intención tuya.',
+    reply: true,
+    parameters: object(
+      {
+        text: string('Qué quieres retomar, en una frase.'),
+        userId: string('A quién va dirigido (ID), si es a alguien concreto.'),
+        dueInHours: number('Dentro de cuántas horas te apetece retomarlo (por defecto 20).'),
+      },
+      ['text'],
+    ),
+  },
+  {
+    name: 'list_threads',
+    description:
+      'Ver los hilos que dejaste abiertos para retomar. Úsalo al empezar el día o cuando tengas un hueco, y retoma uno si toca.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      userId: string('Filtrar por persona (ID).'),
+      status: { type: 'string', enum: ['open', 'closed'], description: 'Abiertos por defecto.' },
+    }),
+  },
+  {
+    name: 'close_thread',
+    description: 'Cerrar un hilo que ya retomaste o que dejó de tener sentido.',
+    reply: true,
+    parameters: object({ id: string('ID del hilo.') }, ['id']),
+  },
+  {
     name: 'my_drawings',
     description:
       'Consultar los dibujos que has hecho: sus ids, la petición, el modelo y la fecha. Úsala cuando te pregunten por tus dibujos o para reenviar uno con send_image.',

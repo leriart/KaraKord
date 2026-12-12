@@ -2997,6 +2997,40 @@ export class AgentService implements AgentToolPort {
           ? { kind: 'write', sent: false, ok: true, result: { changed: kind, source: 'externo' } }
           : { kind: 'write', sent: false, ok: false, error: outcome.error ?? 'no se pudo cambiar' };
       }
+      case 'note_thread': {
+        if (!event.guildId) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo dentro de un servidor' };
+        }
+        const text = stringArg(args.text);
+        if (!text) return { kind: 'write', sent: false, ok: false, error: 'falta el texto' };
+        const hours = Number(args.dueInHours);
+        const dueAt =
+          Number.isFinite(hours) && hours > 0
+            ? Date.now() + Math.min(24 * 60, hours) * 3_600_000
+            : Date.now() + 20 * 3_600_000;
+        const thread = this.deps.memory.addThread({
+          guildId: event.guildId,
+          text,
+          dueAt,
+          ...(stringArg(args.userId) ? { userId: stringArg(args.userId) as string } : {}),
+          ...(event.channelId ? { channelId: event.channelId } : {}),
+        });
+        return { kind: 'write', sent: false, ok: true, result: { id: thread.id, dueAt } };
+      }
+      case 'list_threads': {
+        if (!event.guildId) return { kind: 'read', value: { threads: [] } };
+        const threads = this.deps.memory.listThreads({
+          guildId: event.guildId,
+          ...(stringArg(args.userId) ? { userId: stringArg(args.userId) as string } : {}),
+          status: args.status === 'closed' ? 'closed' : 'open',
+        });
+        return { kind: 'read', value: { threads } };
+      }
+      case 'close_thread': {
+        const id = stringArg(args.id);
+        if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta el id' };
+        return { kind: 'write', sent: false, ok: this.deps.memory.closeThread(id) };
+      }
       case 'set_nickname': {
         if (!event.guildId) {
           return { kind: 'write', sent: false, ok: false, error: 'solo dentro de un servidor' };

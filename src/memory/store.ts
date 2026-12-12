@@ -157,6 +157,30 @@ export interface RecallHit {
   createdAt: number;
 }
 
+export interface OpenThread {
+  id: string;
+  guildId: string;
+  userId?: string;
+  channelId?: string;
+  text: string;
+  dueAt?: number;
+  status: 'open' | 'closed';
+  createdAt: number;
+}
+
+function mapThread(row: Record<string, unknown>): OpenThread {
+  return {
+    id: String(row.id),
+    guildId: String(row.guild_id),
+    ...(row.user_id ? { userId: String(row.user_id) } : {}),
+    ...(row.channel_id ? { channelId: String(row.channel_id) } : {}),
+    text: String(row.text),
+    ...(row.due_at ? { dueAt: Number(row.due_at) } : {}),
+    status: row.status === 'closed' ? 'closed' : 'open',
+    createdAt: Number(row.created_at),
+  };
+}
+
 export interface BotMood {
   valence: number;
   energy: number;
@@ -739,6 +763,85 @@ export class MemoryStore {
   }
 
   // --------------------------------------------------------------- messages
+
+  /** Hilos que Neisa quiere retomar por su cuenta. */
+  addThread(input: {
+    guildId: string;
+    text: string;
+    userId?: string;
+    channelId?: string;
+    dueAt?: number;
+  }): OpenThread {
+    const thread: OpenThread = {
+      id: newId('thread'),
+      guildId: input.guildId,
+      ...(input.userId ? { userId: input.userId } : {}),
+      ...(input.channelId ? { channelId: input.channelId } : {}),
+      text: input.text.slice(0, 500),
+      ...(input.dueAt ? { dueAt: input.dueAt } : {}),
+      status: 'open',
+      createdAt: Date.now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO open_threads(id, guild_id, user_id, channel_id, text, due_at, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`,
+      )
+      .run(
+        thread.id,
+        thread.guildId,
+        thread.userId ?? null,
+        thread.channelId ?? null,
+        thread.text,
+        thread.dueAt ?? null,
+        thread.createdAt,
+      );
+    return thread;
+  }
+
+  listThreads(options: {
+    guildId: string;
+    userId?: string;
+    status?: 'open' | 'closed';
+    limit?: number;
+  }): OpenThread[] {
+    const conditions = ['guild_id = ?', 'status = ?'];
+    const params: unknown[] = [options.guildId, options.status ?? 'open'];
+    if (options.userId) {
+      conditions.push('user_id = ?');
+      params.push(options.userId);
+    }
+    params.push(Math.max(1, Math.min(50, options.limit ?? 20)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM open_threads WHERE ${conditions.join(' AND ')}
+          ORDER BY COALESCE(due_at, created_at) ASC LIMIT ?`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map(mapThread);
+  }
+
+  /** Hilos ya vencidos, para que la iniciativa los retome. */
+  dueThreads(now = Date.now(), limit = 5): OpenThread[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM open_threads
+          WHERE status = 'open' AND due_at IS NOT NULL AND due_at <= ?
+          ORDER BY due_at ASC LIMIT ?`,
+      )
+      .all(now, Math.max(1, Math.min(20, limit))) as Array<Record<string, unknown>>;
+    return rows.map(mapThread);
+  }
+
+  closeThread(id: string): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE open_threads SET status = 'closed', closed_at = ?
+          WHERE id = ? AND status = 'open'`,
+      )
+      .run(Date.now(), id);
+    return result.changes > 0;
+  }
 
   recordMessage(input: MessageInput): boolean {
     const createdAt = input.createdAt ?? Date.now();

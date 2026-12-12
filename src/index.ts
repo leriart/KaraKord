@@ -1257,6 +1257,30 @@ async function main(): Promise<void> {
         logger.info(consolidated, 'Consolidación de memoria');
       },
     ),
+    // Hilos propios: si a Neisa le quedó algo pendiente con alguien, la
+    // iniciativa lo retoma cuando vence, sin que nadie se lo pida.
+    scheduleInterval(30 * 60_000, async () => {
+      try {
+        for (const thread of memory.dueThreads(Date.now(), 3)) {
+          memory.closeThread(thread.id);
+          if (!thread.channelId) continue;
+          jobs.add({
+            type: 'agent.intent',
+            runAt: Date.now() + 1_000,
+            payload: {
+              guildId: thread.guildId,
+              channelId: thread.channelId,
+              ...(thread.userId ? { userId: thread.userId } : {}),
+              goal: `Tienes un hilo pendiente que apuntaste tú: "${thread.text}". Si es buen momento, retómalo con naturalidad; si no viene al caso, no fuerces nada.`,
+              reason: 'hilo pendiente',
+            },
+            key: `thread:${thread.id}`,
+          });
+        }
+      } catch (error) {
+        logger.debug({ err: error }, 'Fallo al retomar hilos pendientes');
+      }
+    }),
     // Resumen rodante: mantiene fresco el contexto de los canales con actividad
     // sin esperar al resumen diario, para no perder nada de lo hablado.
     scheduleInterval(15 * 60_000, async () => {
