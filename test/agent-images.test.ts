@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { AgentService } from '../src/agent/service.js';
+import { AgentService, planAsksQuestion } from '../src/agent/service.js';
 import type { ImageGenerationService, ImageJob } from '../src/actions/imageGeneration.js';
 import { CostService } from '../src/observability/cost.js';
 import { Metrics } from '../src/observability/metrics.js';
@@ -282,6 +282,43 @@ describe('encargo de dibujos idempotente por mensaje', () => {
     expect(second.kind).toBe('read');
     expect(jobs.size).toBe(1);
     expect(String(second.kind === 'read' ? second.value.note : '')).toMatch(/ya estaba encargado/);
+  });
+
+  it('si acaba de preguntar algo, espera la respuesta antes de dibujar', async () => {
+    const { agent, jobs, memory } = build();
+    memory.recordMessage({
+      id: 'msg-pregunta',
+      channelId: CHANNEL,
+      guildId: GUILD,
+      userId: OWNER,
+      authorName: 'Neisa',
+      role: 'assistant',
+      content: '¿La emperatriz es la del espejo o la de afuera?',
+    });
+    const result = await agent.executeTool('draw_image', { prompt: 'las dos versiones' }, event);
+    expect(result.kind).toBe('write');
+    if (result.kind === 'write') {
+      expect((result as { blocked?: boolean }).blocked).toBe(true);
+      expect(String(result.error)).toMatch(/espera la respuesta/i);
+    }
+    expect(jobs.size).toBe(0);
+  });
+
+  it('reconoce un plan que pregunta y otro que solo encarga', () => {
+    expect(
+      planAsksQuestion([
+        { tool: 'send_message', args: { text: '¿cuál de las dos?' } },
+        { tool: 'draw_image', args: { prompt: 'algo' } },
+      ]),
+    ).toBe(true);
+    expect(
+      planAsksQuestion([
+        { tool: 'send_message', args: { text: 'va, ahorita te la mando' } },
+        { tool: 'draw_image', args: { prompt: 'algo' } },
+      ]),
+    ).toBe(false);
+    // El dibujo solo no es una pregunta.
+    expect(planAsksQuestion([{ tool: 'draw_image', args: { prompt: 'un gato' } }])).toBe(false);
   });
 
   it('no dibuja un «lo mismo de antes» sin referencia ni ficha: pregunta antes', async () => {

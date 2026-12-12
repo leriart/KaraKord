@@ -911,6 +911,12 @@ export class AgentService implements AgentToolPort {
         typing?.begin();
         messages.push({ role: 'assistant', content: reply.text, toolCalls: callsToRun });
         let wroteThisStep = false;
+        const questionInPlan = planAsksQuestion(
+          callsToRun.map((call) => ({
+            tool: call.name,
+            args: parseToolArguments(call.arguments) ?? {},
+          })),
+        );
         for (const call of callsToRun) {
           if (signal?.aborted) {
             return { planned, executed, sent, skipped: 'turno cancelado' };
@@ -930,6 +936,20 @@ export class AgentService implements AgentToolPort {
               toolCallId: call.id,
               name: call.name,
               content: JSON.stringify({ error: 'límite de mensajes por turno alcanzado' }),
+            });
+            continue;
+          }
+          if (call.name === 'draw_image' && questionInPlan) {
+            messages.push({
+              role: 'tool',
+              toolCallId: call.id,
+              name: call.name,
+              content: JSON.stringify({
+                ok: false,
+                blocked: true,
+                error:
+                  'estás preguntando algo en este mismo turno: espera la respuesta antes de encargar el dibujo',
+              }),
             });
             continue;
           }
@@ -993,6 +1013,7 @@ export class AgentService implements AgentToolPort {
       typing?.begin();
       const readResults: Array<Record<string, unknown>> = [];
       let wroteThisStep = false;
+      const questionInPlan = planAsksQuestion(plan.actions);
       for (const action of plan.actions.slice(0, MAX_ACTIONS_PER_PLAN)) {
         if (signal?.aborted) {
           return { planned, executed, sent, skipped: 'turno cancelado' };
@@ -1002,6 +1023,16 @@ export class AgentService implements AgentToolPort {
           continue;
         }
         if (writes >= settings.agent.maxMessagesPerRun) break;
+        if (action.tool === 'draw_image' && questionInPlan) {
+          readResults.push({
+            tool: action.tool,
+            ok: false,
+            blocked: true,
+            error:
+              'estás preguntando algo en este mismo turno: espera la respuesta antes de encargar el dibujo',
+          });
+          continue;
+        }
         let result: InternalOutcome;
         try {
           result = await this.runToolAction(action, event, settings, now);
@@ -4535,6 +4566,17 @@ export class AgentService implements AgentToolPort {
           const limitError = await this.drawDailyLimit(event, settings);
           if (limitError) return { kind: 'read', value: { error: limitError } };
         }
+        // Si acaba de preguntar algo, no encarga: primero escucha la respuesta.
+        if (this.awaitsAnswer(event)) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            blocked: true,
+            error:
+              'preguntaste algo y todavía no te responden: espera la respuesta antes de dibujar',
+          };
+        }
         // Referencias: el mensaje indicado o, si no, las imágenes del mensaje
         // que pide el dibujo y del mensaje al que responde.
         let referenceUrls: string[] | undefined;
@@ -6845,6 +6887,15 @@ export class AgentService implements AgentToolPort {
   }
 
 
+
+  /** ¿Su último mensaje dejó una pregunta sin responder? */
+  private awaitsAnswer(event: AgentEvent): boolean {
+    if (!event.channelId) return false;
+    const recent = this.deps.memory.recentMessages(event.channelId, 3);
+    const last = recent.at(-1);
+    return Boolean(last && last.role === 'assistant' && /[?¿]/.test(last.content));
+  }
+
   /** Los personajes se guardan por servidor o por MD: lo privado no se mezcla. */
   private characterScope(event: AgentEvent): string {
     return event.guildId ? `guild:${event.guildId}` : `dm:${event.userId ?? 'owner'}`;
@@ -7501,6 +7552,35 @@ export class AgentService implements AgentToolPort {
       quiet.timezone,
     );
   }
+}
+
+
+/** Herramientas que mandan texto y pueden llevar una pregunta. */
+const TEXT_SEND_TOOLS = new Set([
+  'send_message',
+  'send_consecutive',
+  'send_followup',
+  'send_after',
+  'reply_message',
+  'send_voice_note',
+]);
+
+/**
+ * ¿El plan pregunta algo? Si es así, el dibujo espera: primero se pregunta y
+ * se espera la respuesta. Antes preguntaba y encargaba el dibujo en el mismo
+ * turno, y la persona recibía algo que no había confirmado.
+ */
+export function planAsksQuestion(
+  actions: Array<{ tool: string; args: Record<string, unknown> }>,
+): boolean {
+  return actions.some((action) => {
+    if (!TEXT_SEND_TOOLS.has(action.tool)) return false;
+    const values = [
+      action.args.text,
+      ...(Array.isArray(action.args.texts) ? action.args.texts : []),
+    ];
+    return values.some((value) => typeof value === 'string' && /[?¿]/.test(value));
+  });
 }
 
 export function parseAgentPlan(text: string): AgentPlan | null {
