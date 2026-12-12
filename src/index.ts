@@ -207,6 +207,43 @@ async function main(): Promise<void> {
             return false;
           }
         },
+        verifyImage: async ({ request, image }) => {
+          try {
+            const reply = await nsfwScreenBrain.chat({
+              sessionKey: 'karakord:image-check',
+              messages: [
+                {
+                  role: 'user',
+                  content: 'revisa el dibujo',
+                  parts: [
+                    {
+                      type: 'text' as const,
+                      text:
+                        'Mira este dibujo. Debe cumplir este encargo: ' +
+                        request +
+                        '. Revisa sobre todo: cuántas personas hay, quién aparece, ' +
+                        'qué ropa llevan, la pose y la escena (por ejemplo, quién se ve en el espejo). ' +
+                        'Responde SOLO JSON: {"ok":true} si cumple, o ' +
+                        '{"ok":false,"problems":"qué está mal, en una frase"} si no.',
+                    },
+                    { type: 'image' as const, mimeType: image.mime, data: image.base64 },
+                  ],
+                },
+              ],
+              maxTokens: 160,
+              temperature: 0,
+              maxRetries: 0,
+              timeoutMs: 20_000,
+            });
+            const text = reply.text;
+            if (/"ok"\s*:\s*true/i.test(text)) return { ok: true };
+            const problems = /"problems"\s*:\s*"([^"]+)"/i.exec(text)?.[1];
+            if (problems) return { ok: false, problems };
+            return null;
+          } catch {
+            return null;
+          }
+        },
         isOwner: (userId) => settings.get().access.ownerUsers.includes(userId),
         composePrompt: (request, references, options) =>
           imageHooks.composePrompt

@@ -51,6 +51,8 @@ interface ImageRecord {
    */
   requestKey?: string;
   corrections: number;
+  /** Resultado de mirar el dibujo antes de entregarlo. */
+  verification?: { ok: boolean; problems?: string };
   createdAt: number;
   /** Cuándo se entregó y a dónde, para no volver a ofrecerlo. */
   deliveredAt?: number;
@@ -169,6 +171,15 @@ export interface ImageGenerationDeps {
   onBusyChange?: (busy: boolean, label?: string) => void;
   /** Se llama cuando un trabajo termina, con éxito o no. */
   onJobSettled?: (job: ImageJob) => void;
+  /**
+   * Revisa el dibujo ya generado contra lo que pidió la persona. Si no cumple,
+   * se reintenta una vez antes de entregarlo. Sin esto el dibujo salía mal y
+   * ella lo mandaba igual, sin mirarlo.
+   */
+  verifyImage?: (input: {
+    request: string;
+    image: { mime: string; base64: string };
+  }) => Promise<{ ok: boolean; problems?: string } | null>;
   /** Compone el prompt final mirando las referencias (modelo con visión). */
   composePrompt?: (
     request: string,
@@ -769,6 +780,41 @@ export class ImageGenerationService {
         run,
       });
     }
+    // Antes de darla por buena, se mira: si no coincide con el encargo, se
+    // reintenta una vez con el problema concreto. El adulto no se revisa con
+    // visión para no chocar con el filtro del modelo.
+    let verification: { ok: boolean; problems?: string } | null = null;
+    if (this.deps.verifyImage && !input.nsfw) {
+      const check = await this.deps
+        .verifyImage({
+          request: prompt,
+          image: { mime: rendered.data.contentType, base64: rendered.data.bytes.toString('base64') },
+        })
+        .catch(() => null);
+      verification = check;
+      if (check && !check.ok) {
+        this.deps.logger.warn(
+          { problems: check.problems, prompt: prompt.slice(0, 120) },
+          'El dibujo no coincide con el encargo; se reintenta',
+        );
+        const fixed = await run(
+          `${fullPrompt} Corrige esto del intento anterior: ${check.problems ?? 'no sigue el encargo'}`,
+          generationReferences,
+        ).catch(() => null);
+        if (fixed) {
+          rendered = fixed;
+          verification = await this.deps
+            .verifyImage({
+              request: prompt,
+              image: {
+                mime: fixed.data.contentType,
+                base64: fixed.data.bytes.toString('base64'),
+              },
+            })
+            .catch(() => null);
+        }
+      }
+    }
     const { data, model, providerId } = rendered;
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);
@@ -788,6 +834,7 @@ export class ImageGenerationService {
       ...(parent ? { parentId: parent.id } : {}),
       ...(input.requestKey ? { requestKey: input.requestKey } : {}),
       corrections,
+      ...(verification ? { verification } : {}),
       createdAt: this.now(),
     };
     // Se relee el estado dentro de la sección crítica: una entrega marcada

@@ -269,6 +269,34 @@ describe('compositor del prompt con referencia de persona', () => {
     expect(prompt).toContain('Indicación literal: la misma chica, ahora con un micro bikini');
   });
 
+  it('si el dibujo no cumple, lo reintenta una vez antes de darlo por bueno', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = replicateFetch({ rejections: 0 });
+    const verifyImage = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, problems: 'solo hay una persona; falta la emperatriz en el espejo' })
+      .mockResolvedValueOnce({ ok: true });
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: replicateTarget,
+      verifyImage,
+    });
+
+    const result = await service.generate({
+      prompt: 'la maid de espaldas frente al espejo y la emperatriz en el reflejo',
+      channelId: 'dm-1',
+      userId: 'u1',
+    });
+
+    expect(verifyImage).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveLength(2);
+    expect(String(inputOf(calls[1]).prompt ?? '')).toContain('Corrige esto');
+    expect(String(inputOf(calls[1]).prompt ?? '')).toContain('falta la emperatriz');
+    expect(result.id).toBeTruthy();
+  });
+
   it('sin foto propia, el compositor sigue usando las referencias de estilo', async () => {
     const seen: Array<{
       messages: Array<{
