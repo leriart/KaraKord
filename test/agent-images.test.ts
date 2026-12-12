@@ -148,6 +148,7 @@ function build(options: BuildOptions = {}) {
       channelId: string;
       userId: string;
       requestedBy?: string;
+      referenceUrls?: string[];
     }) => {
       if (input.requestKey) {
         const existing = requestKeys.get(input.requestKey);
@@ -161,6 +162,7 @@ function build(options: BuildOptions = {}) {
         ...(GUILD ? { guildId: GUILD } : {}),
         userId: input.userId,
         requestedBy: input.requestedBy ?? input.userId,
+        ...(input.referenceUrls ? { referenceUrls: input.referenceUrls } : {}),
         autoDeliver: false,
         createdAt: Date.now() - 1_000,
       };
@@ -191,7 +193,7 @@ function build(options: BuildOptions = {}) {
     },
     'test',
   );
-  return { agent, sent, image, brain, jobs };
+  return { agent, sent, image, brain, jobs, memory: env.memory };
 }
 
 const event = {
@@ -280,6 +282,35 @@ describe('encargo de dibujos idempotente por mensaje', () => {
     expect(second.kind).toBe('read');
     expect(jobs.size).toBe(1);
     expect(String(second.kind === 'read' ? second.value.note : '')).toMatch(/ya estaba encargado/);
+  });
+
+  it('no dibuja un «lo mismo de antes» sin referencia ni ficha: pregunta antes', async () => {
+    const { agent, jobs } = build();
+    const result = await agent.executeTool(
+      'draw_image',
+      { prompt: 'hazme lo mismo de antes' },
+      event,
+    );
+    expect(result.kind).toBe('write');
+    if (result.kind === 'write') {
+      expect((result as { blocked?: boolean }).blocked).toBe(true);
+      expect(String(result.error)).toMatch(/Pregúntale antes de dibujar/);
+    }
+    expect(jobs.size).toBe(0);
+  });
+
+  it('usa la ficha guardada del personaje y su referencia', async () => {
+    const { agent, jobs, memory } = build();
+    memory.saveCharacter({
+      scope: `guild:${GUILD}`,
+      name: 'Mili',
+      traits: 'rellenita, muslos gruesos, busto grande',
+      referenceUrl: 'https://cdn.example/mili.png',
+    });
+    await agent.executeTool('draw_image', { prompt: 'dibuja a Mili en la playa' }, event);
+    const job = [...jobs.values()][0];
+    expect(job?.prompt).toContain('muslos gruesos');
+    expect(job?.referenceUrls ?? []).toContain('https://cdn.example/mili.png');
   });
 
   it('variant en un pedido que no pide varias imágenes se ignora y no crea otro trabajo', async () => {

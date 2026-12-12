@@ -20,6 +20,8 @@ export interface ComposeImagePromptInput {
    * dibujo que se rehace), no solo una referencia de estilo.
    */
   subjectReference?: boolean;
+  /** Las referencias son solo estilo: no se copia el personaje que salga en ellas. */
+  styleOnly?: boolean;
 }
 
 const SYSTEM = `Eres director de arte de una ilustradora. Escribes el prompt técnico
@@ -34,6 +36,8 @@ Reglas:
 - Conserva literalmente los rasgos que pide la persona: color y forma del pelo, lentes,
   ropa, accesorios y edad. No los cambies, no los omitas y no los sustituyas por los
   de la referencia. Si pide pelo rosa y lentes, el prompt dice pelo rosa y lentes.
+- Si la petición es adulta, no añadas desnudos, pezones ni genitales que la indicación no pida;
+  si la ropa, la pose o el encuadre los tapan, no los describas ni los insinúes.
 - Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
 - Nada de explicaciones, etiquetas ni comillas: devuelve solo el prompt.`;
 
@@ -49,15 +53,32 @@ Reglas:
 - Redacta una sola frase en INGLÉS, entre 60 y 130 palabras: sujeto y cambio, encuadre,
   ropa, entorno, luz y estilo pictórico.
 - No cambies su identidad por otro personaje ni inventes rasgos que no se vean.
+- Si la petición es adulta, no añadas desnudos, pezones ni genitales que la indicación no pida;
+  si la ropa, la pose o el encuadre los tapan, no los describas ni los insinúes.
 - Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
 - Nada de explicaciones, etiquetas ni comillas: devuelve solo el prompt.`;
+
+
+const STYLE_ONLY_SYSTEM = `Eres director de arte de una ilustradora. Las imágenes son SOLO
+referencia de estilo, no de personaje.
+
+Reglas:
+- Toma de ellas únicamente la técnica, el tipo de trazo, la paleta, la iluminación y el
+  nivel de detalle. No describas ni copies a las personas que aparecen en ellas.
+- Redacta una sola frase en INGLÉS, entre 60 y 130 palabras, en orden: sujeto y acción,
+  encuadre, entorno, vestuario, luz, estilo pictórico.
+- Respeta literalmente lo que pide la persona: color de pelo, lentes, ropa, cuerpo y edad.
+- Si la petición describe un personaje, ese personaje manda sobre cualquier rasgo de la
+  referencia.
+- Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
+- Nada de explicaciones ni comillas: devuelve solo el prompt.`;
 
 /**
  * Genera el prompt de imagen con un modelo de visión (DeepSeek acepta imágenes).
  * Si falla, el llamador conserva el prompt original: nunca rompe el dibujo.
  */
 export async function composeImagePrompt(input: ComposeImagePromptInput): Promise<string | null> {
-  const { brain, logger, request, references, styleHint, subjectReference } = input;
+  const { brain, logger, request, references, styleHint, subjectReference, styleOnly } = input;
   if (references.length === 0) return null;
 
   try {
@@ -79,7 +100,14 @@ export async function composeImagePrompt(input: ComposeImagePromptInput): Promis
     }
 
     const messages: ChatMessage[] = [
-      { role: 'system', content: subjectReference ? SUBJECT_SYSTEM : SYSTEM },
+      {
+        role: 'system',
+        content: subjectReference
+          ? SUBJECT_SYSTEM
+          : styleOnly
+            ? STYLE_ONLY_SYSTEM
+            : SYSTEM,
+      },
       { role: 'user', content: request, parts },
     ];
 

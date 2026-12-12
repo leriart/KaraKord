@@ -190,6 +190,56 @@ export interface BotMood {
 
 export type MoodSignal = 'playful' | 'warm' | 'tense' | 'serious' | 'neutral';
 
+
+interface CharacterRow {
+  id: string;
+  scope: string;
+  name: string;
+  aliases: string;
+  traits: string;
+  reference_url: string | null;
+  created_by: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CharacterRecord {
+  id: string;
+  scope: string;
+  name: string;
+  aliases: string[];
+  traits: string;
+  referenceUrl?: string;
+  createdBy?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+function mapCharacter(row: CharacterRow): CharacterRecord {
+  let aliases: string[] = [];
+  try {
+    const parsed = JSON.parse(row.aliases) as unknown;
+    if (Array.isArray(parsed)) aliases = parsed.filter((item): item is string => typeof item === 'string');
+  } catch {
+    aliases = [];
+  }
+  return {
+    id: row.id,
+    scope: row.scope,
+    name: row.name,
+    aliases,
+    traits: row.traits,
+    ...(row.reference_url ? { referenceUrl: row.reference_url } : {}),
+    ...(row.created_by ? { createdBy: row.created_by } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]]/g, '\$&');
+}
+
 export interface GuildPersonaOverrides {
   name?: string;
   nickname?: string;
@@ -552,6 +602,83 @@ export class MemoryStore {
       )
       .run(guildId, next.valence, next.energy, next.irritation, now);
     return next;
+  }
+
+
+  // --------------------------------------------------------------- personajes
+
+  saveCharacter(input: {
+    scope: string;
+    name: string;
+    traits: string;
+    aliases?: string[];
+    referenceUrl?: string;
+    createdBy?: string;
+  }): CharacterRecord {
+    const now = Date.now();
+    const scope = input.scope.trim();
+    const name = input.name.trim().slice(0, 60);
+    const traits = input.traits.trim().slice(0, 1_200);
+    const aliases = (input.aliases ?? []).map((alias) => alias.trim()).filter(Boolean).slice(0, 8);
+    const row = this.db
+      .prepare('SELECT * FROM characters WHERE scope = ? AND name = ?')
+      .get(scope, name) as CharacterRow | undefined;
+    const id = row?.id ?? newId('char');
+    if (row) {
+      this.db
+        .prepare(
+          `UPDATE characters SET traits = ?, aliases = ?, reference_url = COALESCE(?, reference_url),
+             updated_at = ? WHERE id = ?`,
+        )
+        .run(traits, JSON.stringify(aliases), input.referenceUrl ?? null, now, id);
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO characters(id, scope, name, aliases, traits, reference_url, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          scope,
+          name,
+          JSON.stringify(aliases),
+          traits,
+          input.referenceUrl ?? null,
+          input.createdBy ?? null,
+          now,
+          now,
+        );
+    }
+    return this.getCharacter(scope, name) as CharacterRecord;
+  }
+
+  getCharacter(scope: string, name: string): CharacterRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM characters WHERE scope = ? AND name = ? COLLATE NOCASE')
+      .get(scope, name) as CharacterRow | undefined;
+    return row ? mapCharacter(row) : null;
+  }
+
+  listCharacters(scope: string): CharacterRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM characters WHERE scope = ? ORDER BY updated_at DESC')
+      .all(scope) as CharacterRow[];
+    return rows.map(mapCharacter);
+  }
+
+  /** Personajes nombrados en un texto (por nombre o alias). */
+  charactersInText(scope: string, text: string): CharacterRecord[] {
+    const folded = text.toLowerCase();
+    return this.listCharacters(scope).filter((character) => {
+      const names = [character.name, ...character.aliases];
+      return names.some((candidate) => {
+        const needle = candidate.toLowerCase().trim();
+        if (needle.length < 2) return false;
+        return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(needle)}([^\\p{L}\\p{N}]|$)`, 'u').test(
+          folded,
+        );
+      });
+    });
   }
 
   // ---------------------------------------------------------- guild personas

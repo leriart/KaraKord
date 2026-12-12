@@ -201,8 +201,9 @@ describe('referencias rechazadas por el proveedor', () => {
     const prompt = String(inputOf(calls[2]).prompt ?? '');
     expect(prompt).toContain('Apariencia y composición que hay que mantener');
     expect(prompt).toContain('adult woman with long red hair');
-    // El bloque NSFW es el que configura el owner: no se recorta ni se cambia.
-    expect(prompt).toContain('Contenido adulto explícito y sin censura.');
+    // El bloque adulto sigue ahí, pero ya no exige anatomía que la escena no pide.
+    expect(prompt).toContain('Contenido adulto sin censura');
+    expect(prompt).toContain('No añadas pezones ni genitales por defecto');
     expect(describeReferences).toHaveBeenCalledWith([USER_REFERENCE], {
       omitClothing: true,
       includeScene: true,
@@ -259,7 +260,7 @@ describe('compositor del prompt con referencia de persona', () => {
     expect(composePrompt).toHaveBeenCalledWith(
       'la misma chica, ahora con un micro bikini',
       [USER_REFERENCE],
-      { subjectReference: true },
+      { subjectReference: true, styleOnly: false },
     );
     const prompt = String(inputOf(calls[0]).prompt ?? '');
     expect(prompt).toContain('a woman with long red hair and glasses');

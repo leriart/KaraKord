@@ -835,7 +835,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'draw_image',
     description:
-      'Encargar un dibujo original en tu estilo. Se genera en segundo plano: devuelve un jobId al instante y NO esperes la imagen en este turno. Cualquier persona puede pedirlo: 2 al día por servidor y 1 por MD; el owner no tiene límite. Las imágenes adjuntas en el mensaje o en el citado se usan como referencia; si la referencia es explícita, niégate. El contenido adulto solo lo puede pedir el owner y solo escribiendo <<nsfw>> en el prompt. Los únicos límites son menores y falta de consentimiento. Cuando el dibujo esté listo se te avisará para entregarlo con send_image.',
+      'Encargar un dibujo original en tu estilo. Se genera en segundo plano: devuelve un jobId al instante y NO esperes la imagen en este turno. Cualquier persona puede pedirlo: 2 al día por servidor y 1 por MD; el owner no tiene límite. Las imágenes adjuntas en el mensaje o en el citado se usan como referencia; si la referencia es explícita, niégate. El contenido adulto solo lo puede pedir el owner y solo escribiendo <<nsfw>> en el prompt. Los únicos límites son menores y falta de consentimiento. Cuando el dibujo esté listo se te avisará para entregarlo con send_image. Antes de encargar, si te falta algún dato del plan (quién es, cómo es su cuerpo, qué pose, qué ropa, qué escena) pregúntalo y espera la respuesta: no dibujes a ciegas. Si el personaje ya tiene ficha guardada, su complexión se aplica sola. Si te dicen «lo mismo de antes» sin imagen ni ficha, pregunta a qué se refieren antes de encargar.',
     reply: true,
     parameters: object(
       {
@@ -847,6 +847,35 @@ export const AGENT_TOOLS: ToolDefinition[] = [
       },
       ['prompt'],
     ),
+  },
+  {
+    name: 'remember_character',
+    description:
+      'Guardar la ficha de un personaje que la gente usa en tus dibujos. En traits describe cómo es su cuerpo y su cara con palabras concretas: complexión (delgada, rellenita, gorda), muslos, cadera, busto, altura, color y forma del pelo, ojos, pecas, cicatrices y ropa habitual. Incluye lo que la persona te diga aunque no pida dibujo: mañana te lo puede pedir. Si te pasan una imagen de referencia, indícala en referenceMessageId o mándala en el mensaje actual; se guarda para reutilizarla. Si el personaje existe, se actualiza.',
+    reply: true,
+    parameters: object(
+      {
+        name: string('Nombre del personaje.'),
+        traits: string('Cómo es: cuerpo, complexión, cara, pelo, ropa. En una o dos frases concretas.'),
+        aliases: strings('Otros nombres con los que se le llama. Opcional.'),
+        referenceMessageId: string('Mensaje que tiene la imagen de referencia. Opcional.'),
+      },
+      ['name', 'traits'],
+    ),
+  },
+  {
+    name: 'recall_character',
+    description:
+      'Ver la ficha guardada de un personaje de dibujos, por nombre o alias. Úsalo antes de dibujar a alguien conocido para respetar su complexión y sus rasgos.',
+    reply: true,
+    parameters: object({ name: string('Nombre o alias del personaje.') }, ['name']),
+  },
+  {
+    name: 'list_characters',
+    description:
+      'Listar los personajes que tienes guardados en este servidor o en este MD. Sirve para saber a quién puedes dibujar sin preguntar otra vez.',
+    reply: true,
+    parameters: object({}),
   },
   {
     name: 'send_image',

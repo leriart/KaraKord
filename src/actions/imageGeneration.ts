@@ -152,6 +152,8 @@ export interface ImageJob {
   userId: string;
   requestedBy: string;
   autoDeliver: boolean;
+  /** Imágenes de referencia que se usarán al generar. */
+  referenceUrls?: string[];
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -171,7 +173,7 @@ export interface ImageGenerationDeps {
   composePrompt?: (
     request: string,
     references: Array<{ mime: string; base64: string }>,
-    options: { subjectReference: boolean },
+    options: { subjectReference: boolean; styleOnly?: boolean },
   ) => Promise<string | null>;
   /**
    * Describe la apariencia (y opcionalmente la pose) de las referencias que
@@ -645,6 +647,17 @@ export class ImageGenerationService {
     // El estilo viaja sobre todo en el prompt que escribe el compositor con
     // visión. Al generador se le mandan pocas imágenes para que no manden
     // ellas: con foto de la persona, solo esa; sin foto, dos de estilo.
+    // Muchas referencias saturan al modelo: a partir de cuatro se describen en
+    // texto y al generador solo se le manda una para el parecido.
+    let referenceDigest: string | null = null;
+    if (userReferences.length > 3 && this.deps.describeReferences) {
+      referenceDigest = await this.deps
+        .describeReferences(userReferences.slice(0, 6), {
+          omitClothing: false,
+          includeScene: false,
+        })
+        .catch(() => null);
+    }
     // Si piden a Neisa, su apariencia canónica va con la pose: la referencia
     // de pose sola borraba el pelo rosa y los lentes.
     const wantsCharacter = /\b(neisa|ti misma|tu estilo|mi estilo|tu personaje|de ti)\b/i.test(
@@ -655,7 +668,9 @@ export class ImageGenerationService {
           wantsCharacter && pool[0] ? [pool[0], userReferences[0]!] : userReferences.slice(0, 1),
           2,
         )
-      : references.slice(0, 2);
+      : referenceDigest
+        ? userReferences.slice(0, 1)
+        : references.slice(0, 2);
     this.deps.logger.info(
       {
         sent: sent.length,
@@ -681,6 +696,9 @@ export class ImageGenerationService {
     if (config.visionPrompts && this.deps.composePrompt && composerReferences.length > 0) {
       const composed = await this.deps.composePrompt(prompt, composerReferences, {
         subjectReference: hasSubjectPhoto,
+        // Sin foto de la persona, las referencias son solo estilo: no se copia
+        // el personaje que salga en ellas.
+        styleOnly: !hasSubjectPhoto,
       });
       // Un modelo de visión puede negarse a reescribir la petición y devolver
       // su negativa como texto. Eso no es un prompt de dibujo: si se manda,
@@ -693,6 +711,9 @@ export class ImageGenerationService {
           'El compositor de prompt se negó; se usa la petición original',
         );
       }
+    }
+    if (referenceDigest) {
+      finalPrompt = `${finalPrompt}. Referencias descritas: ${referenceDigest}`.slice(0, 2_400);
     }
     const fullPrompt = this.buildPrompt(
       finalPrompt,
@@ -1193,7 +1214,7 @@ export class ImageGenerationService {
   /**
    * Construye el prompt final.
    * Cuando `nsfw === true` se fuerza una descripción muy explícita de anatomía
-   * (genitales, pezones, detalles sexuales) para que el modelo no los suavice.
+   * sin forzar desnudos que la escena no pide.
    */
   private buildPrompt(
     prompt: string,
@@ -1225,14 +1246,18 @@ export class ImageGenerationService {
     }
 
     if (nsfw) {
-      // Instrucciones fuertes y específicas para que salgan genitales y pezones
+      // Adulto permitido, pero sin forzar desnudos que la escena no pide: la
+      // anatomía aparece solo si la pose, el encuadre o la indicación la dejan
+      // ver. Antes se pedían pezones y genitales «sí o sí» y salían donde no
+      // tocaba, incluso con ropa o con la referencia tapada.
       base.push(
-        'Contenido adulto explícito y sin censura. Muestra anatomía completa y detallada: ' +
-          'pezones visibles y definidos, areolas, pechos naturales, genitales masculinos o femeninos claramente visibles y bien detallados ' +
-          '(pene, testículos, vulva, labios, clítoris según corresponda), vello púbico si es coherente con el personaje, ' +
-          'pliegues de la piel, textura realista de la carne y expresiones sexuales. ' +
-          'No suavices, no tapees, no uses brillos abstractos ni poses que oculten. ' +
-          'Anatomía correcta y explícita, uncensored, highly detailed genitals and nipples.',
+        'Contenido adulto sin censura, anatomía natural y coherente con la escena. ' +
+          'Muestra solo lo que la pose, el encuadre y la ropa dejan ver: si algo tapa la anatomía, ' +
+          'no la inventes, no la destapes ni la insinúes con transparencias. ' +
+          'No añadas pezones ni genitales por defecto; aparecen únicamente cuando la indicación los pide ' +
+          'o cuando la anatomía visible los muestra de forma natural. ' +
+          'Respeta la ropa, el cuerpo y los rasgos de la referencia tal como están. ' +
+          'Anatomía correcta, uncensored de forma natural: no forced nudity, no extra anatomy.',
       );
     }
 

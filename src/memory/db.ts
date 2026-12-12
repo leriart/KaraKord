@@ -822,6 +822,30 @@ const MIGRATIONS: Migration[] = [
     },
   },
   {
+    version: 25,
+    name: 'personajes_de_referencia',
+    up: (db) => {
+      // Ficha de personajes que la gente usa para sus dibujos: cómo es su
+      // cuerpo, su cara, su ropa. Se guarda por servidor o por MD (scope) para
+      // que una referencia privada no se cuele en otro sitio.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS characters (
+          id TEXT PRIMARY KEY,
+          scope TEXT NOT NULL,
+          name TEXT NOT NULL,
+          aliases TEXT NOT NULL DEFAULT '[]',
+          traits TEXT NOT NULL,
+          reference_url TEXT,
+          created_by TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_characters_scope_name
+          ON characters(scope, name);
+      `);
+    },
+  },
+  {
     version: 24,
     name: 'hechos_archivados',
     up: (db) => {

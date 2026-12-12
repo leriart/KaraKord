@@ -4410,6 +4410,81 @@ export class AgentService implements AgentToolPort {
         );
         return { kind: 'write', sent: true, ok: true, result: { threadId: thread.id } };
       }
+      case 'remember_character': {
+        const name = stringArg(args.name);
+        const traits = stringArg(args.traits);
+        if (!name || !traits) {
+          return { kind: 'write', sent: false, ok: false, error: 'necesito name y traits' };
+        }
+        const scope = this.characterScope(event);
+        let referenceUrl: string | undefined;
+        const refId = stringArg(args.referenceMessageId) ?? event.messageId;
+        if (refId) {
+          const channel = await this.resolveTextChannel(event.channelId, event);
+          const message = await channel?.messages
+            ?.fetch(refId)
+            .catch(() => null);
+          referenceUrl = message
+            ? [...(message.attachments?.values() ?? [])]
+                .filter((file) => isPossibleImageAttachment(file.contentType))
+                .map((file) => file.url)[0]
+            : undefined;
+        }
+        const aliases = Array.isArray(args.aliases)
+          ? args.aliases.filter((item): item is string => typeof item === 'string')
+          : typeof args.aliases === 'string'
+            ? args.aliases.split(',').map((item) => item.trim())
+            : [];
+        const character = this.deps.memory.saveCharacter({
+          scope,
+          name,
+          traits,
+          aliases,
+          ...(referenceUrl ? { referenceUrl } : {}),
+          ...(event.userId ? { createdBy: event.userId } : {}),
+        });
+        return {
+          kind: 'write',
+          sent: false,
+          ok: true,
+          result: {
+            id: character.id,
+            name: character.name,
+            hasReference: Boolean(character.referenceUrl),
+          },
+        };
+      }
+      case 'recall_character': {
+        const name = stringArg(args.name);
+        if (!name) return { kind: 'read', value: { error: 'falta el nombre' } };
+        const character = this.deps.memory.getCharacter(this.characterScope(event), name);
+        if (!character) {
+          return { kind: 'read', value: { error: `no tengo ficha de «${name}»; pregúntale cómo es` } };
+        }
+        return {
+          kind: 'read',
+          value: {
+            name: character.name,
+            aliases: character.aliases,
+            traits: character.traits,
+            hasReference: Boolean(character.referenceUrl),
+            updatedAt: character.updatedAt,
+          },
+        };
+      }
+      case 'list_characters': {
+        const list = this.deps.memory.listCharacters(this.characterScope(event));
+        return {
+          kind: 'read',
+          value: {
+            characters: list.map((character) => ({
+              name: character.name,
+              traits: character.traits.slice(0, 120),
+              hasReference: Boolean(character.referenceUrl),
+            })),
+          },
+        };
+      }
       case 'draw_image': {
         if (!this.deps.image) {
           return { kind: 'read', value: { error: 'no puedo dibujar ahora' } };
@@ -4501,6 +4576,38 @@ export class AgentService implements AgentToolPort {
         // toma por su cuenta la última imagen del canal ni el dibujo anterior:
         // eso hacía que un encargo nuevo saliera encadenado a otro sin pedirlo.
         const correctionOf = stringArg(args.correctionOf);
+        // Fichas de personajes: si el encargo nombra a alguien que ya tienes
+        // guardado, su complexión y sus rasgos viajan en el prompt, y su
+        // imagen de referencia se usa sin que la vuelvan a mandar.
+        const scope = this.characterScope(event);
+        const knownCharacters = this.deps.memory.charactersInText(scope, prompt);
+        if (knownCharacters.length > 0) {
+          const sheets = knownCharacters
+            .map((character) => `${character.name}: ${character.traits}`)
+            .join(' · ');
+          prompt = `${prompt}. Personajes ya conocidos; respeta su cuerpo, su complexión y sus rasgos: ${sheets}`;
+          const storedRefs = knownCharacters
+            .map((character) => character.referenceUrl)
+            .filter((url): url is string => Boolean(url));
+          if (storedRefs.length > 0) {
+            referenceUrls = [...(referenceUrls ?? []), ...storedRefs].slice(0, 4);
+          }
+        }
+        // Sin referencias ni ficha, un «lo mismo de antes» no es un encargo:
+        // primero se pregunta. Dibujar a ciegas gasta el turno y queda mal.
+        const vague = /(lo mismo|el mismo dibujo|como antes|como el de ayer|la misma de ayer|igual que antes|eso mismo)/iu.test(
+          prompt,
+        );
+        if (vague && !referenceUrls?.length && knownCharacters.length === 0 && !correctionOf) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            blocked: true,
+            error:
+              'no sabes a qué se refiere: no hay imagen ni ficha de ese personaje. Pregúntale antes de dibujar (quién, cómo es, qué pose) y no encargues nada todavía.',
+          };
+        }
         // Un mismo mensaje del usuario es un solo encargo, aunque lo llame la
         // respuesta y luego el turno after_reply. La `variant` del modelo solo
         // crea claves separadas si el propio mensaje pide varios dibujos
@@ -6735,6 +6842,12 @@ export class AgentService implements AgentToolPort {
       this.deps.logger.debug({ err: error, imageId }, 'No se pudo comprobar la entrega previa');
       return false;
     }
+  }
+
+
+  /** Los personajes se guardan por servidor o por MD: lo privado no se mezcla. */
+  private characterScope(event: AgentEvent): string {
+    return event.guildId ? `guild:${event.guildId}` : `dm:${event.userId ?? 'owner'}`;
   }
 
   private cleanTextForSend(event: AgentEvent, text: string, tool: string): string {

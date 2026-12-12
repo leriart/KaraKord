@@ -157,7 +157,7 @@ async function main(): Promise<void> {
     composePrompt?: (
       request: string,
       references: Array<{ mime: string; base64: string }>,
-      options: { subjectReference: boolean },
+      options: { subjectReference: boolean; styleOnly?: boolean },
     ) => Promise<string | null>;
     describeReferences?: (
       references: Array<{ mime: string; base64: string }>,
@@ -1066,6 +1066,7 @@ async function main(): Promise<void> {
       references,
       styleHint: config.image.stylePrompt,
       subjectReference: options.subjectReference,
+      styleOnly: options.styleOnly,
     });
   // Solo se usa si el proveedor rechaza la foto de la persona: la describe y
   // el dibujo se rehace solo con texto, conservando su apariencia y su pose.
