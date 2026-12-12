@@ -2930,6 +2930,33 @@ export class AgentService implements AgentToolPort {
           ? { kind: 'write', sent: false, ok: true, result: { changed: kind, source: 'externo' } }
           : { kind: 'write', sent: false, ok: false, error: outcome.error ?? 'no se pudo cambiar' };
       }
+      case 'set_nickname': {
+        if (!event.guildId) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo dentro de un servidor' };
+        }
+        const guild = this.deps.client.guilds.cache.get(event.guildId);
+        const me = guild?.members.me;
+        if (!me) {
+          return { kind: 'write', sent: false, ok: false, error: 'no encuentro mi miembro' };
+        }
+        const nickname = (stringArg(args.nickname) ?? '').trim().slice(0, 32);
+        try {
+          await me.setNickname(nickname || null);
+          return {
+            kind: 'write',
+            sent: false,
+            ok: true,
+            result: { nickname: nickname || null },
+          };
+        } catch (error) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: `no pude cambiar el apodo: ${error instanceof Error ? error.message : 'error'}`,
+          };
+        }
+      }
       case 'set_energy': {
         if (!this.deps.humanState) {
           return { kind: 'write', sent: false, ok: false, error: 'estado humano no configurado' };

@@ -937,6 +937,15 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'set_nickname',
+    description:
+      'Cambiar tu apodo en el servidor, el nombre que se ve junto a tus mensajes. Vacío para volver al nombre por defecto. Úsalo solo si te apetece o te lo piden.',
+    reply: true,
+    parameters: object({
+      nickname: string('Nuevo apodo (máximo 32 caracteres). Vacío para quitarlo.'),
+    }),
+  },
+  {
     name: 'my_drawings',
     description:
       'Consultar los dibujos que has hecho: sus ids, la petición, el modelo y la fecha. Úsala cuando te pregunten por tus dibujos o para reenviar uno con send_image.',
