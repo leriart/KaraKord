@@ -217,7 +217,10 @@ export function planSegments(
     units.length > 1 &&
     clean.length >= MIN_BURST_CHARS &&
     burstChance > 0;
-  const burst = canBurst && nextRandom(rng) < burstChance;
+  // Una respuesta larga se manda en varios mensajes: es como habla una
+  // persona, no un bloque de texto. El resto de veces, ráfaga solo por azar.
+  const longReply = clean.length >= 420;
+  const burst = longReply || (canBurst && nextRandom(rng) < burstChance);
 
   if (!burst) {
     return buildSegmentPlan(fitForDiscord(clean, maxSegments), config, false, rng);
@@ -243,6 +246,17 @@ export function planSegments(
 
   const texts = (first ? [first, ...groups] : groups).slice(0, maxSegments);
   if (texts.length <= 1) {
+    // Respuesta larga sin unidades claras: se parte por longitud para que no
+    // salga como un bloque único.
+    if (longReply) {
+      const parts = splitMessage(
+        clean,
+        Math.max(200, Math.ceil(clean.length / Math.min(3, maxSegments))),
+      );
+      if (parts.length > 1) {
+        return buildSegmentPlan(parts.slice(0, maxSegments), config, true, rng);
+      }
+    }
     return buildSegmentPlan(fitForDiscord(clean, maxSegments), config, false, rng);
   }
 

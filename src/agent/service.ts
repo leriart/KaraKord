@@ -684,7 +684,6 @@ export class AgentService implements AgentToolPort {
         ? (this.deps.client?.channels?.cache?.get?.(event.channelId) ?? null)
         : null;
       const typing = startTyping(channel as { sendTyping?: () => Promise<unknown> } | null);
-      const filler = this.scheduleTextFiller(channel);
       try {
       // En pausa global el agente no actúa por su cuenta ni tras una respuesta.
       if (this.deps.settings.get().behavior.paused) {
@@ -708,7 +707,6 @@ export class AgentService implements AgentToolPort {
       }
       } finally {
         typing.stop();
-        filler.cancel();
       }
     });
   }
@@ -734,25 +732,6 @@ export class AgentService implements AgentToolPort {
     return isDm
       ? `límite de ${limit} dibujos por MD al día; mañana te hago más`
       : `límite de ${limit} dibujos al día en este servidor; mañana te hago más`;
-  }
-
-  /** Muletilla corta si el turno tarda; se cancela al llegar la respuesta. */
-  private scheduleTextFiller(channel: unknown): { cancel: () => void } {
-    // En tests los timers se aceleran y la muletilla se colaría en el turno.
-    if (process.env.VITEST) return { cancel: () => undefined };
-    const target = channel as { send?: (payload: unknown) => Promise<unknown> } | null;
-    if (!target || typeof target.send !== 'function') return { cancel: () => undefined };
-    const timer = setTimeout(
-      () => {
-        if (Math.random() > 0.7) return;
-        void target
-          .send?.({ content: pickTextFiller(), allowedMentions: { parse: [] } })
-          .catch(() => undefined);
-      },
-      8_000 + Math.random() * 4_000,
-    );
-    timer.unref?.();
-    return { cancel: () => clearTimeout(timer) };
   }
 
   /** Ejecuta una herramienta desde el bucle de respuesta. */

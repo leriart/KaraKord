@@ -438,3 +438,14 @@ describe('planificación del turno', () => {
     expect(plan.reason).toContain('ritmo desactivado');
   });
 });
+
+describe('respuestas largas', () => {
+  it('se parten en varios mensajes aunque la rafaga sea por azar', () => {
+    const text =
+      'Primer parrafo con bastante contenido para que la respuesta sea larga y natural de leer. '.repeat(4) +
+      '\n\n' +
+      'Segundo parrafo con mas contenido y una idea distinta que merece su propio mensaje.';
+    const plan = planSegments(text, timing({ burstChance: 0 }));
+    expect(plan.segments.length).toBeGreaterThanOrEqual(2);
+  });
+});

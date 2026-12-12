@@ -21,7 +21,6 @@ import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import type { HumanStateService } from '../human/state.js';
 import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate } from '../util/text.js';
 import { humanizeReplyText, stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
-import { pickTextFiller } from '../human/textFillers.js';
 import { maybeTypo } from '../util/text.js';
 import { parseTextualToolCalls } from './toolDirectives.js';
 import { safeTimezone } from '../util/ids.js';
@@ -228,38 +227,11 @@ export class ResponseService {
     options: ResponseOptions = {},
   ): Promise<ResponseOutcome> {
     const typing = startTyping(message.channel as { sendTyping?: () => Promise<unknown> });
-    // Si el turno tarda, una muletilla corta cubre el silencio. Se cancela en
-    // cuanto hay respuesta; no es una frase hecha ni un mensaje de relleno.
-    const filler = this.scheduleTextFiller(message);
     try {
       return await this.respondInner(message, verdict, options);
     } finally {
       typing.stop();
-      filler.cancel();
     }
-  }
-
-  /** Muletilla corta si el turno tarda; se cancela al llegar la respuesta. */
-  private scheduleTextFiller(message: Message): { cancel: () => void } {
-    // En tests los timers se aceleran y la muletilla se colaría en el turno.
-    if (process.env.VITEST) return { cancel: () => undefined };
-    const timing = this.deps.settings.get().humanity.timing;
-    if (!timing.enabled) return { cancel: () => undefined };
-    const channel = message.channel as unknown as {
-      send?: (payload: unknown) => Promise<unknown>;
-    };
-    if (typeof channel.send !== 'function') return { cancel: () => undefined };
-    const timer = setTimeout(
-      () => {
-        if (Math.random() > 0.7) return;
-        void channel
-          .send?.({ content: pickTextFiller(), allowedMentions: { parse: [] } })
-          .catch(() => undefined);
-      },
-      8_000 + Math.random() * 4_000,
-    );
-    timer.unref?.();
-    return { cancel: () => clearTimeout(timer) };
   }
 
   private async respondInner(
