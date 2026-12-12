@@ -1100,8 +1100,14 @@ async function main(): Promise<void> {
           // Siempre en su voz: el texto fijo delataba que no era ella.
           void recentRequest;
           const captionFallback = result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.';
-          // Adulto en su canal: se publica la imagen sola, sin pie de texto.
-          const silentNsfw = Boolean(result.nsfw) && Boolean(job.guildId);
+          // En un canal NSFW la imagen va sola, sin pie de texto.
+          const deliveryChannel = job.guildId
+            ? await client.channels.fetch(job.channelId).catch(() => null)
+            : null;
+          const silentNsfw =
+            Boolean(job.guildId) &&
+            typeof (deliveryChannel as { nsfw?: boolean } | null)?.nsfw === 'boolean' &&
+            (deliveryChannel as { nsfw?: boolean }).nsfw === true;
           const spoken = silentNsfw ? null : await personaVoice.say({
                 situation:
                   result.corrections > 0
@@ -1136,7 +1142,7 @@ async function main(): Promise<void> {
           let sent: { id: string } | null = null;
           try {
             if (job.guildId) {
-              const channel = await client.channels.fetch(job.channelId).catch(() => null);
+              const channel = deliveryChannel;
               // Un dibujo adulto solo se publica en un canal autorizado y 18+.
               if (channel && 'send' in channel && result.nsfw) {
                 const issue = nsfwDeliveryIssue({

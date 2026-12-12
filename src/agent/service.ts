@@ -4073,9 +4073,9 @@ export class AgentService implements AgentToolPort {
         const destino = recipient ? `dm:${recipient}` : canonicalDestination(channel!, event);
         // Un dibujo adulto no sale del canal autorizado: lista del panel +
         // flag 18+ de Discord. En MD se permite porque va a una persona.
-        // Un dibujo adulto en su canal se publica sin pie de texto: allí se va
-        // a ver la imagen, no a leer un comentario.
-        const silentNsfw = Boolean(record.nsfw) && !recipient;
+        // En un canal NSFW la imagen va sola: allí se mira, no se lee. Aplica
+        // a cualquier dibujo, sea adulto o no, porque el canal ya marca el tono.
+        const silentNsfw = !recipient && this.channelIsNsfw(channel) === true;
         if (record.nsfw && !recipient) {
           const issue = nsfwDeliveryIssue({
             isDm: false,
@@ -4469,9 +4469,13 @@ export class AgentService implements AgentToolPort {
             };
           }
         }
+        // En un canal NSFW el archivo va solo: allí se mira, no se lee.
+        const forwardSilent = this.channelIsNsfw(target) === true;
         let sent: { id: string };
         try {
-          sent = await target.send({ ...(note ? { content: note } : {}), files });
+          sent = await target.send(
+            forwardSilent ? { files } : { ...(note ? { content: note } : {}), files },
+          );
         } catch (error) {
           if (knownImageId && !wantsResend) imageService?.releaseDelivery(knownImageId!, forwardDestino);
           return {
@@ -4489,7 +4493,9 @@ export class AgentService implements AgentToolPort {
         await this.recordDelivered(
           target,
           sent.id,
-          `[Reenvié ${files.length} archivo(s)${note ? `: ${truncate(note, 120)}` : ''}]`,
+          forwardSilent
+            ? `[Reenvié ${files.length} archivo(s) a un canal NSFW, sin texto]`
+            : `[Reenvié ${files.length} archivo(s)${note ? `: ${truncate(note, 120)}` : ''}]`,
           filesToAttachments(files),
         );
         if (target.id !== event.channelId) {

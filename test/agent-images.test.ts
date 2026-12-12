@@ -656,6 +656,22 @@ describe('contexto de dibujos recientes', () => {
 });
 
 describe('entrega de dibujos adultos', () => {
+  it('reenviar un archivo a un canal NSFW no lleva nota', async () => {
+    const { agent, sent } = build({
+      channelNsfw: true,
+      forwardFiles: ['https://example.test/a.png'],
+    });
+    const result = await agent.executeTool(
+      'forward_files',
+      { messageId: 'message-1', note: 'El archivo, como pediste.' },
+      event,
+    );
+    expect(result.kind).toBe('write');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.content).toBe('');
+    expect(sent[0]?.files).toHaveLength(1);
+  });
+
   it('en un canal NSFW autorizado se publica sin texto', async () => {
     const { agent, sent } = build({ channelNsfw: true, records: { [IMAGE]: { nsfw: true } } });
     env.settings.update({ access: { nsfwChannels: [CHANNEL] } });
