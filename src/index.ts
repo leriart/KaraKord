@@ -6,6 +6,7 @@ import { logger } from './logger.js';
 import { Db } from './memory/db.js';
 import { EmbeddingService } from './memory/embeddings.js';
 import { MemoryStore } from './memory/store.js';
+import { KnowledgeService } from './memory/knowledge.js';
 import { SocialMemory } from './memory/social.js';
 import { describeOwnActions } from './human/ownActions.js';
 import { pickPendingChat } from './filter/pendingChats.js';
@@ -89,6 +90,7 @@ async function main(): Promise<void> {
     dim: config.embeddings.dim,
     onFallback: (error) => logger.warn({ err: error }, 'Embeddings HTTP fallaron; uso local'),
   });
+  const knowledge = new KnowledgeService(db, embeddings);
   const memory = new MemoryStore(db, embeddings, {
     socialChannels: config.karakord.socialChannels,
     ignoredChannels: config.karakord.ignoredChannels,
@@ -443,6 +445,7 @@ async function main(): Promise<void> {
 
   const agent = new AgentService({
     selfPresentation,
+    knowledge,
     voiceLine: personaVoice,
     client,
     brain: agentBrain,
@@ -1010,6 +1013,7 @@ async function main(): Promise<void> {
         client,
         scheduler,
         ...(imageGeneration ? { image: imageGeneration } : {}),
+        knowledge,
         invalidateBrain: () => {
           for (const router of roleRouters) router.invalidate();
         },

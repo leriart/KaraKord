@@ -60,6 +60,7 @@ import { requestsVoiceNoteForOther } from '../actions/mentions.js';
 import { stripResidualDirectives } from '../actions/toolDirectives.js';
 import { sniffImageMime } from '../actions/imageProviders.js';
 import { extractDocumentText } from '../actions/documents.js';
+import type { KnowledgeService } from '../memory/knowledge.js';
 import { findContactByAlias, formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import type { VoiceLinePort } from '../human/personaVoice.js';
@@ -163,6 +164,8 @@ export interface AgentDeps {
   selfPresentation?: SelfPresentation;
   webSearch?: WebSearchPort;
   image?: ImageGenerationService;
+  /** Base de conocimiento del servidor (documentos y normas). */
+  knowledge?: KnowledgeService;
   tenorApiKey?: string;
   ignoredChannels?: ReadonlySet<string>;
   scheduleIntent?: (input: AgentIntentInput) => { id: string; at: number } | null;
@@ -2402,6 +2405,60 @@ export class AgentService implements AgentToolPort {
           timezone: this.deps.memory.timezone,
           actor: settings.identity.name,
         });
+      }
+      case 'search_knowledge': {
+        const query = stringArg(args.query);
+        if (!query) return { kind: 'read', value: { error: 'falta la consulta' } };
+        if (!this.deps.knowledge) {
+          return { kind: 'read', value: { error: 'la base de conocimiento no está disponible' } };
+        }
+        const hits = await this.deps.knowledge.search(
+          event.guildId ?? '',
+          query,
+          Math.max(1, Math.min(8, Number(args.limit) || 4)),
+        );
+        return {
+          kind: 'read',
+          value: hits.length
+            ? {
+                hits: hits.map((hit) => ({
+                  title: hit.title,
+                  ...(hit.source ? { source: hit.source } : {}),
+                  text: hit.content.slice(0, 900),
+                  score: Number(hit.score.toFixed(3)),
+                })),
+              }
+            : { hits: [], note: 'no hay nada en la base sobre eso' },
+        };
+      }
+      case 'add_knowledge': {
+        const settingsNow = this.deps.settings.get();
+        if (!event.userId || !isAdmin(settingsNow.access, event.userId)) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo el dueño o un admin' };
+        }
+        if (!this.deps.knowledge) {
+          return { kind: 'write', sent: false, ok: false, error: 'base de conocimiento no disponible' };
+        }
+        const title = stringArg(args.title);
+        const text = stringArg(args.text);
+        if (!title || !text) {
+          return { kind: 'write', sent: false, ok: false, error: 'faltan title y text' };
+        }
+        if (!event.guildId) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo dentro de un servidor' };
+        }
+        const added = await this.deps.knowledge.addDocument({
+          guildId: event.guildId,
+          title,
+          text,
+          ...(stringArg(args.source) ? { source: stringArg(args.source) as string } : {}),
+        });
+        return {
+          kind: 'write',
+          sent: false,
+          ok: true,
+          result: { documentId: added.documentId, chunks: added.chunks },
+        };
       }
       case 'read_document': {
         let sourceUrl = stringArg(args.url);

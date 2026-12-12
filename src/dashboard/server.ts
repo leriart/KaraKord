@@ -65,6 +65,7 @@ export const HEALTH_READY_GRACE_MS = 90_000;
 import type { MessageRecord } from '../memory/store.js';
 import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { ImageGenerationService } from '../actions/imageGeneration.js';
+import type { KnowledgeService } from '../memory/knowledge.js';
 import {
   botActivity,
   chatFailures,
@@ -94,6 +95,8 @@ export interface DashboardDeps {
   /** Runner de jobs; permite abortar un handler en vuelo al cancelarlo. */
   scheduler?: Pick<Scheduler, 'abort'>;
   image?: ImageGenerationService;
+  /** Base de conocimiento del servidor. */
+  knowledge?: KnowledgeService;
   /** Estatus, foto de perfil y banner que elige el bot. */
   selfPresentation?: SelfPresentation;
   invalidateBrain?: () => void;
@@ -2265,6 +2268,67 @@ function describeMessageContent(content: string): {
     const counts: Record<string, number> = {};
     for (const entry of entries) counts[entry.category] = (counts[entry.category] ?? 0) + 1;
     return { entries: entries.slice(0, query.data.limit), counts };
+  });
+
+  /** Servidor por defecto del panel: el conectado o el primero de la lista. */
+  const defaultGuildId = (): string =>
+    deps.client?.guilds.cache.first()?.id ??
+    deps.settings.get().access.guildWhitelist[0] ??
+    'global';
+
+  app.get('/api/knowledge', async (request, reply) => {
+    const session = requireRole(request, reply, auth, 'admin');
+    if (!session) return;
+    const query = z
+      .object({ guildId: z.string().regex(/^\d{10,25}$/).optional() })
+      .safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: 'Parametros invalidos' });
+    if (!deps.knowledge) return { documents: [], available: false };
+    const guildId = query.data.guildId ?? defaultGuildId();
+    return { available: true, guildId, documents: deps.knowledge.list(guildId) };
+  });
+
+  app.post('/api/knowledge', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'admin');
+    if (!session) return;
+    const body = z
+      .object({
+        guildId: z.string().regex(/^\d{10,25}$/).optional(),
+        title: z.string().min(1).max(200),
+        text: z.string().min(1).max(200_000),
+        source: z.string().max(300).optional(),
+      })
+      .safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: 'Faltan el titulo o el texto, o son demasiado largos' });
+    }
+    if (!deps.knowledge) {
+      return reply.code(503).send({ error: 'La base de conocimiento no esta disponible' });
+    }
+    const guildId = body.data.guildId ?? defaultGuildId();
+    try {
+      const added = await deps.knowledge.addDocument({
+        guildId,
+        title: body.data.title,
+        text: body.data.text,
+        ...(body.data.source ? { source: body.data.source } : {}),
+      });
+      return { ok: true, ...added };
+    } catch (error) {
+      return reply
+        .code(400)
+        .send({ error: error instanceof Error ? error.message : 'No se pudo guardar' });
+    }
+  });
+
+  app.delete('/api/knowledge/:documentId', async (request, reply) => {
+    const session = requireMutation(request, reply, auth, 'admin');
+    if (!session) return;
+    const params = z.object({ documentId: z.string().min(1).max(120) }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: 'Documento no valido' });
+    if (!deps.knowledge) return reply.code(503).send({ error: 'No disponible' });
+    const removed = deps.knowledge.remove(params.data.documentId, defaultGuildId());
+    return removed ? { ok: true } : reply.code(404).send({ error: 'No encuentro ese documento' });
   });
 
   app.post('/api/dms/allow', async (request, reply) => {

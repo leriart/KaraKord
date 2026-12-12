@@ -47,6 +47,7 @@ const TABS = [
   ['settings', 'Identidad'],
   ['humanity', 'Humanidad'],
   ['gallery', 'Galería'],
+  ['knowledge', 'Conocimiento'],
   ['access', 'Acceso'],
   ['privacy', 'Privacidad'],
   ['chats', 'Chats'],
@@ -1139,6 +1140,7 @@ async function loadTab() {
       case 'settings': await renderSettings(main); break;
       case 'humanity': await renderHumanity(main); break;
       case 'gallery': await renderGallery(main); break;
+      case 'knowledge': await renderKnowledge(main); break;
       case 'connections': await renderConnections(main); break;
       case 'models': await renderModels(main); break;
       case 'access': await renderAccess(main); break;
@@ -1186,6 +1188,95 @@ function applyReadOnly(main) {
 }
 
 // ----------------------------------------------------------------- galería
+
+async function renderKnowledge(main) {
+  main.innerHTML = '<div class="panel"><div class="empty">Cargando conocimiento…</div></div>';
+  let data;
+  try {
+    data = await api('/api/knowledge' + serverQuery());
+  } catch (error) {
+    main.innerHTML = `<div class="panel"><div class="notice error">${esc(error.message)}</div></div>`;
+    return;
+  }
+  if (data.available === false) {
+    main.innerHTML = '<div class="panel"><h2>Base de conocimiento</h2><div class="empty">No disponible en este momento.</div></div>';
+    return;
+  }
+  const docs = data.documents ?? [];
+  main.innerHTML = `
+    <div class="panel">
+      <h2>Base de conocimiento</h2>
+      <p class="hint">Normas, guías y documentos que Neisa consulta antes de responder. Se indexan por significado, no por palabra exacta.</p>
+      <form id="knowledge-form" class="filters">
+        <input id="knowledge-title" type="text" placeholder="Título del documento" maxlength="200" required />
+        <input id="knowledge-source" type="text" placeholder="Fuente (opcional)" maxlength="300" />
+        <textarea id="knowledge-text" rows="8" placeholder="Pega aquí las normas o el documento completo…" required></textarea>
+        <button class="btn" type="submit">Guardar e indexar</button>
+      </form>
+      <div class="notice" id="knowledge-status" hidden></div>
+      <h3>${docs.length} documento${docs.length === 1 ? '' : 's'}</h3>
+      <div class="list">
+        ${docs.length === 0 ? '<div class="empty">Todavía no hay documentos.</div>' : docs.map((doc) => `
+          <div class="list-item">
+            <div>
+              <strong>${esc(doc.title)}</strong>
+              <div class="hint">${esc(doc.source || 'sin fuente')} · ${doc.chunks} fragmento${doc.chunks === 1 ? '' : 's'} · ${esc(fmtTime(doc.createdAt))}</div>
+            </div>
+            <button class="btn small ghost danger" data-knowledge-delete="${esc(doc.documentId)}">Borrar</button>
+          </div>`).join('')}
+      </div>
+    </div>`;
+
+  const status = document.getElementById('knowledge-status');
+  document.getElementById('knowledge-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const title = document.getElementById('knowledge-title').value.trim();
+    const text = document.getElementById('knowledge-text').value.trim();
+    const source = document.getElementById('knowledge-source').value.trim();
+    if (!title || !text) return;
+    if (status) {
+      status.hidden = false;
+      status.className = 'notice';
+      status.textContent = 'Indexando…';
+    }
+    try {
+      const added = await api('/api/knowledge', {
+        method: 'POST',
+        body: {
+          ...(state.guildId ? { guildId: state.guildId } : {}),
+          title,
+          text,
+          ...(source ? { source } : {}),
+        },
+      });
+      await renderKnowledge(main);
+      const fresh = document.getElementById('knowledge-status');
+      if (fresh) {
+        fresh.hidden = false;
+        fresh.textContent = `Guardado: ${added.chunks} fragmento(s).`;
+      }
+    } catch (error) {
+      if (status) {
+        status.hidden = false;
+        status.className = 'notice error';
+        status.textContent = error.message;
+      }
+    }
+  });
+
+  main.querySelectorAll('[data-knowledge-delete]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const id = button.dataset.knowledgeDelete;
+      if (!id || !confirm('¿Borrar este documento de la base?')) return;
+      try {
+        await api(`/api/knowledge/${encodeURIComponent(id)}${serverQuery()}`, { method: 'DELETE' });
+        await renderKnowledge(main);
+      } catch (error) {
+        alert(error.message);
+      }
+    });
+  });
+}
 
 async function renderGallery(main) {
   main.innerHTML = '<div class="panel"><div class="empty">Cargando galería…</div></div>';

@@ -821,6 +821,28 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 22,
+    name: 'base_de_conocimiento',
+    up: (db) => {
+      // Documentos y normas del servidor troceados para búsqueda semántica.
+      // El vector va en `embeddings` con owner_type 'knowledge'.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS knowledge (
+          id TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL,
+          document_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          source TEXT,
+          chunk_index INTEGER NOT NULL,
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_guild ON knowledge(guild_id);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_document ON knowledge(document_id);
+      `);
+    },
+  },
 ];
 
 export interface DbOptions {

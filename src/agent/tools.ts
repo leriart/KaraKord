@@ -279,6 +279,34 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'search_knowledge',
+    description:
+      'Buscar en la base de conocimiento del servidor: normas, guías, documentos y cualquier cosa que el equipo haya subido. Úsala cuando te pregunten por reglas, procedimientos o información oficial del servidor antes de responder de memoria.',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      {
+        query: string('Qué quieres saber, en tus palabras.'),
+        limit: integer('Cuántos fragmentos devolver (1-8, por defecto 4).', 1, 8),
+      },
+      ['query'],
+    ),
+  },
+  {
+    name: 'add_knowledge',
+    description:
+      'Guardar un documento o unas normas en la base de conocimiento del servidor. Solo el dueño o un administrador pueden pedirlo.',
+    reply: true,
+    parameters: object(
+      {
+        title: string('Título del documento.'),
+        text: string('Contenido completo.'),
+        source: string('De dónde sale (opcional).'),
+      },
+      ['title', 'text'],
+    ),
+  },
+  {
     name: 'read_document',
     description:
       'Leer el texto de un documento adjunto (PDF, DOCX, TXT, MD o CSV). Úsalo cuando te pasen un archivo y quieras saber qué dice antes de responder.',
