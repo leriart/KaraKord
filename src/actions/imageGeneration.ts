@@ -185,6 +185,10 @@ export interface ImageGenerationDeps {
   resolveCloudTarget?: () => CloudImageTarget | null;
   /** Reloj inyectable (tests); por defecto, `Date.now`. */
   now?: () => number;
+  /** Clasifica las imágenes de referencia como adultas (true) o no. */
+  screenNsfw?: (references: Array<{ mime: string; base64: string }>) => Promise<boolean>;
+  /** El owner puede usar referencias adultas con <<nsfw>>. */
+  isOwner?: (userId: string) => boolean;
   /**
    * Quién puede pedir contenido adulto. Si falta, se niega: solo el dueño del
    * servidor y las personas que él autorice pueden pedirlo.
@@ -590,6 +594,20 @@ export class ImageGenerationService {
     // también es «usar la referencia como base».
     const sentReferences = await this.loadUserReferences(config, parent?.path, sent);
     const userReferences = dedupeReferences([...explicit, ...sentReferences], MAX_REFERENCES);
+    // Referencias subidas de tono: se rechazan antes de dibujar. El owner
+    // puede usar las suyas con <<nsfw>>.
+    if (
+      userReferences.length > 0 &&
+      this.deps.screenNsfw &&
+      !this.deps.isOwner?.(input.userId)
+    ) {
+      const adult = await this.deps
+        .screenNsfw(userReferences.slice(0, 3))
+        .catch(() => false);
+      if (adult) {
+        throw new Error('no puedo usar esa imagen como referencia: es contenido adulto');
+      }
+    }
     const hasSubjectPhoto = userReferences.length > 0;
     // Con foto de la persona, el panel solo aporta un poco de estilo: cuatro
     // referencias ajenas diluían la suya y el resultado no se parecía a nadie.

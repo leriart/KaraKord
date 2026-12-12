@@ -1018,4 +1018,56 @@ describe('rechazo de imagen de entrada en Replicate', () => {
     expect(err.message.length).toBeLessThanOrEqual(400);
     expect(err.code).toBe('input_sensitive');
   });
+
+  it('rechaza una referencia adulta antes de dibujar', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: () => ({
+        providerId: 'openai',
+        baseUrl: 'https://x.example/v1',
+        apiKey: 'k',
+        model: 'm',
+      }),
+      screenNsfw: async () => true,
+      isOwner: () => false,
+    });
+    await expect(
+      service.generate({
+        prompt: 'algo',
+        channelId: 'c1',
+        userId: 'u1',
+        references: [{ mime: 'image/png', base64: PNG_B64 }],
+      }),
+    ).rejects.toThrow(/adulto/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('deja pasar una referencia normal', async () => {
+    const outputDir = await tempDir();
+    const { fetchImpl } = captureFetch(() => jsonResponse({ data: [{ b64_json: PNG_B64 }] }));
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: () => ({
+        providerId: 'openai',
+        baseUrl: 'https://x.example/v1',
+        apiKey: 'k',
+        model: 'm',
+      }),
+      screenNsfw: async () => false,
+      isOwner: () => false,
+    });
+    const result = await service.generate({
+      prompt: 'algo',
+      channelId: 'c1',
+      userId: 'u1',
+      references: [{ mime: 'image/png', base64: PNG_B64 }],
+    });
+    expect(result.id).toBeTruthy();
+  });
 });

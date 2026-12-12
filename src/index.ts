@@ -166,6 +166,9 @@ async function main(): Promise<void> {
     resolveCloudTarget?: () => CloudImageTarget | null;
   } = {};
   // Siempre existe: el modelo de imagen también se puede elegir en el panel.
+  // Cerebro de visión solo para clasificar referencias. Se reutiliza entre
+  // llamadas, así no construye un cliente nuevo cada vez.
+  const nsfwScreenBrain = new BrainRouter(settings, secrets, config, 'vision');
   const imageGeneration = new ImageGenerationService({
         getConfig: () => config.image,
         resolveCloudTarget: () => imageHooks.resolveCloudTarget?.() ?? null,
@@ -178,6 +181,33 @@ async function main(): Promise<void> {
           const guild = guildId ? client.guilds.cache.get(guildId) : null;
           return Boolean(guild && guild.ownerId === userId);
         },
+        screenNsfw: async (references) => {
+          try {
+            const parts = [
+              {
+                type: 'text' as const,
+                text: 'Mira estas imagenes. Responde SOLO JSON: {"nsfw":true} si alguna muestra desnudo, genitales o sexo explicito; {"nsfw":false} en cualquier otro caso.',
+              },
+              ...references.slice(0, 3).map((reference) => ({
+                type: 'image' as const,
+                mimeType: reference.mime,
+                data: reference.base64,
+              })),
+            ];
+            const reply = await nsfwScreenBrain.chat({
+              sessionKey: 'karakord:nsfw-screen',
+              messages: [{ role: 'user', content: 'clasifica', parts }],
+              maxTokens: 40,
+              temperature: 0,
+              maxRetries: 0,
+              timeoutMs: 15_000,
+            });
+            return /"nsfw"\s*:\s*true/i.test(reply.text);
+          } catch {
+            return false;
+          }
+        },
+        isOwner: (userId) => settings.get().access.ownerUsers.includes(userId),
         composePrompt: (request, references, options) =>
           imageHooks.composePrompt
             ? imageHooks.composePrompt(request, references, options)
