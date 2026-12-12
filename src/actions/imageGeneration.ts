@@ -544,7 +544,17 @@ export class ImageGenerationService {
     let finalPrompt = prompt;
     if (config.visionPrompts && this.deps.composePrompt && references.length > 0) {
       const composed = await this.deps.composePrompt(prompt, references);
-      if (composed) finalPrompt = composed;
+      // Un modelo de visión puede negarse a reescribir la petición y devolver
+      // su negativa como texto. Eso no es un prompt de dibujo: si se manda,
+      // el generador dibuja literalmente «no puedo ayudarte con esto».
+      if (composed && !looksLikeRefusal(composed)) {
+        finalPrompt = composed;
+      } else if (composed) {
+        this.deps.logger.warn(
+          { request: prompt.slice(0, 120) },
+          'El compositor de prompt se negó; se usa la petición original',
+        );
+      }
     }
     const fullPrompt = this.buildPrompt(finalPrompt, Boolean(parent), references.length, input.nsfw === true);
     const { data, model, providerId } = config.localEnabled
@@ -1033,6 +1043,29 @@ export class ImageGenerationService {
 
 function extensionOfMime(mime: string): string {
   return mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
+}
+
+/**
+ * Detecta cuando el compositor devolvió una negativa en vez de un prompt.
+ *
+ * El modelo de visión a veces contesta «no puedo ayudarte con esto» y ese
+ * texto acaba enviándose como descripción del dibujo. Se reconocen las
+ * fórmulas habituales en español e inglés al principio del texto.
+ */
+export function looksLikeRefusal(text: string): boolean {
+  const head = text.trim().toLowerCase().slice(0, 220);
+  if (!head) return true;
+  const patterns = [
+    /^no puedo (ayudarte|hacer|generar|crear|redactar)/,
+    /^no voy a (redactar|generar|crear|escribir|ayudarte)/,
+    /^lo siento[,.]? (pero )?no (puedo|voy a)/,
+    /^no estoy (en condiciones|segura?|autorizad[oa])/,
+    /^i (can(?:no|not|['’]t)|won['’]t|will not) (help|create|generate|write|produce)/,
+    /^sorry[,.]? (but )?i (can(?:no|not|['’]t)|won['’]t)/,
+    /^i['’]m (not able|unable) to/,
+    /^me niego a/,
+  ];
+  return patterns.some((pattern) => pattern.test(head));
 }
 
 /** Tope de referencias distintas que se mandan al modelo de imagen. */
