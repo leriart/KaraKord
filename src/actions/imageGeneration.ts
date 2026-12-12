@@ -524,9 +524,15 @@ export class ImageGenerationService {
     if (corrections > config.maxCorrections) {
       throw new Error(`máximo ${config.maxCorrections} correcciones por imagen`);
     }
-    const references = input.references?.length
-      ? input.references
-      : await this.loadReferences(config, parent?.path, input.referenceUrls);
+    // Cualquier origen de referencias pasa por la misma limpieza: sin esto,
+    // las referencias explícitas se saltaban la deduplicación y la petición
+    // salía con la misma imagen repetida varias veces.
+    const references = dedupeReferences(
+      input.references?.length
+        ? input.references
+        : await this.loadReferences(config, parent?.path, input.referenceUrls),
+      MAX_REFERENCES,
+    );
     // El prompt final lo escribe un modelo que ve las referencias; si falla,
     // se usa tal cual lo pidió la persona.
     let finalPrompt = prompt;
@@ -784,7 +790,7 @@ export class ImageGenerationService {
     // Seedream 4.5 acepta hasta 14, pero el filtro de entrada de Replicate se
     // dispara antes con listas largas. Seis referencias distintas cubren el
     // estilo sin arriesgar un rechazo.
-    const maxReferences = 6;
+    const maxReferences = MAX_REFERENCES;
     // La misma imagen puede llegar por varias fuentes (padre, adjuntos, panel,
     // config). Repetirla no aporta al modelo y solo engorda la petición.
     const seen = new Set<string>();
@@ -984,6 +990,29 @@ export class ImageGenerationService {
 
 function extensionOfMime(mime: string): string {
   return mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
+}
+
+/** Tope de referencias distintas que se mandan al modelo de imagen. */
+const MAX_REFERENCES = 6;
+
+/**
+ * Deja solo referencias distintas (por SHA-256 del contenido) y como mucho
+ * `max`. Se aplica a cualquier origen, incluido `input.references` directo.
+ */
+function dedupeReferences(
+  refs: Array<{ mime: string; base64: string }>,
+  max: number,
+): Array<{ mime: string; base64: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ mime: string; base64: string }> = [];
+  for (const ref of refs) {
+    if (out.length >= max) break;
+    const digest = createHash('sha256').update(ref.base64).digest('hex');
+    if (seen.has(digest)) continue;
+    seen.add(digest);
+    out.push(ref);
+  }
+  return out;
 }
 
 /**
