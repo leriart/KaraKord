@@ -720,7 +720,7 @@ export class AgentService implements AgentToolPort {
     const records = await this.deps.image.gallery(200).catch(() => []);
     const timeZone = settings.participation?.quietHours?.timezone ?? 'UTC';
     // Un reinicio manual de límites mueve el punto de partida del día.
-    const resetAt = await this.deps.image.limitResetAt().catch(() => 0);
+    const resetAt = (await this.deps.image.limitResetAt?.().catch(() => 0)) ?? 0;
     const since = Math.max(startOfLocalDay(timeZone), resetAt);
     const isDm = !event.guildId;
     const limit = isDm ? 1 : 2;
