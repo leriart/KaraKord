@@ -65,8 +65,10 @@ interface ImageRecord {
 
 interface ImageState {
   records: ImageRecord[];
-  /** Desde cuándo cuentan los límites diarios (reinicio manual). */
+  /** Desde cuándo cuentan los límites diarios (reinicio manual global). */
   limitsResetAt?: number;
+  /** Reinicios individuales por usuario, para no tocar a los demás. */
+  limitResets?: Record<string, number>;
 }
 
 export type { ImageRecord };
@@ -413,18 +415,24 @@ export class ImageGenerationService {
   }
 
   /** Imágenes ya generadas, de la más nueva a la más vieja. */
-  /** Marca desde la que cuentan los límites diarios (0 si nunca se reinició). */
-  async limitResetAt(): Promise<number> {
+  /** Marca desde la que cuentan los límites diarios, global o de una persona. */
+  async limitResetAt(userId?: string): Promise<number> {
     const config = this.deps.getConfig();
     const state = await this.readState(config.outputDir).catch(() => null);
-    return Number(state?.limitsResetAt) || 0;
+    const global = Number(state?.limitsResetAt) || 0;
+    const perUser = userId ? Number(state?.limitResets?.[userId]) || 0 : 0;
+    return Math.max(global, perUser);
   }
 
-  /** Reinicia los límites diarios sin tocar las imágenes ya generadas. */
-  async resetDailyLimits(now = Date.now()): Promise<void> {
+  /** Reinicia los límites diarios de una persona, o de todos si no se indica. */
+  async resetDailyLimits(userId?: string, now = Date.now()): Promise<void> {
     const config = this.deps.getConfig();
     const state = await this.readState(config.outputDir);
-    state.limitsResetAt = now;
+    if (userId) {
+      state.limitResets = { ...(state.limitResets ?? {}), [userId]: now };
+    } else {
+      state.limitsResetAt = now;
+    }
     await this.writeState(config.outputDir, state);
   }
 

@@ -720,7 +720,7 @@ export class AgentService implements AgentToolPort {
     const records = await this.deps.image.gallery(200).catch(() => []);
     const timeZone = settings.participation?.quietHours?.timezone ?? 'UTC';
     // Un reinicio manual de límites mueve el punto de partida del día.
-    const resetAt = (await this.deps.image.limitResetAt?.().catch(() => 0)) ?? 0;
+    const resetAt = (await this.deps.image.limitResetAt?.(event.userId ?? '').catch(() => 0)) ?? 0;
     const since = Math.max(startOfLocalDay(timeZone), resetAt);
     const isDm = !event.guildId;
     const limit = isDm ? 1 : 2;
@@ -3057,6 +3057,24 @@ export class AgentService implements AgentToolPort {
         const id = stringArg(args.id);
         if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta el id' };
         return { kind: 'write', sent: false, ok: this.deps.memory.closeThread(id) };
+      }
+      case 'reset_daily_turns': {
+        const owners = settings.access.ownerUsers;
+        const isOwner = Boolean(event.userId && owners.includes(event.userId));
+        if (!isOwner) {
+          return { kind: 'write', sent: false, ok: false, error: 'solo el owner' };
+        }
+        if (!this.deps.image) {
+          return { kind: 'write', sent: false, ok: false, error: 'imágenes no disponibles' };
+        }
+        const target = args.all === true ? undefined : stringArg(args.userId);
+        await this.deps.image.resetDailyLimits(target);
+        return {
+          kind: 'write',
+          sent: false,
+          ok: true,
+          result: { reset: target ?? 'todos' },
+        };
       }
       case 'search_archived': {
         const query = stringArg(args.query) ?? '';

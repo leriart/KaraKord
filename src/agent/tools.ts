@@ -962,6 +962,16 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'reset_daily_turns',
+    description:
+      'Reiniciar el límite diario de dibujos. Con userId, solo a esa persona; con all, a todo el mundo. Solo el owner.',
+    reply: true,
+    parameters: object({
+      userId: string('ID de la persona cuyo límite se reinicia.'),
+      all: boolean('Reiniciar el límite de todos.'),
+    }),
+  },
+  {
     name: 'search_archived',
     description:
       'Buscar en lo que se archivó de tu memoria (lo que dejó de reforzarse). Úsalo si alguien pregunta por algo antiguo que ya no recuerdas o si quieres recuperarlo.',
