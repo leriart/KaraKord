@@ -48,7 +48,7 @@ import type { HumanStateService } from '../human/state.js';
 import { parseWhen } from '../scheduler/time.js';
 import { dayKey, isQuietNow, safeTimezone } from '../util/ids.js';
 import { alreadyIntroducedReason, repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
-import { normalize, truncate } from '../util/text.js';
+import { normalize, trimIncompleteEnding, truncate } from '../util/text.js';
 import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
@@ -3053,7 +3053,10 @@ export class AgentService implements AgentToolPort {
               .sendTyping;
             if (typeof typing === 'function') await typing.call(channel).catch(() => {});
             const sent = await channel.send({
-              content: truncate(stripResidualDirectives(text), MAX_AGENT_TEXT),
+              content: truncate(
+                trimIncompleteEnding(stripResidualDirectives(text)),
+                MAX_AGENT_TEXT,
+              ),
               allowedMentions: { parse: [] },
             });
             messageIds.push(sent.id);
@@ -3562,7 +3565,7 @@ export class AgentService implements AgentToolPort {
           if (!member) return { kind: 'write', sent: false, ok: false, error: 'miembro no encontrado' };
           mentionId = member.id;
         }
-        const cleanText = stripResidualDirectives(text);
+        const cleanText = trimIncompleteEnding(stripResidualDirectives(text));
         const content = mentionId && !cleanText.includes('<' + '@' + mentionId + '>')
           ? '<@' + mentionId + '> ' + truncate(cleanText, MAX_AGENT_TEXT)
           : truncate(cleanText, MAX_AGENT_TEXT);

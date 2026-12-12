@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, jaccard, normalize, splitMessage, splitParagraphs, stripMarkdown, stripRepeatedPrefix, tokenize, truncate } from '../src/util/text.js';
+import { formatDuration, jaccard, normalize, splitMessage, splitParagraphs, stripMarkdown, stripRepeatedPrefix, tokenize, trimIncompleteEnding, truncate } from '../src/util/text.js';
 import { humanizeReplyText, stripMetaSilence } from '../src/util/humanity.js';
 import { dayKey, isQuietNow, minutesInTimeZone, parseQuietHours } from '../src/util/ids.js';
 
@@ -143,5 +143,20 @@ describe('splitParagraphs', () => {
     expect(stripRepeatedPrefix('Siete a tres. ¿Mucho lío hoy?', previo)).toBe(
       'Siete a tres. ¿Mucho lío hoy?',
     );
+  });
+});
+
+describe('trimIncompleteEnding', () => {
+  it('recorta una respuesta cortada por falta de tokens', () => {
+    const text =
+      'Ya está. Misma pose, la sábana en el pecho, mi pelo rosa larguísimo y sin lentes. ¿Quedó como';
+    expect(trimIncompleteEnding(text)).toBe(
+      'Ya está. Misma pose, la sábana en el pecho, mi pelo rosa larguísimo y sin lentes.',
+    );
+  });
+
+  it('no toca textos cortos ni frases completas', () => {
+    expect(trimIncompleteEnding('jaja')).toBe('jaja');
+    expect(trimIncompleteEnding('Hola.')).toBe('Hola.');
   });
 });

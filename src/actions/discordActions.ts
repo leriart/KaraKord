@@ -11,6 +11,7 @@ import {
 } from 'discord.js';
 import { isSafeMediaUrl } from './media.js';
 import { stripResidualDirectives } from './toolDirectives.js';
+import { trimIncompleteEnding } from '../util/text.js';
 
 /**
  * Acciones de Discord tolerantes a fallos.
@@ -261,7 +262,9 @@ const INTERNAL_DIRECTIVE_PATTERN =
 export function sanitizeOutgoingText(text: unknown): string {
   if (typeof text !== 'string') return '';
   const stripped = stripResidualDirectives(text);
-  return stripped.replace(/\[\[\s*[a-zA-Z_][\w-]*(?:[\s:][^\]\n]*)?\]?\s*$/g, '').trim();
+  return trimIncompleteEnding(
+    stripped.replace(/\[\[\s*[a-zA-Z_][\w-]*(?:[\s:][^\]\n]*)?\]?\s*$/g, '').trim(),
+  );
 }
 
 /**

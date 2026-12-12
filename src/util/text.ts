@@ -81,6 +81,23 @@ export function splitMessage(content: string, max = 1_900): string[] {
   return chunks;
 }
 
+/**
+ * Si el modelo se quedó sin tokens, el texto termina a mitad de frase («¿Quedó
+ * como»). Se recorta a la última frase completa para no publicar un cabo suelto.
+ */
+export function trimIncompleteEnding(text: string, minLength = 60): string {
+  const clean = String(text ?? '').trimEnd();
+  if (clean.length < minLength) return clean;
+  if (/[.!?…"'»)\]]$/.test(clean)) return clean;
+  const cut = Math.max(
+    clean.lastIndexOf('. '),
+    clean.lastIndexOf('? '),
+    clean.lastIndexOf('! '),
+    clean.lastIndexOf('… '),
+  );
+  return cut > 30 ? clean.slice(0, cut + 1).trimEnd() : clean;
+}
+
 export function sha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
