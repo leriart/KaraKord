@@ -46,6 +46,13 @@ entre 2026-12-05 y 2026-12-09.
 - Chat de texto del canal de voz: solo los participantes del VC pueden escribir
   y recibir respuesta; el bot contesta con voz y deja el mismo texto en el chat
   para quien no pueda oírlo.
+- La foto que manda la persona manda sobre el personaje del panel. Si el
+  proveedor rechaza la referencia, se reintenta solo con su foto; si también la
+  rechaza, se describe su apariencia y su pose y se dibuja sin imágenes. El
+  bypass adulto del owner ya no pierde el adjunto y «rehacer» usa el último
+  dibujo del canal cuando no hay imagen nueva.
+- El compositor de prompt ya no puede colar su negativa («No puedo escribir
+  este prompt…») como si fuera la descripción del dibujo.
 
 
 - Catálogo de modelos de imagen de Replicate consultado por API desde el panel:

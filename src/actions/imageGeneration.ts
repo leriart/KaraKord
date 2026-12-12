@@ -98,6 +98,13 @@ export interface ImageGenerationResult {
   corrections: number;
 }
 
+/** Imagen ya generada por cualquiera de los backends. */
+interface RenderedImage {
+  data: { bytes: Buffer; contentType: string; url?: string };
+  model: string;
+  providerId?: string;
+}
+
 /** Trabajo de dibujo: se encola y se resuelve en segundo plano. */
 export interface ImageJob {
   id: string;
@@ -125,6 +132,15 @@ export interface ImageGenerationDeps {
   onJobSettled?: (job: ImageJob) => void;
   /** Compone el prompt final mirando las referencias (modelo con visión). */
   composePrompt?: (request: string, references: Array<{ mime: string; base64: string }>) => Promise<string | null>;
+  /**
+   * Describe la apariencia (y opcionalmente la pose) de las referencias que
+   * envió la persona. Se usa solo si el proveedor rechaza esas imágenes: el
+   * reintento sin referencia conserva al personaje en vez de inventar otro.
+   */
+  describeReferences?: (
+    references: Array<{ mime: string; base64: string }>,
+    options: { omitClothing: boolean; includeScene: boolean },
+  ) => Promise<string | null>;
   /**
    * Destino de nube elegido por el operador en el dashboard. Si falta o
    * devuelve `null`, se mantiene el backend remoto clásico.
@@ -531,22 +547,21 @@ export class ImageGenerationService {
     // Se deduplica al final, así que una misma imagen no ocupa dos huecos.
     const sent = input.referenceUrls ?? [];
     const explicit = input.references ?? [];
-    // Corregir un dibujo anterior también es «usar la referencia como base»:
-    // sin esto el prompt pedía mantener el personaje y a la vez no copiarlo.
-    const hasSubjectPhoto = sent.length > 0 || explicit.length > 0 || Boolean(parent?.path);
+    // Las referencias de la persona (adjuntas, citadas o el dibujo que se
+    // corrige) se separan de las del panel: si el proveedor rechaza alguna,
+    // primero se intenta conservar solo la suya. Corregir un dibujo anterior
+    // también es «usar la referencia como base».
+    const sentReferences = await this.loadUserReferences(config, parent?.path, sent);
+    const userReferences = dedupeReferences([...explicit, ...sentReferences], MAX_REFERENCES);
+    const hasSubjectPhoto = userReferences.length > 0;
     // Con foto de la persona, el panel solo aporta un poco de estilo: cuatro
     // referencias ajenas diluían la suya y el resultado no se parecía a nadie.
     // Se dejan sus fotos + 2 del panel, con el tope global.
-    const ownPhotos = explicit.length > 0 ? explicit.length : sent.length;
     const panelCap = hasSubjectPhoto
-      ? Math.min(MAX_REFERENCES, Math.max(2, ownPhotos + 2))
+      ? Math.min(MAX_REFERENCES, Math.max(2, userReferences.length + 2))
       : MAX_REFERENCES;
-    const references = dedupeReferences(
-      explicit.length > 0
-        ? [...explicit, ...(await this.loadReferencePool(config))].slice(0, panelCap)
-        : (await this.loadReferences(config, parent?.path, sent)).slice(0, panelCap),
-      panelCap,
-    );
+    const pool = await this.loadReferencePool(config);
+    const references = dedupeReferences([...userReferences, ...pool], panelCap);
     this.deps.logger.info(
       {
         sent: sent.length,
@@ -581,11 +596,38 @@ export class ImageGenerationService {
       input.nsfw === true,
       hasSubjectPhoto,
     );
-    const { data, model, providerId } = config.localEnabled
-      ? await this.requestLocal(config, fullPrompt, references, input.engineOverride, input.nsfw)
-      : cloudTarget
-        ? await this.requestCloud(config, cloudTarget, fullPrompt, references, input.nsfw)
-        : await this.requestImage(config, fullPrompt, references);
+    const run = (promptText: string, refs: Array<{ mime: string; base64: string }>): Promise<RenderedImage> =>
+      config.localEnabled
+        ? this.requestLocal(config, promptText, refs, input.engineOverride, input.nsfw)
+        : cloudTarget
+          ? this.requestCloud(config, cloudTarget, promptText, refs, input.nsfw)
+          : this.requestImage(config, promptText, refs);
+    let rendered: RenderedImage;
+    try {
+      rendered = await run(fullPrompt, references);
+    } catch (error) {
+      if (!isInputReferenceRejection(error) || references.length === 0) throw error;
+      this.deps.logger.warn(
+        {
+          err: error,
+          providerId: cloudTarget?.providerId,
+          model: cloudTarget?.model,
+          userReferences: userReferences.length,
+          total: references.length,
+        },
+        'El proveedor rechazó las referencias; se reintenta conservando al personaje',
+      );
+      rendered = await this.retryWithoutRejectedReferences({
+        input,
+        finalPrompt,
+        correction: Boolean(parent),
+        fullPrompt,
+        userReferences,
+        references,
+        run,
+      });
+    }
+    const { data, model, providerId } = rendered;
     const id = newId('image');
     const extension = this.extensionFor(data.contentType, data.url);
     const path = join(config.outputDir, `${id}${extension}`);
@@ -676,34 +718,9 @@ export class ImageGenerationService {
         providerId: effective.providerId,
       };
     } catch (error) {
-      // El filtro de entrada del proveedor rechaza la imagen de referencia, no el
-      // prompt. Sin referencias ese bloqueo no aplica, así que se reintenta
-      // describiendo la escena solo con texto.
-      if (acceptedReferences.length > 0 && isInputReferenceRejection(error)) {
-        this.deps.logger.warn(
-          { err: error, providerId: target.providerId, model: target.model },
-          'La imagen de referencia fue rechazada; se reintenta sin referencia',
-        );
-        try {
-          const fallback = await generateCloudImage(effective, {
-            prompt,
-            nsfw,
-            timeoutMs: config.timeoutMs,
-            fetchImpl: this.fetchImpl,
-          });
-          return {
-            data: { bytes: fallback.data, contentType: fallback.mime },
-            model: fallback.model,
-            providerId: effective.providerId,
-          };
-        } catch (retryError) {
-          this.deps.logger.warn(
-            { err: retryError, providerId: target.providerId, model: target.model },
-            'El reintento sin referencia también falló',
-          );
-          throw retryError;
-        }
-      }
+      // El rechazo de la imagen de entrada se maneja arriba, en
+      // `retryWithoutRejectedReferences`: allí se distingue la referencia de la
+      // persona de las del panel y se conserva su apariencia.
       const retryable = error instanceof ImageProviderError && error.retryable;
       if (retryable && config.enabled) {
         this.deps.logger.warn(
@@ -714,6 +731,68 @@ export class ImageGenerationService {
       }
       throw error;
     }
+  }
+
+  /**
+   * El proveedor rechazó una imagen de entrada. Se intenta, en orden:
+   * 1) dejar solo la foto de la persona (las del panel suelen ser el motivo),
+   * 2) describir su apariencia y composición con visión y dibujar sin imágenes.
+   * El bloque NSFW del prompt no se toca en ninguno de los dos pasos.
+   */
+  private async retryWithoutRejectedReferences(args: {
+    input: ImageGenerationRequest;
+    finalPrompt: string;
+    correction: boolean;
+    fullPrompt: string;
+    userReferences: Array<{ mime: string; base64: string }>;
+    references: Array<{ mime: string; base64: string }>;
+    run: (
+      prompt: string,
+      references: Array<{ mime: string; base64: string }>,
+    ) => Promise<RenderedImage>;
+  }): Promise<RenderedImage> {
+    const { input, finalPrompt, correction, fullPrompt, userReferences, references, run } = args;
+    // Si el panel fue el que disparó el filtro, la foto de la persona todavía
+    // puede pasar sola y el resultado se parece de verdad a quien pidió.
+    if (userReferences.length > 0 && references.length > userReferences.length) {
+      try {
+        this.deps.logger.info(
+          { userReferences: userReferences.length },
+          'Se reintenta solo con la referencia de la persona',
+        );
+        return await run(fullPrompt, userReferences);
+      } catch (error) {
+        if (!isInputReferenceRejection(error)) throw error;
+        this.deps.logger.warn(
+          { err: error },
+          'La referencia de la persona también fue rechazada; se describe su apariencia',
+        );
+      }
+    }
+    let appearance: string | null = null;
+    if (userReferences.length > 0 && this.deps.describeReferences) {
+      try {
+        appearance = await this.deps.describeReferences(userReferences, {
+          omitClothing: input.nsfw === true,
+          includeScene: true,
+        });
+      } catch (error) {
+        this.deps.logger.warn({ err: error }, 'No se pudo describir la referencia rechazada');
+      }
+    }
+    const prompt = this.buildPrompt(
+      finalPrompt,
+      correction,
+      0,
+      input.nsfw === true,
+      false,
+      appearance ?? undefined,
+    );
+    this.deps.logger.info(
+      { described: Boolean(appearance), userReferences: userReferences.length },
+      'Se reintenta sin imágenes de referencia',
+    );
+    return run(prompt, []);
   }
 
   private async requestImage(
@@ -821,18 +900,22 @@ export class ImageGenerationService {
     };
   }
 
-  private async loadReferences(
+  /**
+   * Referencias que aporta la persona: el dibujo que se corrige (si lo hay) y
+   * las URLs de imagen de su mensaje. Se deduplican y quedan antes que el
+   * panel; si el proveedor las rechaza, este es el grupo que se intenta
+   * conservar.
+   */
+  private async loadUserReferences(
     config: ImageConfig,
     parentPath?: string,
     extraUrls: string[] = [],
   ): Promise<Array<{ mime: string; base64: string }>> {
     const refs: Array<{ mime: string; base64: string }> = [];
     // Seedream 4.5 acepta hasta 14, pero el filtro de entrada de Replicate se
-    // dispara antes con listas largas. Seis referencias distintas cubren el
-    // estilo sin arriesgar un rechazo.
+    // dispara antes con listas largas. Seis referencias distintas cubren la
+    // identidad y la pose sin arriesgar un rechazo.
     const maxReferences = MAX_REFERENCES;
-    // La misma imagen puede llegar por varias fuentes (padre, adjuntos, panel,
-    // config). Repetirla no aporta al modelo y solo engorda la petición.
     const seen = new Set<string>();
     const push = (mime: string, base64: string): void => {
       if (refs.length >= maxReferences) return;
@@ -848,7 +931,7 @@ export class ImageGenerationService {
         const ext = extname(path).toLowerCase();
         push(ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg', bytes.toString('base64'));
       } catch (error) {
-        this.deps.logger.debug({ err: error, path }, 'No se pudo leer referencia de estilo');
+        this.deps.logger.debug({ err: error, path }, 'No se pudo leer la referencia de la persona');
       }
     };
     if (parentPath) await addPath(parentPath);
@@ -867,18 +950,9 @@ export class ImageGenerationService {
         if (!mime.startsWith('image/')) continue;
         push(mime, Buffer.from(await response.arrayBuffer()).toString('base64'));
       } catch (error) {
-        this.deps.logger.debug({ err: error }, 'No se pudo leer referencia externa');
+        this.deps.logger.debug({ err: error }, 'No se pudo leer la referencia externa de la persona');
       }
     }
-    // Referencias fijas subidas desde el panel y, después, las del entorno.
-    // Se eligen al azar: usar siempre las mismas imágenes sesga todos los
-    // dibujos hacia un único estilo. La referencia que manda el usuario ya
-    // entró antes, así que ocupa el primer puesto.
-    const panel = await this.listReferenceImages();
-    for (const reference of shuffle(panel)) {
-      await addPath(join(this.referenceDir(config), `${reference.id}${extensionOfMime(reference.mime)}`));
-    }
-    for (const path of shuffle(config.styleReferences)) await addPath(path);
     return refs;
   }
 
@@ -1002,6 +1076,7 @@ export class ImageGenerationService {
     references: number,
     nsfw = false,
     subjectReference = false,
+    appearance?: string,
   ): string {
     // Con una foto enviada por la persona, la referencia manda sobre el
     // personaje: se conserva su identidad y no se inventa otro. Sin foto,
@@ -1019,6 +1094,10 @@ export class ImageGenerationService {
       style,
       `Indicación: ${prompt}`,
     ];
+
+    if (appearance) {
+      base.push(`Apariencia y composición que hay que mantener: ${appearance}.`);
+    }
 
     if (nsfw) {
       // Instrucciones fuertes y específicas para que salgan genitales y pezones

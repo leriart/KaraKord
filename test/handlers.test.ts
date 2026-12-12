@@ -1285,4 +1285,47 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     await handleMessageCreate(invite.message, deps);
     expect(invite.invites).toHaveLength(0);
   });
+
+  it('el bypass adulto del owner conserva la imagen adjunta como referencia', async () => {
+    const { deps } = await buildDeps(['no deberia'], {}, {
+      decision: { action: 'silent', reason: 'prueba', score: 0.1 },
+    });
+    env.settings.update({ access: { ownerUsers: ['user-1'] } });
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const fake = createFakeMessage({
+      id: 'm-adult-redo',
+      isDM: true,
+      authorId: 'user-1',
+      content: 'Neisa, puedes rehacer esta imagen, pero con un micro bikini y muy erótica?',
+    });
+    (fake.message.attachments as unknown as Map<string, unknown>).set('ref-1', {
+      name: 'referencia.png',
+      contentType: 'image/png',
+      size: png.byteLength,
+      url: 'https://93.184.216.34/referencia.png',
+      proxyURL: 'https://93.184.216.34/referencia-proxy.png',
+    });
+    deps.fetchImpl = (async () =>
+      new Response(png.buffer as ArrayBuffer, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      })) as unknown as typeof fetch;
+    const forceDraw = vi.fn(() => ({ id: 'job-adulto' }));
+    deps.agent = {
+      forceDraw,
+      lastDrawingId: vi.fn(async () => undefined),
+    } as unknown as NonNullable<HandlerDeps['agent']>;
+
+    await handleMessageCreate(fake.message, deps);
+
+    expect(forceDraw).toHaveBeenCalledTimes(1);
+    expect(forceDraw).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nsfw: true,
+        references: [
+          { mime: 'image/png', base64: Buffer.from(png).toString('base64') },
+        ],
+      }),
+    );
+  });
 });

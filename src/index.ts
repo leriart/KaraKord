@@ -38,7 +38,7 @@ import { MemeService } from './actions/memes.js';
 import { WebSearchService } from './actions/webSearch.js';
 import type { CloudImageTarget } from './actions/imageProviders.js';
 import { ImageGenerationService, type ImageJob } from './actions/imageGeneration.js';
-import { composeImagePrompt } from './actions/imagePrompt.js';
+import { composeImagePrompt, describeReferenceAppearance } from './actions/imagePrompt.js';
 import {
   AgentService,
   looksLikeConversationClosure,
@@ -150,6 +150,10 @@ async function main(): Promise<void> {
       request: string,
       references: Array<{ mime: string; base64: string }>,
     ) => Promise<string | null>;
+    describeReferences?: (
+      references: Array<{ mime: string; base64: string }>,
+      options: { omitClothing: boolean; includeScene: boolean },
+    ) => Promise<string | null>;
     resolveCloudTarget?: () => CloudImageTarget | null;
   } = {};
   // Siempre existe: el modelo de imagen también se puede elegir en el panel.
@@ -168,6 +172,10 @@ async function main(): Promise<void> {
         composePrompt: (request, references) =>
           imageHooks.composePrompt
             ? imageHooks.composePrompt(request, references)
+            : Promise.resolve(null),
+        describeReferences: (references, options) =>
+          imageHooks.describeReferences
+            ? imageHooks.describeReferences(references, options)
             : Promise.resolve(null),
       });
   const cost = new CostService(memory, settings, metrics);
@@ -1015,6 +1023,16 @@ async function main(): Promise<void> {
       request,
       references,
       styleHint: config.image.stylePrompt,
+    });
+  // Solo se usa si el proveedor rechaza la foto de la persona: la describe y
+  // el dibujo se rehace solo con texto, conservando su apariencia y su pose.
+  imageHooks.describeReferences = (references, options) =>
+    describeReferenceAppearance({
+      brain,
+      logger,
+      references,
+      omitClothing: options.omitClothing,
+      includeScene: options.includeScene,
     });
 
   const presence = new PresenceService(client, settings, logger, metrics);

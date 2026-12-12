@@ -62,7 +62,7 @@ import type { VoiceLinePort } from '../human/personaVoice.js';
 import type { Logger } from '../logger.js';
 import type { ResponseOptions, ResponseService } from '../actions/responder.js';
 import { handleDmApprovalReply } from './dmApproval.js';
-import type { AgentService } from '../agent/service.js';
+import { looksLikeRedoRequest, type AgentService } from '../agent/service.js';
 import type { ReminderService } from '../scheduler/reminders.js';
 import { inspectMessage } from '../actions/moderation.js';
 import { checkAccess, isAdmin } from '../security/access.js';
@@ -706,16 +706,9 @@ export async function handleMessageCreate(
   const esOwner = settings.access.ownerUsers.includes(ownerId);
   const avanzado = esOwner && isDM ? parseAdvancedCommand(message.content) : null;
   if (avanzado && deps.agent) {
-    const imagenes: Array<{ mime: string; base64: string }> = [];
-    if (message.attachments.size > 0 && deps.brain) {
-      const recogidas = await collectImageParts(message, {
-        ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-        maxImages: 4,
-      });
-      for (const part of recogidas.parts) {
-        if (part.type === 'image') imagenes.push({ mime: part.mimeType, base64: part.data });
-      }
-    }
+    // El comando advanced es explícito: solo usa lo que trae el mensaje o lo
+    // que cita, no una imagen suelta del historial.
+    const imagenes = await collectDrawReferenceParts(message, deps, { recentFallback: false });
     let apariencia: string | null = null;
     if (imagenes.length > 0 && deps.brain) {
       apariencia = await describeReferenceAppearance({
@@ -783,16 +776,29 @@ export async function handleMessageCreate(
   // texto, que se niega por alineamiento aunque la herramienta sí pueda.
   const pedidoAdulto = esOwner && isDM ? detectAdultDrawRequest(message.content) : null;
   if (pedidoAdulto && deps.agent) {
+    // El bypass no puede perder la foto que la persona acaba de mandar: si
+    // pide «rehacer esta imagen», esa imagen es la referencia principal. Sin
+    // adjunto, «rehacer» toma el último dibujo del mismo canal como base.
+    const referencias = await collectDrawReferenceParts(message, deps);
+    const correctionOf =
+      referencias.length === 0 && looksLikeRedoRequest(message.content)
+        ? await deps.agent.lastDrawingId(message.channelId)
+        : undefined;
     const job = deps.agent.forceDraw({
       prompt: pedidoAdulto,
       channelId: message.channelId,
       userId: ownerId,
       requestKey: `draw:${message.channelId}:${message.id}`,
       nsfw: true,
+      ...(referencias.length > 0 ? { references: referencias } : {}),
+      ...(correctionOf ? { correctionOf } : {}),
     });
     if (job) {
       // Sin respuesta instantánea: se entrega cuando el dibujo esté listo.
-      deps.logger.info({ jobId: job.id }, 'Dibujo adulto encargado por bypass del owner');
+      deps.logger.info(
+        { jobId: job.id, references: referencias.length, correctionOf },
+        'Dibujo adulto encargado por bypass del owner',
+      );
       return;
     }
   }
@@ -2281,6 +2287,85 @@ function looksLikeGreeting(text: string): boolean {
 }
 
 export const __testing = { isSupportedChannel, isMentioned, channelPolicy };
+
+/** Mínimo de un mensaje para mirar sus adjuntos sin acoplar todo discord.js. */
+interface DrawReferenceMessage {
+  author?: { id?: string; bot?: boolean };
+  attachments?: { values(): Iterable<{ contentType?: string | null }> };
+}
+
+function hasImageAttachment(message: DrawReferenceMessage): boolean {
+  for (const file of message.attachments?.values() ?? []) {
+    const mime = (file.contentType ?? '').toLowerCase();
+    if (!mime || mime.startsWith('image/') || mime === 'application/octet-stream') return true;
+  }
+  return false;
+}
+
+function iterateMessages(batch: unknown): Message[] {
+  if (!batch || typeof batch !== 'object') return [];
+  if (Array.isArray(batch)) return batch as Message[];
+  const values = (batch as { values?: () => Iterable<Message> }).values;
+  return typeof values === 'function' ? [...values.call(batch)] : [];
+}
+
+/**
+ * Reúne las imágenes que deben acompañar un pedido de dibujo: las del propio
+ * mensaje, las del mensaje citado y, si no hay ninguna, la última imagen que
+ * mandó esa persona al canal. Así «rehacer esta imagen» conserva la foto que
+ * la persona acaba de enviar y no dibuja a otro personaje.
+ */
+export async function collectDrawReferenceParts(
+  message: Message,
+  deps: Pick<HandlerDeps, 'fetchImpl'>,
+  options: { recentFallback?: boolean } = {},
+): Promise<Array<{ mime: string; base64: string }>> {
+  const images: Array<{ mime: string; base64: string }> = [];
+  const seen = new Set<string>();
+  const collect = async (target: Message | null | undefined): Promise<void> => {
+    if (!target || target.attachments.size === 0 || images.length >= 4) return;
+    const parts = await collectImageParts(target, {
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      maxImages: Math.max(1, 4 - images.length),
+    });
+    for (const part of parts.parts) {
+      if (part.type !== 'image' || seen.has(part.data)) continue;
+      seen.add(part.data);
+      images.push({ mime: part.mimeType, base64: part.data });
+      if (images.length >= 4) break;
+    }
+  };
+  await collect(message);
+  const channel = message.channel as unknown as {
+    messages?: {
+      fetch: (options?: { limit?: number } | string) => Promise<unknown>;
+    };
+  };
+  if (images.length < 4 && message.reference?.messageId && channel.messages) {
+    try {
+      const quoted = await channel.messages.fetch(message.reference.messageId);
+      if (quoted && typeof quoted === 'object' && 'attachments' in quoted) {
+        await collect(quoted as Message);
+      }
+    } catch {
+      // Un mensaje borrado o inaccesible no debe romper el dibujo.
+    }
+  }
+  if (images.length === 0 && channel.messages && options.recentFallback !== false) {
+    try {
+      const batch = await channel.messages.fetch({ limit: 10 });
+      for (const entry of iterateMessages(batch)) {
+        if (entry.author?.id !== message.author.id || entry.author.bot) continue;
+        if (!hasImageAttachment(entry)) continue;
+        await collect(entry);
+        if (images.length > 0) break;
+      }
+    } catch {
+      // El historial es un extra: sin él se sigue con el prompt solo.
+    }
+  }
+  return images.slice(0, 4);
+}
 
 /**
  * Detecta un pedido de dibujo con contenido adulto. No sustituye al modelo

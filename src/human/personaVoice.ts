@@ -94,7 +94,7 @@ export class PersonaVoice implements VoiceLinePort {
         `Eres ${persona.name}. ${persona.systemPrompt ?? ''}`.trim(),
         persona.tone ? `Tono: ${persona.tone}.` : '',
         'Vas a escribir UN solo mensaje breve de chat, con tu propia voz, sobre algo que acabas de hacer o que pasó. Hablas tú, en primera persona, como en la conversación de abajo: mismo registro, sin sonar a aviso automático ni a asistente.',
-        'No expliques el proceso, no pidas permiso, no añadas advertencias ni opiniones sobre si lo pedido está bien o mal, y no inventes datos que no estén en la lista. No repitas una frase que ya hayas dicho en el hilo.',
+        'No expliques el proceso, no pidas permiso, no añadas advertencias ni opiniones sobre si lo pedido está bien o mal, y no inventes datos que no estén en la lista. No repitas una frase que ya hayas dicho en el hilo. No menciones filtros, modelos, proveedores ni cómo se genera la imagen.',
         must.length > 0
           ? `Incluye tal cual, sin cambiarlos: ${must.map((item) => `«${item}»`).join(' ')}.`
           : '',

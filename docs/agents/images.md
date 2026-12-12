@@ -191,11 +191,24 @@ imágenes pendientes de las últimas 2 horas.
 ## Imágenes de referencia y permisos
 
 Cada dibujo puede llevar referencias para salir fiel a la apariencia y al
-estilo. Se juntan, en este orden y hasta 7: la imagen que se corrige, las
+estilo. Se juntan, en este orden y hasta 6: la imagen que se corrige, las
 imágenes adjuntas en el mensaje que pide el dibujo y en el mensaje citado (o
 las de `referenceMessageId`), las **referencias fijas** subidas desde el panel
 y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
 
+- Las referencias de la persona van primero y no se diluyen con el panel: con
+  foto propia, el panel aporta como mucho dos imágenes más. El prompt pide
+  conservar su rostro, pelo, complexión, ropa y accesorios, y adaptar la pose a
+  la indicación. Sin foto propia, las del panel son solo de estilo.
+- Si el proveedor rechaza una imagen de entrada, no se pierde el personaje:
+  1. se reintenta solo con la foto de la persona, descartando el panel;
+  2. si también la rechaza, un modelo de visión describe su apariencia y su
+     composición (pose y encuadre) y se dibuja solo con texto.
+  El bloque de prompt NSFW configurado por el owner se mantiene intacto en los
+  dos pasos.
+- El bypass adulto del owner (solo MD) también usa las imágenes del mensaje o
+  del mensaje citado. Si pide «rehacer» sin adjunto, toma el último dibujo del
+  mismo canal como base.
 - Las referencias fijas viven en `<outputDir>/references/` con un `index.json`.
   Solo el owner las gestiona con `GET/POST/DELETE /api/image-references`; se
   valida la firma del archivo (PNG, JPEG o WEBP), 8 MB por imagen y 8 como
@@ -247,7 +260,8 @@ y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
 
 ```bash
 npm run typecheck
-npx vitest run test/self-image.test.ts test/agent.test.ts test/media.test.ts
+npx vitest run test/self-image.test.ts test/agent.test.ts test/media.test.ts \
+  test/image-reference-fallback.test.ts test/draw-references.test.ts
 npm run build
 ```
 

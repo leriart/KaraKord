@@ -601,6 +601,8 @@ export class AgentService implements AgentToolPort {
     nsfw?: boolean;
     /** Imágenes de referencia (apariencia y, opcionalmente, pose). */
     references?: Array<{ mime: string; base64: string }>;
+    /** Dibujo anterior que se rehace o corrige. */
+    correctionOf?: string;
   }): ImageJob | null {
     if (!this.deps.image) return null;
     const job = this.deps.image.startJob({
@@ -610,6 +612,7 @@ export class AgentService implements AgentToolPort {
       userId: input.userId,
       requestedBy: input.userId,
       ...(input.requestKey ? { requestKey: input.requestKey } : {}),
+      ...(input.correctionOf ? { correctionOf: input.correctionOf } : {}),
       // Es una orden explícita: salta el dedupe por similitud de prompt, pero
       // no la idempotencia por mensaje (`requestKey`).
       force: true,
@@ -621,6 +624,17 @@ export class AgentService implements AgentToolPort {
     // El dibujo va en paralelo: no se marca "escribiendo" ni se bloquea el
     // canal. La imagen se entrega sola al terminar y Neisa sigue conversando.
     return job;
+  }
+
+  /** Id del último dibujo de un canal, para rehacerlo sin adjunto. */
+  async lastDrawingId(channelId: string): Promise<string | undefined> {
+    if (!this.deps.image) return undefined;
+    try {
+      const records = await this.deps.image.gallery(30);
+      return records.find((record) => record.channelId === channelId)?.id;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Herramientas que el modelo puede usar mientras redacta una respuesta. */

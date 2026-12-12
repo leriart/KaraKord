@@ -91,6 +91,18 @@ Reglas:
 - Una sola frase en inglés, máximo 90 palabras.
 - Nunca menciones artistas, marcas ni texto de la imagen.`;
 
+const APPEARANCE_AND_SCENE_SYSTEM = `Eres director de arte. Miras una imagen de referencia y
+describes lo necesario para que otra IA reconstruya la misma escena sin verla.
+
+Incluye: apariencia del personaje (adulto, complexión, pelo, ojos, rasgos), pose y postura,
+encuadre (plano y ángulo) y los elementos del fondo que importan.
+
+Reglas:
+- No inventes lo que no se ve.
+- No menciones artistas, marcas, texto ni la calidad de la imagen.
+- No describas actos sexuales explícitos; céntrate en la apariencia y la composición.
+- Una sola frase en inglés, máximo 120 palabras.`;
+
 /** Extrae la apariencia de un personaje a partir de imágenes de referencia. */
 export async function describeReferenceAppearance(input: {
   brain: Brain;
@@ -98,13 +110,18 @@ export async function describeReferenceAppearance(input: {
   references: PromptReference[];
   /** Si es true, no describe la ropa (para contenido sin ropa). */
   omitClothing?: boolean;
+  /** Incluye pose, encuadre y composición de la referencia. */
+  includeScene?: boolean;
 }): Promise<string | null> {
-  const { brain, logger, references, omitClothing } = input;
+  const { brain, logger, references, omitClothing, includeScene } = input;
   if (references.length === 0) return null;
   try {
-    const instruccion = omitClothing
-      ? 'Describe la apariencia de este personaje SIN mencionar su ropa.'
-      : 'Describe la apariencia de este personaje.';
+    const instruccion = includeScene
+      ? `Describe la apariencia del personaje y la composición de la imagen.${omitClothing ? ' No menciones su ropa.' : ''}`
+      : omitClothing
+        ? 'Describe la apariencia de este personaje SIN mencionar su ropa.'
+        : 'Describe la apariencia de este personaje.';
+    const system = includeScene ? APPEARANCE_AND_SCENE_SYSTEM : APPEARANCE_SYSTEM;
     const parts = [
       { type: 'text' as const, text: instruccion },
       ...references.slice(0, 4).map((reference) => ({
@@ -116,7 +133,7 @@ export async function describeReferenceAppearance(input: {
     const reply = await brain.chat({
       sessionKey: 'karakord:image-appearance',
       messages: [
-        { role: 'system', content: APPEARANCE_SYSTEM },
+        { role: 'system', content: system },
         { role: 'user', content: instruccion, parts },
       ],
       maxTokens: 1_500,
@@ -126,7 +143,7 @@ export async function describeReferenceAppearance(input: {
     });
     const text = reply.text.replace(/\s+/g, ' ').trim();
     if (text.length < 15) return null;
-    return text.slice(0, 700);
+    return text.slice(0, includeScene ? 900 : 700);
   } catch (error) {
     logger.warn({ err: error }, 'No se pudo extraer la apariencia de las referencias');
     return null;

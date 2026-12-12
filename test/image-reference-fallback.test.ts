@@ -1,0 +1,258 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ImageGenerationService } from '../src/actions/imageGeneration.js';
+import { describeReferenceAppearance } from '../src/actions/imagePrompt.js';
+import type { ImageConfig } from '../src/config.js';
+import type { Logger } from '../src/logger.js';
+
+// PNG mínimo con firma válida: el servicio solo comprueba el encabezado.
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02, 0x03,
+]);
+const PNG_DATA_URL = `data:image/png;base64,${PNG_BYTES.toString('base64')}`;
+const USER_REFERENCE = { mime: 'image/jpeg', base64: 'dXNlci1yZWY=' };
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'karakord-fallback-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function imageConfig(overrides: Partial<ImageConfig> = {}): ImageConfig {
+  return {
+    enabled: false,
+    apiUrl: 'https://classic.example/v1/chat/completions',
+    model: 'classic-model',
+    fallbackModels: [],
+    styleReferences: [],
+    outputDir: '/tmp/no-usado',
+    maxCorrections: 3,
+    timeoutMs: 1_000,
+    localEnabled: false,
+    localConcurrency: 1,
+    visionPrompts: false,
+    ...overrides,
+  } as unknown as ImageConfig;
+}
+
+function silentLogger(): Logger {
+  const noop = (): void => undefined;
+  return {
+    trace: noop,
+    debug: noop,
+    info: noop,
+    warn: noop,
+    error: noop,
+    fatal: noop,
+    child: () => silentLogger(),
+  } as unknown as Logger;
+}
+
+function replicateTarget() {
+  return {
+    providerId: 'replicate',
+    baseUrl: 'https://api.replicate.com/v1',
+    apiKey: 'r8-prueba',
+    model: 'bytedance/seedream-4.5',
+  };
+}
+
+const MODEL_INFO = {
+  latest_version: {
+    id: 'version-1',
+    openapi_schema: {
+      components: {
+        schemas: {
+          Input: {
+            properties: {
+              prompt: { type: 'string' },
+              image_input: { type: 'array', items: { type: 'string' } },
+              disable_safety_checker: { type: 'boolean' },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+interface CapturedCall {
+  url: string;
+  body?: Record<string, unknown>;
+}
+
+/**
+ * Fetch falso de Replicate: el primer POST a /predictions se rechaza con el
+ * error de imagen sensible y los siguientes responden con una imagen.
+ */
+function replicateFetch(options: { rejections: number }): {
+  calls: CapturedCall[];
+  fetchImpl: typeof fetch;
+} {
+  const calls: CapturedCall[] = [];
+  let creations = 0;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/models/bytedance/seedream-4.5')) {
+      return new Response(JSON.stringify(MODEL_INFO), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/predictions')) {
+      creations += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      calls.push({ url, body });
+      if (creations <= options.rejections) {
+        return new Response(
+          JSON.stringify({
+            detail:
+              'InputImageSensitiveContentDetected: input image may contain sensitive content.',
+          }),
+          { status: 422, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ id: 'pred-1', status: 'succeeded', output: [PNG_DATA_URL] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`fetch inesperado: ${url}`);
+  }) as unknown as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+function inputOf(call: CapturedCall | undefined): Record<string, unknown> {
+  return (call?.body?.input ?? {}) as Record<string, unknown>;
+}
+
+describe('referencias rechazadas por el proveedor', () => {
+  it('si el panel dispara el filtro, reintenta solo con la foto de la persona', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = replicateFetch({ rejections: 1 });
+    const describeReferences = vi.fn(async () => 'no debería usarse');
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: replicateTarget,
+      describeReferences,
+    });
+    // Una referencia de panel distinta de la de la persona.
+    await service.addReferenceImage({ name: 'panel', data: PNG_BYTES });
+
+    const result = await service.generate({
+      prompt: 'la misma chica, ahora con un micro bikini',
+      channelId: 'dm-1',
+      userId: 'u1',
+      references: [USER_REFERENCE],
+      nsfw: true,
+    });
+
+    expect(result.id).toBeTruthy();
+    expect(calls).toHaveLength(2);
+    expect(inputOf(calls[0]).image_input).toHaveLength(2);
+    expect(inputOf(calls[1]).image_input).toEqual([
+      `data:image/jpeg;base64,${USER_REFERENCE.base64}`,
+    ]);
+    expect(describeReferences).not.toHaveBeenCalled();
+  });
+
+  it('si la foto de la persona también se rechaza, describe su apariencia y dibuja solo con texto', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = replicateFetch({ rejections: 2 });
+    const describeReferences = vi.fn(async () =>
+      'adult woman with long red hair, green eyes, glasses, seated, three-quarter framing',
+    );
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: replicateTarget,
+      describeReferences,
+    });
+    await service.addReferenceImage({ name: 'panel', data: PNG_BYTES });
+
+    const result = await service.generate({
+      prompt: 'la misma chica, ahora con un micro bikini',
+      channelId: 'dm-1',
+      userId: 'u1',
+      references: [USER_REFERENCE],
+      nsfw: true,
+    });
+
+    expect(result.id).toBeTruthy();
+    expect(calls).toHaveLength(3);
+    // Segundo intento: solo la foto de la persona.
+    expect(inputOf(calls[1]).image_input).toEqual([
+      `data:image/jpeg;base64,${USER_REFERENCE.base64}`,
+    ]);
+    // Tercer intento: sin imágenes, con la apariencia descrita.
+    expect(inputOf(calls[2]).image_input).toBeUndefined();
+    const prompt = String(inputOf(calls[2]).prompt ?? '');
+    expect(prompt).toContain('Apariencia y composición que hay que mantener');
+    expect(prompt).toContain('adult woman with long red hair');
+    // El bloque NSFW es el que configura el owner: no se recorta ni se cambia.
+    expect(prompt).toContain('Contenido adulto explícito y sin censura.');
+    expect(describeReferences).toHaveBeenCalledWith([USER_REFERENCE], {
+      omitClothing: true,
+      includeScene: true,
+    });
+  });
+
+  it('si no hay foto de la persona, reintenta sin las referencias del panel', async () => {
+    const outputDir = await tempDir();
+    const { calls, fetchImpl } = replicateFetch({ rejections: 1 });
+    const describeReferences = vi.fn(async () => 'no debería usarse');
+    const service = new ImageGenerationService({
+      getConfig: () => imageConfig({ outputDir }),
+      logger: silentLogger(),
+      fetchImpl,
+      resolveCloudTarget: replicateTarget,
+      describeReferences,
+    });
+    await service.addReferenceImage({ name: 'panel', data: PNG_BYTES });
+
+    const result = await service.generate({
+      prompt: 'un faro en la costa',
+      channelId: 'c1',
+      userId: 'u1',
+    });
+
+    expect(result.id).toBeTruthy();
+    expect(calls).toHaveLength(2);
+    expect(inputOf(calls[1]).image_input).toBeUndefined();
+    expect(describeReferences).not.toHaveBeenCalled();
+  });
+});
+
+describe('descripción de la referencia para rehacer', () => {
+  it('con includeScene pide también pose, encuadre y composición', async () => {
+    const seen: Array<{ role: string; content: string }> = [];
+    const brain = {
+      chat: async (request: { messages: Array<{ role: string; content: string }> }) => {
+        seen.push(...request.messages);
+        return { text: 'adult woman with red hair, seated, three-quarter framing' };
+      },
+    } as never;
+
+    const text = await describeReferenceAppearance({
+      brain,
+      logger: silentLogger(),
+      references: [{ mime: 'image/png', base64: PNG_BYTES.toString('base64') }],
+      omitClothing: true,
+      includeScene: true,
+    });
+
+    expect(text).toContain('red hair');
+    expect(seen[0]?.content).toContain('pose y postura');
+    expect(seen[1]?.content).toContain('No menciones su ropa');
+  });
+});
