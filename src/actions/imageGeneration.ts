@@ -679,12 +679,11 @@ export class ImageGenerationService {
     // Su trazo va siempre que no pidan un estilo: una imagen de estilo si hay
     // referencias de personaje (para no competir con ellas) y dos si no hay.
     const useOwnStyle = !asksStyle;
-    const styleRefs = useOwnStyle
-      ? (await this.loadReferencePool(config)).slice(0, userReferences.length > 0 ? 1 : 2)
-      : [];
-    const pool = wantsHer
-      ? (await this.loadReferencePool(config)).slice(0, 1)
-      : styleRefs;
+    // Todas sus referencias de estilo, no una muestra: así el trazo sale
+    // consistente en cada dibujo.
+    const styleRefs = useOwnStyle ? await this.loadReferencePool(config) : [];
+    // Para un dibujo de ella misma también van todas (apariencia + trazo).
+    const pool = wantsHer ? await this.loadReferencePool(config) : styleRefs;
     const references = dedupeReferences([...userReferences, ...pool], panelCap);
     // El estilo viaja sobre todo en el prompt que escribe el compositor con
     // visión. Al generador se le mandan pocas imágenes para que no manden
@@ -715,13 +714,13 @@ export class ImageGenerationService {
             ? [pool[0], userReferences[0]!]
             : [
                 ...(twoSubjects ? userReferences.slice(0, 2) : userReferences.slice(0, 1)),
-                ...(styleRef ? [styleRef] : []),
+                ...styleRefs,
               ],
-          3,
+          MAX_STYLE_REFERENCES,
         )
       : referenceDigest
         ? userReferences.slice(0, 1)
-        : references.slice(0, 2);
+        : references.slice(0, MAX_STYLE_REFERENCES);
     this.deps.logger.info(
       {
         sent: sent.length,
@@ -742,7 +741,7 @@ export class ImageGenerationService {
       wantsCharacter && pool[0]
         ? dedupeReferences([pool[0], ...userReferences.slice(0, 2)], 3)
         : hasSubjectPhoto
-          ? dedupeReferences([...userReferences.slice(0, 2), ...(styleRef ? [styleRef] : [])], 3)
+          ? dedupeReferences([...userReferences.slice(0, 2), ...styleRefs], 4)
           : references.slice(0, 3);
     if (config.visionPrompts && this.deps.composePrompt && composerReferences.length > 0) {
       const composed = await this.deps.composePrompt(prompt, composerReferences, {
@@ -779,6 +778,8 @@ export class ImageGenerationService {
       generationReferences.length,
       input.nsfw === true,
       hasSubjectPhoto,
+      undefined,
+      styleRefs.length > 0,
     );
     const run = (promptText: string, refs: Array<{ mime: string; base64: string }>): Promise<RenderedImage> =>
       config.localEnabled
@@ -935,8 +936,10 @@ export class ImageGenerationService {
       );
     }
     try {
+      const size = sizeForPrompt(prompt);
       const result = await generateCloudImage(effective, {
         prompt,
+        ...(size ? { size } : {}),
         nsfw,
         timeoutMs: config.timeoutMs,
         ...(acceptedReferences.length > 0 ? { references: acceptedReferences } : {}),
@@ -963,6 +966,7 @@ export class ImageGenerationService {
           message,
         );
       if (shouldFallback) {
+        const fallbackSize = sizeForPrompt(prompt);
         for (const alt of config.fallbackModels) {
           if (alt === effective.model) continue;
           try {
@@ -970,6 +974,7 @@ export class ImageGenerationService {
               { ...effective, model: alt },
               {
                 prompt,
+                ...(fallbackSize ? { size: fallbackSize } : {}),
                 nsfw,
                 timeoutMs: config.timeoutMs,
                 ...(acceptedReferences.length > 0 ? { references: acceptedReferences } : {}),
@@ -1357,6 +1362,7 @@ export class ImageGenerationService {
     nsfw = false,
     subjectReference = false,
     appearance?: string,
+    withStyleReference = false,
   ): string {
     // Con una foto enviada por la persona, la referencia manda sobre el
     // personaje: se conserva su identidad y no se inventa otro. Sin foto,
@@ -1377,6 +1383,15 @@ export class ImageGenerationService {
 
     if (appearance) {
       base.push(`Apariencia y composición que hay que mantener: ${appearance}.`);
+    }
+
+    if (withStyleReference) {
+      // Sin esto el modelo ignora la imagen de estilo y devuelve algo genérico.
+      base.push(
+        'La imagen adjunta es SOLO referencia de estilo: imita su técnica de dibujo, su tipo de trazo, ' +
+          'su paleta y su forma de iluminar. No copies su contenido, su pose ni a sus personajes. ' +
+          'Usa exactamente ese acabado para la escena que se pide.',
+      );
     }
 
     // Dos personajes en la misma escena: el modelo tiende a fundirlos y les
@@ -1467,6 +1482,14 @@ function extensionOfMime(mime: string): string {
  * texto acaba enviándose como descripción del dibujo. Se reconocen las
  * fórmulas habituales en español e inglés al principio del texto.
  */
+
+/** Tamaño pedido en el encargo; si no dice nada, el modelo decide. */
+export function sizeForPrompt(prompt: string): string | undefined {
+  if (/(vertical|retrato|de pie|formato vertical)/iu.test(prompt)) return '1024x1536';
+  if (/(horizontal|apaisado|panor[aá]mic|formato horizontal)/iu.test(prompt)) return '1536x1024';
+  return undefined;
+}
+
 export function looksLikeRefusal(text: string): boolean {
   const head = text.trim().toLowerCase().slice(0, 220);
   if (!head) return true;
@@ -1488,6 +1511,8 @@ export function looksLikeRefusal(text: string): boolean {
 
 /** Tope de referencias distintas que se mandan al modelo de imagen. */
 const MAX_REFERENCES = 6;
+/** Tope de imágenes de estilo que se mandan al generador. */
+const MAX_STYLE_REFERENCES = 8;
 
 /** Copia barajada (Fisher-Yates). No muta el arreglo original. */
 function shuffle<T>(input: readonly T[]): T[] {
