@@ -524,13 +524,19 @@ export class ImageGenerationService {
     if (corrections > config.maxCorrections) {
       throw new Error(`máximo ${config.maxCorrections} correcciones por imagen`);
     }
-    // Cualquier origen de referencias pasa por la misma limpieza: sin esto,
-    // las referencias explícitas se saltaban la deduplicación y la petición
-    // salía con la misma imagen repetida varias veces.
+    // Orden de preferencia de referencias:
+    // 1) la imagen que manda la persona (adjunta o citada),
+    // 2) la imagen que se está corrigiendo,
+    // 3) referencias del panel, barajadas para no repetir siempre el mismo estilo.
+    // Se deduplica al final, así que una misma imagen no ocupa dos huecos.
+    const sent = input.referenceUrls ?? [];
+    const explicit = input.references ?? [];
+    // Con referencias explícitas también se completa con el panel: la imagen
+    // enviada ocupa el primer puesto y las del panel rellenan el resto.
     const references = dedupeReferences(
-      input.references?.length
-        ? input.references
-        : await this.loadReferences(config, parent?.path, input.referenceUrls),
+      explicit.length > 0
+        ? [...explicit, ...(await this.loadReferencePool(config))]
+        : await this.loadReferences(config, parent?.path, sent),
       MAX_REFERENCES,
     );
     // El prompt final lo escribe un modelo que ve las referencias; si falla,
@@ -831,11 +837,48 @@ export class ImageGenerationService {
       }
     }
     // Referencias fijas subidas desde el panel y, después, las del entorno.
-    for (const reference of await this.listReferenceImages()) {
+    // Se eligen al azar: usar siempre las mismas imágenes sesga todos los
+    // dibujos hacia un único estilo. La referencia que manda el usuario ya
+    // entró antes, así que ocupa el primer puesto.
+    const panel = await this.listReferenceImages();
+    for (const reference of shuffle(panel)) {
       await addPath(join(this.referenceDir(config), `${reference.id}${extensionOfMime(reference.mime)}`));
     }
-    for (const path of config.styleReferences) await addPath(path);
+    for (const path of shuffle(config.styleReferences)) await addPath(path);
     return refs;
+  }
+
+  /**
+   * Referencias del panel y del entorno, barajadas. Se usan para rellenar los
+   * huecos que deja la imagen que manda la persona, sin fijar siempre el mismo
+   * estilo.
+   */
+  private async loadReferencePool(
+    config: ImageConfig,
+  ): Promise<Array<{ mime: string; base64: string }>> {
+    const out: Array<{ mime: string; base64: string }> = [];
+    for (const reference of shuffle(await this.listReferenceImages())) {
+      const path = join(this.referenceDir(config), `${reference.id}${extensionOfMime(reference.mime)}`);
+      try {
+        const bytes = await readFile(path);
+        out.push({ mime: reference.mime, base64: bytes.toString('base64') });
+      } catch (error) {
+        this.deps.logger.debug({ err: error, path }, 'No se pudo leer referencia del panel');
+      }
+    }
+    for (const path of shuffle(config.styleReferences)) {
+      try {
+        const bytes = await readFile(path);
+        const ext = extname(path).toLowerCase();
+        out.push({
+          mime: ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg',
+          base64: bytes.toString('base64'),
+        });
+      } catch (error) {
+        this.deps.logger.debug({ err: error, path }, 'No se pudo leer referencia del entorno');
+      }
+    }
+    return out;
   }
 
   private referenceDir(config: ImageConfig): string {
@@ -994,6 +1037,16 @@ function extensionOfMime(mime: string): string {
 
 /** Tope de referencias distintas que se mandan al modelo de imagen. */
 const MAX_REFERENCES = 6;
+
+/** Copia barajada (Fisher-Yates). No muta el arreglo original. */
+function shuffle<T>(input: readonly T[]): T[] {
+  const out = [...input];
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j]!, out[i]!];
+  }
+  return out;
+}
 
 /**
  * Deja solo referencias distintas (por SHA-256 del contenido) y como mucho

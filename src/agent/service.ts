@@ -3930,6 +3930,13 @@ export class AgentService implements AgentToolPort {
                 : null;
               referenceUrls = [...imagesOf(current), ...imagesOf(quoted)];
             }
+            // En MD la imagen suele llegar antes que la petición: si este
+            // mensaje no trae ninguna, se toma la última que la persona envió
+            // al mismo canal. Así «te mando esta foto» + «dibújame algo»
+            // funciona como un solo encargo.
+            if (!referenceUrls || referenceUrls.length === 0) {
+              referenceUrls = await recentAttachmentUrls(referenceChannel, event.userId, 10);
+            }
             referenceUrls = referenceUrls?.slice(0, 4);
           } catch (error) {
             this.deps.logger.debug(
@@ -6582,7 +6589,11 @@ export class AgentService implements AgentToolPort {
   ): Promise<{
     id: string;
     send: (options: Record<string, unknown>) => Promise<{ id: string }>;
-    messages?: { fetch: (messageId: string) => Promise<Message | null> };
+    messages?: {
+      fetch: ((messageId: string) => Promise<Message | null>) & {
+        (options?: { limit?: number; before?: string }): Promise<unknown>;
+      };
+    };
   } | null> {
     if (!channelId) return null;
     const channel = await this.deps.client.channels.fetch(channelId).catch(() => null);
@@ -6815,4 +6826,58 @@ export function serializeToolOutcome(tool: string, result: ToolOutcome): string 
 
 function isReadOnlyTool(name: string): boolean {
   return AGENT_TOOLS.some((tool) => tool.name === name && tool.readOnly === true);
+}
+
+/** Mínimo para leer adjuntos de un mensaje de Discord sin acoplar el tipo. */
+interface AttachmentMessage {
+  author?: { id?: string; bot?: boolean };
+  attachments?: { values(): Iterable<{ contentType?: string | null; url?: string }> };
+}
+
+/**
+ * Últimos adjuntos de imagen que una persona mandó al canal.
+ *
+ * Sirve para el flujo por MD donde la foto llega en un mensaje y la petición
+ * del dibujo en otro: sin esto, «te mando esta foto» + «dibújame algo» se
+ * quedaba sin referencia.
+ */
+export async function recentAttachmentUrls(
+  channel: {
+    messages?: {
+      fetch: ((messageId: string) => Promise<Message | null>) & {
+        (options?: { limit?: number; before?: string }): Promise<unknown>;
+      };
+    };
+  } | null,
+  userId: string | undefined,
+  lookback = 10,
+): Promise<string[]> {
+  if (!channel?.messages || !userId) return [];
+  let batch: unknown;
+  try {
+    batch = await channel.messages.fetch({ limit: Math.max(1, Math.min(lookback, 50)) });
+  } catch {
+    return [];
+  }
+  const urls: string[] = [];
+  for (const message of iterMessages(batch)) {
+    const author = message.author;
+    // Solo lo que mandó esa persona; nunca adjuntos del propio bot.
+    if (!author || author.id !== userId || author.bot === true) continue;
+    for (const file of message.attachments?.values() ?? []) {
+      if (!file.url) continue;
+      if (!(file.contentType ?? '').startsWith('image/')) continue;
+      if (!urls.includes(file.url)) urls.push(file.url);
+    }
+    if (urls.length >= 4) break;
+  }
+  return urls.slice(0, 4);
+}
+
+/** Itera un resultado de fetch (Collection o arreglo) de forma genérica. */
+function iterMessages(batch: unknown): AttachmentMessage[] {
+  if (!batch || typeof batch !== 'object') return [];
+  if (Array.isArray(batch)) return batch as AttachmentMessage[];
+  const values = (batch as { values?: () => Iterable<AttachmentMessage> }).values;
+  return typeof values === 'function' ? [...values.call(batch)] : [];
 }
