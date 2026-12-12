@@ -602,8 +602,16 @@ export class ImageGenerationService {
     // El estilo viaja sobre todo en el prompt que escribe el compositor con
     // visión. Al generador se le mandan pocas imágenes para que no manden
     // ellas: con foto de la persona, solo esa; sin foto, dos de estilo.
+    // Si piden a Neisa, su apariencia canónica va con la pose: la referencia
+    // de pose sola borraba el pelo rosa y los lentes.
+    const wantsCharacter = /\b(neisa|ti misma|tu estilo|mi estilo|tu personaje|de ti)\b/i.test(
+      prompt,
+    );
     const generationReferences = hasSubjectPhoto
-      ? userReferences.slice(0, 1)
+      ? dedupeReferences(
+          wantsCharacter && pool[0] ? [pool[0], userReferences[0]!] : userReferences.slice(0, 1),
+          2,
+        )
       : references.slice(0, 2);
     this.deps.logger.info(
       {
@@ -621,7 +629,12 @@ export class ImageGenerationService {
     // compositor mira solo esa foto: las del panel son de estilo y antes le
     // hacían describir a otro personaje.
     let finalPrompt = prompt;
-    const composerReferences = hasSubjectPhoto ? userReferences.slice(0, 3) : references.slice(0, 3);
+    const composerReferences =
+      wantsCharacter && pool[0]
+        ? dedupeReferences([pool[0], ...userReferences.slice(0, 2)], 3)
+        : hasSubjectPhoto
+          ? userReferences.slice(0, 3)
+          : references.slice(0, 3);
     if (config.visionPrompts && this.deps.composePrompt && composerReferences.length > 0) {
       const composed = await this.deps.composePrompt(prompt, composerReferences, {
         subjectReference: hasSubjectPhoto,
@@ -1028,7 +1041,13 @@ export class ImageGenerationService {
     config: ImageConfig,
   ): Promise<Array<{ mime: string; base64: string }>> {
     const out: Array<{ mime: string; base64: string }> = [];
-    for (const reference of shuffle(await this.listReferenceImages())) {
+    const all = await this.listReferenceImages();
+    // La referencia llamada «Neisa» va siempre primera: es su apariencia.
+    const canonical = all.find((reference) => /^neisa$/i.test(reference.name ?? ''));
+    const ordered = canonical
+      ? [canonical, ...shuffle(all.filter((reference) => reference.id !== canonical.id))]
+      : shuffle(all);
+    for (const reference of ordered) {
       const path = join(this.referenceDir(config), `${reference.id}${extensionOfMime(reference.mime)}`);
       try {
         const bytes = await readFile(path);

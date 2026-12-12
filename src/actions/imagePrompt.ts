@@ -31,6 +31,9 @@ Reglas:
 - Redacta una sola frase en INGLÉS, entre 60 y 130 palabras, en orden: sujeto y acción,
   encuadre, entorno, vestuario, luz, estilo pictórico.
 - Describe la escena nueva que se pide; no copies la composición de las referencias.
+- Conserva literalmente los rasgos que pide la persona: color y forma del pelo, lentes,
+  ropa, accesorios y edad. No los cambies, no los omitas y no los sustituyas por los
+  de la referencia. Si pide pelo rosa y lentes, el prompt dice pelo rosa y lentes.
 - Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
 - Nada de explicaciones, etiquetas ni comillas: devuelve solo el prompt.`;
 
