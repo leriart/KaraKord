@@ -62,12 +62,22 @@ export interface CloudImageResult {
 export class ImageProviderError extends Error {
   readonly status?: number;
   readonly retryable: boolean;
+  /**
+   * Motivo normalizado del proveedor. `input_sensitive` marca que rechazó una
+   * imagen de entrada: el texto del error se trunca y el código original se
+   * pierde, así que se guarda aparte para poder reintentar sin referencias.
+   */
+  readonly code?: string;
 
-  constructor(message: string, options: { status?: number; retryable?: boolean } = {}) {
+  constructor(
+    message: string,
+    options: { status?: number; retryable?: boolean; code?: string } = {},
+  ) {
     super(message);
     this.name = 'ImageProviderError';
     if (options.status !== undefined) this.status = options.status;
     this.retryable = options.retryable === true;
+    if (options.code !== undefined) this.code = options.code;
   }
 }
 
@@ -776,11 +786,16 @@ async function generateReplicateImage(
   }
 
   if (String(prediction.status) !== 'succeeded') {
-    const reason = sanitize(
-      String(prediction.error ?? `estado ${String(prediction.status)}`),
-      target.apiKey,
-    );
-    throw new ImageProviderError(`Replicate: ${reason}`, { retryable: true });
+    const rawReason = String(prediction.error ?? `estado ${String(prediction.status)}`);
+    const reason = sanitize(rawReason, target.apiKey);
+    // El motivo se trunca en normalizeError; el código se conserva aquí para
+    // que el reintento sin referencias se dispare de forma fiable.
+    const inputSensitive =
+      /InputImageSensitiveContentDetected|input image may contain sensitive/i.test(rawReason);
+    throw new ImageProviderError(`Replicate: ${reason}`, {
+      retryable: true,
+      ...(inputSensitive ? { code: 'input_sensitive' } : {}),
+    });
   }
 
   const output = prediction.output;
@@ -1267,6 +1282,7 @@ function normalizeError(error: unknown, apiKey?: string): ImageProviderError {
     return new ImageProviderError(redact(error.message, apiKey).slice(0, MAX_ERROR_MESSAGE_CHARS), {
       ...(error.status !== undefined ? { status: error.status } : {}),
       retryable: error.retryable,
+      ...(error.code ? { code: error.code } : {}),
     });
   }
   if (isAbortError(error)) {

@@ -966,3 +966,56 @@ describe('Replicate · esquema devuelto por models.get', () => {
     expect(bodies[0]).toEqual({ version: 'ver-9', input: { prompt: 'x', aspect_ratio: '16:9' } });
   });
 });
+
+describe('rechazo de imagen de entrada en Replicate', () => {
+  it('marca el error con code input_sensitive aunque el mensaje se trunque', async () => {
+    const longError =
+      'Prediction failed: Async prediction failed: ModelError: The input or output was flagged as sensitive. ' +
+      'Please try again with different inputs. (E005) (uIJ6l3ruRD): Failed to generate image: ' +
+      '{"error":{"code":"InputImageSensitiveContentDetected","message":"The request failed because the input image may contain sensitive information. Request id: 021797038204988a4c6d1552d81c7895c46a24cfcfdd88739c8cc","param":"","type":""}}';
+
+    const { fetchImpl } = captureFetch((url) => {
+      if (url.endsWith('/models/bytedance/seedream-4.5')) {
+        return jsonResponse({
+          openapi_schema: {
+            components: {
+              schemas: {
+                Input: {
+                  properties: {
+                    prompt: { type: 'string' },
+                    image_input: { type: 'array', items: { type: 'string' } },
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      if (url.endsWith('/predictions')) {
+        return jsonResponse({ status: 'failed', error: longError });
+      }
+      return jsonResponse({ detail: 'no esperado' }, 404);
+    });
+
+    let caught: unknown;
+    try {
+      await generateCloudImage(
+        {
+          providerId: 'replicate',
+          baseUrl: 'https://api.replicate.com/v1',
+          apiKey: 'clave',
+          model: 'bytedance/seedream-4.5',
+        },
+        { prompt: 'x', references: [{ mime: 'image/png', base64: PNG_B64 }], fetchImpl, timeoutMs: 2_000 },
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ImageProviderError);
+    const err = caught as ImageProviderError;
+    // El texto queda cortado, pero el código sobrevive al truncado.
+    expect(err.message.length).toBeLessThanOrEqual(400);
+    expect(err.code).toBe('input_sensitive');
+  });
+});
