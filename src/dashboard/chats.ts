@@ -227,6 +227,8 @@ export function categorize(action: string): ActivityCategory {
 export function activityStatus(detail: Record<string, unknown>): { status: ActivityStatus; error?: string } {
   if (detail.ok === false) {
     const error = String(detail.error ?? '');
+    // Los bloqueos (antispam, límites) no son fallos del bot.
+    if (detail.blocked === true) return { status: 'blocked', ...(error ? { error } : {}) };
     return { status: classifyFailure(error), ...(error ? { error } : {}) };
   }
   return { status: 'ok' };

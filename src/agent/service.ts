@@ -3566,6 +3566,8 @@ export class AgentService implements AgentToolPort {
             kind: 'write',
             sent: false,
             ok: false,
+            // No es un fallo: el antispam evita dos seguimientos seguidos.
+            blocked: true,
             error: 'ya mandaste un seguimiento hace poco en este canal',
           };
         }
