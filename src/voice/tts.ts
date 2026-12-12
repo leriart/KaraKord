@@ -9,6 +9,8 @@ import { sha256, stripEmojis, stripMarkdown, truncate } from '../util/text.js';
 import { runCommand, type CommandRunner } from './process.js';
 import { pcmToWav } from './audio.js';
 import { humanizeSpeech, type SpeechStyle } from './prosody.js';
+import { normalizeAudioTags, stripAudioTags, supportsAudioTags } from './audioTags.js';
+
 
 export interface TtsResult {
   path: string;
@@ -317,7 +319,9 @@ export class TtsService {
           accept: 'audio/ogg',
         },
         body: JSON.stringify({
-          text,
+          // v3/v4 entienden las etiquetas de audio; los demás modelos las
+          // leerían en voz alta, así que ahí se quitan.
+          text: textForModel(text, config.elevenLabsModel),
           model_id: config.elevenLabsModel,
           apply_text_normalization: 'on',
           ...(config.elevenLabsLanguage ? { language_code: config.elevenLabsLanguage } : {}),
@@ -639,6 +643,11 @@ export function sanitizeTtsText(text: string, maxChars = 500): string {
     .replace(/\s+/g, ' ')
     .trim();
   return truncate(clean, maxChars, '').trim();
+}
+
+/** Texto tal como debe ir al modelo: con etiquetas si las entiende, limpias si no. */
+export function textForModel(text: string, model: string): string {
+  return supportsAudioTags(model) ? normalizeAudioTags(text) : stripAudioTags(text);
 }
 
 export function sniffFormat(buffer: Buffer): 'ogg' | 'wav' | 'mp3' {

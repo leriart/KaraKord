@@ -57,6 +57,7 @@ import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
 import { createTypingGate, startTyping, type TypingGate } from '../util/typing.js';
+import { stripAudioTags } from '../voice/audioTags.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isDmAllowed } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
@@ -6738,7 +6739,10 @@ export class AgentService implements AgentToolPort {
 
   private cleanTextForSend(event: AgentEvent, text: string, tool: string): string {
     const base = cleanOutgoing(text);
-    const cleaned = stripResidualDirectives(base);
+    // Las etiquetas de audio solo tienen sentido dentro de una nota de voz.
+    const spoken =
+      tool === 'send_voice_note' || tool === 'voice_speak' ? base : stripAudioTags(base);
+    const cleaned = stripResidualDirectives(spoken);
     if (/\[\[/.test(base)) {
       this.deps.logger.warn(
         { messageId: event.messageId, tool, length: cleaned.length },

@@ -21,6 +21,7 @@ import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import type { HumanStateService } from '../human/state.js';
 import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate } from '../util/text.js';
 import { humanizeReplyText, stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
+import { stripAudioTags } from '../voice/audioTags.js';
 import { maybeTypo } from '../util/text.js';
 import { parseTextualToolCalls } from './toolDirectives.js';
 import { safeTimezone } from '../util/ids.js';
@@ -1658,6 +1659,8 @@ export class ResponseService {
         this.deps.logger.warn({ err: error, channelId }, 'TTS fallo; se envia texto');
       }
     }
+    // Si al final va por texto, las etiquetas de voz no se muestran.
+    if (!voiceNote) text = stripAudioTags(text);
     if (canVoice && !voiceNote && /\b(?:audio|nota de voz|aqu[ií] va|lo mand[eé])(?![\p{L}\p{N}_])/iu.test(text)) {
       // El TTS falló: no dejamos que el texto afirme que el audio salió.
       text = 'No pude mandar el audio esta vez; el TTS no respondió. Te lo digo por texto.';
