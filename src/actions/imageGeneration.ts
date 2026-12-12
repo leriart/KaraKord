@@ -780,6 +780,7 @@ export class ImageGenerationService {
       hasSubjectPhoto,
       undefined,
       styleRefs.length > 0,
+      config.stylePrompt,
     );
     const run = (promptText: string, refs: Array<{ mime: string; base64: string }>): Promise<RenderedImage> =>
       config.localEnabled
@@ -1363,6 +1364,7 @@ export class ImageGenerationService {
     subjectReference = false,
     appearance?: string,
     withStyleReference = false,
+    styleDescription?: string,
   ): string {
     // Con una foto enviada por la persona, la referencia manda sobre el
     // personaje: se conserva su identidad y no se inventa otro. Sin foto,
@@ -1389,6 +1391,12 @@ export class ImageGenerationService {
 
     if (appearance) {
       base.push(`Apariencia y composición que hay que mantener: ${appearance}.`);
+    }
+
+    // El estilo configurado viaja siempre, aunque el compositor falle: antes
+    // dependía de él y sin compositor el dibujo salía genérico.
+    if (styleDescription && styleDescription.trim()) {
+      base.push(`Estilo de dibujo obligatorio: ${styleDescription.trim()}`);
     }
 
     if (withStyleReference) {
@@ -1433,7 +1441,10 @@ export class ImageGenerationService {
       );
     }
 
-    base.push('Sin texto ni marcas de agua, composición clara, good anatomy, alta calidad.');
+    base.push(
+      'Sin texto ni marcas de agua. No escribas el nombre del personaje, ni títulos, ni carteles: ' +
+        'nada de letras en la imagen. Composición clara, good anatomy, alta calidad.',
+    );
 
     return base.join(' ');
   }
