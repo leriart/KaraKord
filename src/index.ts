@@ -1048,7 +1048,10 @@ async function main(): Promise<void> {
       includeScene: options.includeScene,
     });
 
-  const presence = new PresenceService(client, settings, logger, metrics);
+  const presence = new PresenceService(client, settings, logger, metrics, () => {
+    const guildId = client.guilds.cache.first()?.id;
+    return guildId ? memory.getMood(guildId) : null;
+  });
   presenceRef = presence;
 
   // Presencia «trabajando en algo» mientras la GPU dibuja, y aviso al agente
