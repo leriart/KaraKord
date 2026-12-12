@@ -16,6 +16,18 @@ export function localHour(timeZone: string, date: Date = new Date()): number | n
   }
 }
 
+/** Medianoche local en milisegundos, para contar límites diarios. */
+export function startOfLocalDay(timeZone: string, date: Date = new Date()): number {
+  const hour = localHour(timeZone, date) ?? 0;
+  const minute = Number(
+    new Intl.DateTimeFormat('en-US', { timeZone, minute: '2-digit' })
+      .formatToParts(date)
+      .find((part) => part.type === 'minute')?.value ?? '0',
+  );
+  const elapsedMs = (hour * 60 + minute) * 60_000;
+  return date.getTime() - elapsedMs - date.getSeconds() * 1_000 - date.getMilliseconds();
+}
+
 /** Horario de sueño: de 23:00 a 6:00 (hora local). */
 export function isSleepHour(timeZone: string, date: Date = new Date()): boolean {
   const hour = localHour(timeZone, date);

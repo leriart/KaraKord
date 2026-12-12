@@ -705,7 +705,10 @@ export async function handleMessageCreate(
 
   // Bypass determinista: un pedido adulto del owner no pasa por el modelo de
   // texto, que se niega por alineamiento aunque la herramienta sí pueda.
-  const pedidoAdulto = esOwner && isDM ? detectAdultDrawRequest(message.content) : null;
+  // Solo el owner, y solo si escribe el activador <<nsfw>>. En un canal de
+  // servidor, ademas tiene que ser un canal 18+.
+  const canalAdulto = isDM || (message.channel as { nsfw?: boolean }).nsfw === true;
+  const pedidoAdulto = esOwner && canalAdulto ? detectAdultDrawRequest(message.content) : null;
   if (pedidoAdulto && deps.agent) {
     // El bypass no puede perder la foto que la persona acaba de mandar: si
     // pide «rehacer esta imagen», esa imagen es la referencia principal. Sin
@@ -2323,8 +2326,8 @@ export async function collectDrawReferenceParts(
  * el generador.
  */
 function detectAdultDrawRequest(text: string): string | null {
-  const pideDibujo = /\b(dib[uú]j\w*|ilustra\w*|imagen|arte|pint\w*)\b/i.test(text);
-  const adulto = /\b(nsfw|expl[ií]cit\w*|desnud\w*|er[oó]tic\w*|porn\w*|sexual|sin ropa|sin nada)\b/i.test(text);
-  if (!pideDibujo || !adulto) return null;
-  return text.replace(/\s+/g, ' ').trim().slice(0, 1_200);
+  // El unico activador es <<nsfw>>. No se deduce de palabras como «desnuda».
+  if (!/<<\s*nsfw\s*>>/i.test(text)) return null;
+  const prompt = text.replace(/<<\s*nsfw\s*>>/gi, ' ').replace(/\s+/g, ' ').trim();
+  return prompt ? prompt.slice(0, 1_200) : null;
 }

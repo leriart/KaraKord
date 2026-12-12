@@ -64,12 +64,12 @@ async function draw(agent: AgentService, userId: string, prompt = 'un gato con s
 }
 
 describe('permiso para pedir dibujos', () => {
-  it('solo el owner puede pedir dibujos, sin excepciones', async () => {
+  it('cualquiera puede pedir dibujos; el owner no tiene limite', async () => {
     const { agent, jobs } = build();
-    expect((await draw(agent, MEMBER)).error).toMatch(/solo el owner/);
-    expect((await draw(agent, ADMIN)).error).toMatch(/solo el owner/);
-    expect((await draw(agent, OWNER)).jobId).toBe('job-1');
-    expect(jobs).toHaveLength(1);
+    expect((await draw(agent, MEMBER)).jobId).toBeTruthy();
+    expect((await draw(agent, ADMIN)).jobId).toBeTruthy();
+    expect((await draw(agent, OWNER)).jobId).toBeTruthy();
+    expect(jobs.length).toBeGreaterThanOrEqual(3);
   });
 
   it('un no-owner tampoco puede reenviar un dibujo existente', async () => {

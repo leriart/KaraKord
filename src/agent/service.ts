@@ -50,6 +50,7 @@ import { dayKey, isQuietNow, safeTimezone } from '../util/ids.js';
 import { alreadyIntroducedReason, repeatedDmReason, unansweredDmReason } from '../util/repeat.js';
 import { maybeTypo, normalize, trimIncompleteEnding, truncate } from '../util/text.js';
 import { pickTextFiller } from '../human/textFillers.js';
+import { startOfLocalDay } from '../util/schedule.js';
 import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
@@ -59,7 +60,7 @@ import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isD
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
 import { stripResidualDirectives } from '../actions/toolDirectives.js';
-import { sniffImageMime } from '../actions/imageProviders.js';
+import { looksNsfw, sniffImageMime } from '../actions/imageProviders.js';
 import { extractDocumentText } from '../actions/documents.js';
 import { readRenderedPage } from '../actions/browserPage.js';
 import type { KnowledgeService } from '../memory/knowledge.js';
@@ -710,6 +711,29 @@ export class AgentService implements AgentToolPort {
         filler.cancel();
       }
     });
+  }
+
+  /** Límite diario de dibujos: 2 por servidor, 3 por MD. El owner no tiene. */
+  private async drawDailyLimit(
+    event: AgentEvent,
+    settings: ReturnType<SettingsService['get']>,
+  ): Promise<string | null> {
+    if (!this.deps.image) return null;
+    const records = await this.deps.image.gallery(200).catch(() => []);
+    const timeZone = settings.participation?.quietHours?.timezone ?? 'UTC';
+    const since = startOfLocalDay(timeZone);
+    const isDm = !event.guildId;
+    const limit = isDm ? 3 : 2;
+    const used = records.filter(
+      (record) =>
+        record.userId === event.userId &&
+        (isDm ? !record.guildId : record.guildId === event.guildId) &&
+        record.createdAt >= since,
+    ).length;
+    if (used < limit) return null;
+    return isDm
+      ? `límite de ${limit} dibujos por MD al día; mañana te hago más`
+      : `límite de ${limit} dibujos al día en este servidor; mañana te hago más`;
   }
 
   /** Muletilla corta si el turno tarda; se cancela al llegar la respuesta. */
@@ -4235,7 +4259,7 @@ export class AgentService implements AgentToolPort {
         if (!settings.humanity.actions.imageGeneration && !settings.humanity.actions.imageLocalWorker) {
           return { kind: 'read', value: { error: 'no puedo dibujar ahora' } };
         }
-        const prompt = stringArg(args.prompt);
+        let prompt = stringArg(args.prompt);
         if (!prompt) return { kind: 'read', value: { error: 'falta prompt' } };
         // Solo el owner puede encargar dibujos, y nunca por iniciativa propia.
         if (event.autonomous) {
@@ -4256,10 +4280,27 @@ export class AgentService implements AgentToolPort {
               ? owners.includes(event.userId)
               : settings.access.adminUsers.includes(event.userId)),
         );
+        // El contenido adulto se pide solo con <<nsfw>>, y solo el owner.
+        const mentionsNsfw = /<<\s*nsfw\s*>>/i.test(prompt);
+        if (mentionsNsfw && !isOwner) {
+          return {
+            kind: 'read',
+            value: { error: 'el contenido adulto solo lo puede pedir el owner con <<nsfw>>' },
+          };
+        }
+        if (mentionsNsfw) prompt = prompt.replace(/<<\s*nsfw\s*>>/gi, '').trim();
+        if (!isOwner && looksNsfw(prompt)) {
+          return {
+            kind: 'read',
+            value: {
+              error:
+                'no hago contenido adulto; si el owner quiere, tiene que pedirlo con <<nsfw>>',
+            },
+          };
+        }
         if (!isOwner) {
-          // Los dibujos son una herramienta del owner, sin excepciones para
-          // admins ni miembros: no hay ajuste que habilite a otros.
-          return { kind: 'read', value: { error: 'solo el owner puede pedir dibujos' } };
+          const limitError = await this.drawDailyLimit(event, settings);
+          if (limitError) return { kind: 'read', value: { error: limitError } };
         }
         // Referencias: el mensaje indicado o, si no, las imágenes del mensaje
         // que pide el dibujo y del mensaje al que responde.
@@ -4318,7 +4359,7 @@ export class AgentService implements AgentToolPort {
         const previousJobId = requestKey ? this.drawRequests.get(requestKey) : undefined;
         // El bloque explícito solo se activa si el prompt de dibujo lo pide
         // con la palabra NSFW; no se deduce del contexto ni de «erótica».
-        const wantsNsfw = /\bnsfw\b/i.test(prompt);
+        const wantsNsfw = mentionsNsfw;
         const job = this.deps.image.startJob({
           prompt,
           ...(referenceUrls && referenceUrls.length > 0 ? { referenceUrls } : {}),

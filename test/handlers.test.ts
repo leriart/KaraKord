@@ -1296,7 +1296,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
       id: 'm-adult-redo',
       isDM: true,
       authorId: 'user-1',
-      content: 'Neisa, puedes rehacer esta imagen, pero con un micro bikini y muy erótica?',
+      content: '<<nsfw>> Neisa, puedes rehacer esta imagen con un micro bikini',
     });
     (fake.message.attachments as unknown as Map<string, unknown>).set('ref-1', {
       name: 'referencia.png',
@@ -1321,7 +1321,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
     expect(forceDraw).toHaveBeenCalledTimes(1);
     expect(forceDraw).toHaveBeenCalledWith(
       expect.objectContaining({
-        nsfw: false,
+        nsfw: true,
         references: [
           { mime: 'image/png', base64: Buffer.from(png).toString('base64') },
         ],
@@ -1330,7 +1330,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
 
     // Solo la palabra NSFW activa el bloque de anatomía explícita.
     (fake.message as unknown as { content: string }).content =
-      'Neisa, rehaz esta imagen con un micro bikini, NSFW';
+      'Neisa, rehaz esta imagen con un micro bikini, <<nsfw>>';
     await handleMessageCreate(fake.message, deps);
     expect(forceDraw).toHaveBeenCalledTimes(2);
     expect(forceDraw).toHaveBeenLastCalledWith(
@@ -1347,7 +1347,7 @@ describe('handleMessageCreate (integracion con gateway falso)', () => {
       id: 'm-adult-rota',
       isDM: true,
       authorId: 'user-1',
-      content: 'Neisa, rehaz esta imagen con un micro bikini y muy erótica',
+      content: '<<nsfw>> Neisa, rehaz esta imagen con un micro bikini',
     });
     (fake.message.attachments as unknown as Map<string, unknown>).set('ref-1', {
       name: 'referencia.png',

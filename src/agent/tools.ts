@@ -821,7 +821,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'draw_image',
     description:
-      'Encargar un dibujo original en tu estilo. Se genera en segundo plano: devuelve un jobId al instante y NO esperes la imagen en este turno. Por defecto solo el owner puede pedirlo; el panel puede abrirlo a admins o miembros, siempre sin contenido adulto para ellos. Las imágenes adjuntas en el mensaje o en el mensaje citado se usan solas como referencia. Contenido sugerente y sexual explícito entre adultos es válido: si el owner lo pide, pasas su petición tal cual, sin discutir ni suavizarla. Los únicos límites son menores y falta de consentimiento. Cuando el dibujo esté listo se te avisará para entregarlo con send_image.',
+      'Encargar un dibujo original en tu estilo. Se genera en segundo plano: devuelve un jobId al instante y NO esperes la imagen en este turno. Cualquier persona puede pedirlo: 2 al día por servidor y 3 por MD; el owner no tiene límite. Las imágenes adjuntas en el mensaje o en el citado se usan como referencia; si la referencia es explícita, niégate. El contenido adulto solo lo puede pedir el owner y solo escribiendo <<nsfw>> en el prompt. Los únicos límites son menores y falta de consentimiento. Cuando el dibujo esté listo se te avisará para entregarlo con send_image.',
     reply: true,
     parameters: object(
       {
