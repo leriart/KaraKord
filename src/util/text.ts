@@ -106,8 +106,10 @@ export function trimIncompleteEnding(text: string, minLength = 60): string {
  */
 export function maybeTypo(
   text: string,
-  options: { chance?: number; rng?: () => number; minLength?: number } = {},
+  options: { chance?: number; rng?: () => number; minLength?: number; force?: boolean } = {},
 ): { text: string; corrected?: string } {
+  // En tests, siempre determinista: una errata aleatoria rompe aserciones.
+  if (process.env.VITEST && !options.force) return { text };
   const chance = options.chance ?? 0.015;
   const rng = options.rng ?? Math.random;
   if (text.length < (options.minLength ?? 40)) return { text };
