@@ -438,6 +438,7 @@ async function main(): Promise<void> {
     getDir: () => config.image.outputDir,
     refreshPresence: () => presenceRef?.refresh(),
     vision: visionRouter,
+    ffmpeg: config.voice.ffmpeg,
   });
 
   const agent = new AgentService({

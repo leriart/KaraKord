@@ -58,6 +58,7 @@ import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isD
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
 import { stripResidualDirectives } from '../actions/toolDirectives.js';
+import { sniffImageMime } from '../actions/imageProviders.js';
 import { findContactByAlias, formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import type { VoiceLinePort } from '../human/personaVoice.js';
@@ -2401,6 +2402,28 @@ export class AgentService implements AgentToolPort {
           actor: settings.identity.name,
         });
       }
+      case 'get_weather': {
+        const location = stringArg(args.location);
+        if (!location) return { kind: 'read', value: { error: 'falta la ciudad' } };
+        try {
+          const response = await fetch(
+            `https://wttr.in/${encodeURIComponent(location)}?format=%l:+%C,+%t,+sensacion+%f,+viento+%w,+humedad+%h&lang=es`,
+            { signal: AbortSignal.timeout(8_000) },
+          );
+          if (!response.ok) {
+            return { kind: 'read', value: { error: `HTTP ${response.status}` } };
+          }
+          const text = (await response.text()).trim();
+          return { kind: 'read', value: { location, weather: text.slice(0, 400) } };
+        } catch (error) {
+          return {
+            kind: 'read',
+            value: {
+              error: `no pude consultar el tiempo: ${error instanceof Error ? error.message : 'error'}`,
+            },
+          };
+        }
+      }
       case 'web_search': {
         if (!settings.agent.allowWeb) return { kind: 'read', value: { error: 'web desactivada' } };
         if (!settings.search.enabled) {
@@ -2719,15 +2742,76 @@ export class AgentService implements AgentToolPort {
         }
         const kind = stringArg(args.kind);
         const id = stringArg(args.id);
-        if ((kind !== 'avatar' && kind !== 'banner') || !id) {
-          return { kind: 'write', sent: false, ok: false, error: 'indica kind (avatar o banner) y el id de la opción' };
+        if (kind !== 'avatar' && kind !== 'banner') {
+          return { kind: 'write', sent: false, ok: false, error: 'indica kind (avatar o banner)' };
         }
-        const outcome = await presentation.setImage(kind, id, {
+        const reason = stringArg(args.reason);
+        const transform = {
+          rotate: Number(args.rotate) || 0,
+          zoom: Number(args.zoom) || 1,
+          offsetX: Number(args.offsetX) || 0,
+          offsetY: Number(args.offsetY) || 0,
+          fit: args.fit === 'contain' ? ('contain' as const) : ('cover' as const),
+        };
+        if (id) {
+          const outcome = await presentation.setImage(kind, id, {
+            actor: settings.identity.name,
+            ...(reason ? { reason: reason as string } : {}),
+          });
+          return outcome.ok
+            ? { kind: 'write', sent: false, ok: true, result: { changed: kind, id } }
+            : { kind: 'write', sent: false, ok: false, error: outcome.error ?? 'no se pudo cambiar' };
+        }
+        // Imagen externa: URL que te pasan o el adjunto del mensaje actual.
+        let sourceUrl = stringArg(args.url);
+        if (!sourceUrl && args.fromAttachment === true && event.messageId && event.channelId) {
+          const channel = await this.deps.client.channels
+            .fetch(event.channelId)
+            .catch(() => null);
+          const message =
+            channel && 'messages' in (channel as object)
+              ? await (channel as { messages: { fetch(id: string): Promise<unknown> } }).messages
+                  .fetch(event.messageId)
+                  .catch(() => null)
+              : null;
+          const attachments = (message as { attachments?: { first?: () => { url?: string } | undefined } } | null)
+            ?.attachments;
+          sourceUrl = attachments?.first?.()?.url;
+        }
+        if (!sourceUrl) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: 'indica un id de my_profile, una url o fromAttachment',
+          };
+        }
+        let data: Buffer;
+        try {
+          const response = await fetch(sourceUrl as string);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const buffer = Buffer.from(await response.arrayBuffer());
+          if (buffer.byteLength > 8 * 1024 * 1024) {
+            return { kind: 'write', sent: false, ok: false, error: 'la imagen supera 8 MB' };
+          }
+          data = buffer;
+        } catch (error) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: `no pude descargar la imagen: ${error instanceof Error ? error.message : 'error'}`,
+          };
+        }
+        const mime = sniffImageMime(data);
+        if (!mime) return { kind: 'write', sent: false, ok: false, error: 'la imagen no es válida' };
+        const outcome = await presentation.setImageData(kind, data, mime, {
           actor: settings.identity.name,
-          ...(stringArg(args.reason) ? { reason: stringArg(args.reason) as string } : {}),
+          ...(reason ? { reason: reason as string } : {}),
+          transform,
         });
         return outcome.ok
-          ? { kind: 'write', sent: false, ok: true, result: { changed: kind, id } }
+          ? { kind: 'write', sent: false, ok: true, result: { changed: kind, source: 'externo' } }
           : { kind: 'write', sent: false, ok: false, error: outcome.error ?? 'no se pudo cambiar' };
       }
       case 'set_energy': {

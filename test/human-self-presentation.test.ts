@@ -207,3 +207,20 @@ describe('SelfPresentation: lo que ella sabe de sí', () => {
     expect(await service.look()).toEqual({ avatar: null, banner: null, seen: false });
   });
 });
+
+describe('SelfPresentation: imagen externa', () => {
+  it('aplica como avatar una imagen que le pasan', async () => {
+    const { service, setAvatar } = build();
+    const result = await service.setImageData('avatar', PNG, 'image/png', { actor: 'test' });
+    expect(result.ok).toBe(true);
+    expect(setAvatar).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechaza datos que no son una imagen válida', async () => {
+    const { service } = build();
+    const result = await service.setImageData('avatar', Buffer.from('texto'), 'image/png', {
+      actor: 'test',
+    });
+    expect(result.ok).toBe(false);
+  });
+});

@@ -279,6 +279,16 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'get_weather',
+    description:
+      'Consultar el tiempo actual en una ciudad: condición, temperatura, sensación, viento y humedad. Úsalo cuando pregunten por el clima o para comentar el día.',
+    readOnly: true,
+    reply: true,
+    parameters: object({ location: string('Ciudad o lugar, por ejemplo «Ciudad de México».') }, [
+      'location',
+    ]),
+  },
+  {
     name: 'web_search',
     description:
       'Buscar en internet. Devuelve títulos, URLs y extractos. Úsalo para noticias, precios, versiones, eventos o cualquier dato que cambie con el tiempo.',
@@ -868,15 +878,22 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'set_profile_image',
     description:
-      'Cambiar tu foto de perfil o tu banner por una imagen que te guste, elegida entre las opciones de my_profile (tus dibujos o tu armario). Tiene límites de frecuencia. Cámbiala solo si de verdad te apetece; nadie puede obligarte.',
+      'Cambiar tu foto de perfil o tu banner. Puedes usar una de tus opciones (my_profile: drawing:xxxx o wardrobe:xxxx) o una imagen que te hayan mandado (con url, o fromAttachment para el adjunto del mensaje actual). Puedes rotarla, acercarla y encuadrarla a tu gusto antes de aplicarla. Tiene límites de frecuencia; cámbiala solo si de verdad te apetece.',
     reply: true,
     parameters: object(
       {
         kind: { type: 'string', enum: ['avatar', 'banner'], description: 'avatar = foto de perfil; banner = banner.' },
         id: string('Id exacto de la opción (por ejemplo drawing:xxxx o wardrobe:xxxx).'),
+        url: string('URL de una imagen que te hayan pasado.'),
+        fromAttachment: boolean('Usar la imagen adjunta al mensaje que estás respondiendo.'),
+        rotate: number('Grados a rotar: 0, 90, 180 o 270.'),
+        zoom: number('Acercamiento: 1 normal, 2 el doble (máximo 3).'),
+        offsetX: number('Mover el encuadre en horizontal, de -1 a 1.'),
+        offsetY: number('Mover el encuadre en vertical, de -1 a 1.'),
+        fit: { type: 'string', enum: ['cover', 'contain'], description: 'cover recorta para llenar; contain añade fondo.' },
         reason: string('Por qué la eliges, en tus palabras.'),
       },
-      ['kind', 'id'],
+      ['kind'],
     ),
   },
   {

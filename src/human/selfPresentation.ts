@@ -1,4 +1,5 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import type { Client } from 'discord.js';
 import type { Logger } from '../logger.js';
@@ -52,8 +53,24 @@ export interface SelfPresentationDeps {
   refreshPresence?: () => void;
   /** Cerebro con visión para que describa su foto y banner. */
   vision?: Brain;
+  /** Binario de ffmpeg para rotar y encuadrar la imagen. */
+  ffmpeg?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
+}
+
+/** Cómo encuadrar la imagen antes de aplicarla. */
+export interface ImageTransform {
+  /** Grados: 0, 90, 180 o 270. */
+  rotate?: number;
+  /** Acercamiento (1 = normal, 2 = el doble). */
+  zoom?: number;
+  /** Desplazamiento horizontal (-1 a 1). */
+  offsetX?: number;
+  /** Desplazamiento vertical (-1 a 1). */
+  offsetY?: number;
+  /** cover recorta para llenar; contain añade fondo. */
+  fit?: 'cover' | 'contain';
 }
 
 export interface ImageChangeResult {
@@ -351,6 +368,103 @@ export class SelfPresentation {
    * Cambia la foto o el banner. `force` salta los límites propios (uso manual
    * del operador); los de Discord siguen valiendo y el error se devuelve claro.
    */
+  /** Aplica una imagen que no está en el armario (adjunto o URL de alguien). */
+  async setImageData(
+    kind: ProfileImageKind,
+    data: Buffer,
+    mime: string,
+    options: { actor: string; reason?: string; force?: boolean; transform?: ImageTransform },
+  ): Promise<ImageChangeResult> {
+    if (!options.force) {
+      const limit = this.imageLimit(kind);
+      if (!limit.allowed) {
+        return {
+          ok: false,
+          error:
+            limit.waitMinutes > 0
+              ? `${limit.reason}; puedes volver a intentarlo en ${limit.waitMinutes} min`
+              : (limit.reason ?? 'no permitido'),
+          ...(limit.waitMinutes > 0 ? { waitMinutes: limit.waitMinutes } : {}),
+        };
+      }
+    }
+    const user = this.deps.client.user;
+    if (!user) return { ok: false, error: 'el bot todavía no está conectado' };
+    if (sniffImageMime(data) !== mime) return { ok: false, error: 'la imagen no es válida' };
+    const prepared = await this.transformImage(kind, data, options.transform);
+    if (!prepared) return { ok: false, error: 'no se pudo preparar la imagen' };
+    try {
+      if (kind === 'avatar') await user.setAvatar(prepared);
+      else await user.setBanner(prepared);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Discord rechazó el cambio';
+      this.deps.memory.audit({
+        actor: options.actor,
+        action: `self.${kind}`,
+        target: 'externo',
+        detail: { ok: false, error: message },
+        createdAt: this.now(),
+      });
+      return { ok: false, error: truncate(message, 200) };
+    }
+    this.descriptions.clear();
+    this.deps.memory.audit({
+      actor: options.actor,
+      action: `self.${kind}`,
+      target: 'externo',
+      detail: {
+        ok: true,
+        label: 'imagen externa',
+        ...(options.reason ? { reason: truncate(options.reason, 200) } : {}),
+      },
+      createdAt: this.now(),
+    });
+    this.deps.metrics?.counter('karakord_self_image_changes_total', { kind });
+    return { ok: true };
+  }
+
+  /** Rotar, acercar y encuadrar con ffmpeg al tamaño que pide Discord. */
+  private async transformImage(
+    kind: ProfileImageKind,
+    data: Buffer,
+    transform: ImageTransform = {},
+  ): Promise<Buffer | null> {
+    const ffmpeg = this.deps.ffmpeg;
+    if (!ffmpeg) return data;
+    const dir = join(this.deps.getDir(), 'profile');
+    await mkdir(dir, { recursive: true });
+    const input = join(dir, `tmp-${newId()}.img`);
+    const output = join(dir, `tmp-${newId()}.png`);
+    await writeFile(input, data);
+    const [width, height] = kind === 'avatar' ? [512, 512] : [960, 540];
+    const rotate = ((Math.round((transform.rotate ?? 0) / 90) * 90) % 360 + 360) % 360;
+    const zoom = Math.min(3, Math.max(1, Number(transform.zoom) || 1));
+    const offsetX = Math.max(-1, Math.min(1, Number(transform.offsetX) || 0));
+    const offsetY = Math.max(-1, Math.min(1, Number(transform.offsetY) || 0));
+    const fit = transform.fit === 'contain' ? 'contain' : 'cover';
+    const rotateFilter =
+      rotate === 90 ? 'transpose=1,' : rotate === 180 ? 'transpose=1,transpose=1,' : rotate === 270 ? 'transpose=2,' : '';
+    const fitFilter =
+      fit === 'contain'
+        ? `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=0x101014`
+        : `scale=${Math.round(width * zoom)}:${Math.round(height * zoom)}:force_original_aspect_ratio=increase,crop=${width}:${height}:(iw-${width})/2+${offsetX}*iw:(ih-${height})/2+${offsetY}*ih`;
+    const filter = `${rotateFilter}${fitFilter}`;
+    const ok = await new Promise<boolean>((resolve) => {
+      const child = spawn(ffmpeg, ['-y', '-i', input, '-vf', filter, '-frames:v', '1', output], {
+        stdio: 'ignore',
+      });
+      child.on('error', () => resolve(false));
+      child.on('close', (code) => resolve(code === 0));
+    });
+    try {
+      if (!ok) return data;
+      return await readFile(output);
+    } finally {
+      await rm(input, { force: true });
+      await rm(output, { force: true });
+    }
+  }
+
   async setImage(
     kind: ProfileImageKind,
     candidateId: string,
