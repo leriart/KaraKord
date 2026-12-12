@@ -279,6 +279,18 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'read_document',
+    description:
+      'Leer el texto de un documento adjunto (PDF, DOCX, TXT, MD o CSV). Úsalo cuando te pasen un archivo y quieras saber qué dice antes de responder.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      url: string('URL del archivo.'),
+      fromAttachment: boolean('Usar el documento adjunto al mensaje actual.'),
+      maxChars: integer('Máximo de caracteres a devolver (por defecto 6000).', 500, 40000),
+    }),
+  },
+  {
     name: 'get_weather',
     description:
       'Consultar el tiempo actual en una ciudad: condición, temperatura, sensación, viento y humedad. Úsalo cuando pregunten por el clima o para comentar el día.',

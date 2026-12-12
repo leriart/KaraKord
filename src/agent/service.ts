@@ -59,6 +59,7 @@ import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
 import { stripResidualDirectives } from '../actions/toolDirectives.js';
 import { sniffImageMime } from '../actions/imageProviders.js';
+import { extractDocumentText } from '../actions/documents.js';
 import { findContactByAlias, formatDmContacts, listDmContacts } from '../actions/dmContacts.js';
 import { AGENT_TOOLS, nativeToolSpecs, replyToolSpecs } from './tools.js';
 import type { VoiceLinePort } from '../human/personaVoice.js';
@@ -2401,6 +2402,64 @@ export class AgentService implements AgentToolPort {
           timezone: this.deps.memory.timezone,
           actor: settings.identity.name,
         });
+      }
+      case 'read_document': {
+        let sourceUrl = stringArg(args.url);
+        if (!sourceUrl && args.fromAttachment === true && event.messageId && event.channelId) {
+          const channel = await this.deps.client.channels
+            .fetch(event.channelId)
+            .catch(() => null);
+          const message =
+            channel && 'messages' in (channel as object)
+              ? await (channel as { messages: { fetch(id: string): Promise<unknown> } }).messages
+                  .fetch(event.messageId)
+                  .catch(() => null)
+              : null;
+          const attachments = (message as {
+            attachments?: { first?: () => { url?: string; name?: string } | undefined };
+          } | null)?.attachments;
+          sourceUrl = attachments?.first?.()?.url;
+        }
+        if (!sourceUrl) {
+          return { kind: 'read', value: { error: 'indica url o fromAttachment' } };
+        }
+        let data: Buffer;
+        try {
+          const response = await fetch(sourceUrl);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const buffer = Buffer.from(await response.arrayBuffer());
+          if (buffer.byteLength > 25 * 1024 * 1024) {
+            return { kind: 'read', value: { error: 'el documento supera 25 MB' } };
+          }
+          data = buffer;
+        } catch (error) {
+          return {
+            kind: 'read',
+            value: {
+              error: `no pude descargar el documento: ${error instanceof Error ? error.message : 'error'}`,
+            },
+          };
+        }
+        const name = (() => {
+          try {
+            return new URL(sourceUrl as string).pathname;
+          } catch {
+            return 'documento';
+          }
+        })();
+        const extracted = await extractDocumentText(data, name, {
+          maxChars: Number(args.maxChars) || 6_000,
+        });
+        if ('error' in extracted) return { kind: 'read', value: { error: extracted.error } };
+        return {
+          kind: 'read',
+          value: {
+            kind: extracted.kind,
+            chars: extracted.text.length,
+            truncated: extracted.truncated,
+            text: extracted.text,
+          },
+        };
       }
       case 'get_weather': {
         const location = stringArg(args.location);
