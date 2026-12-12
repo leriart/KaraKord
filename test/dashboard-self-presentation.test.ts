@@ -204,7 +204,8 @@ describe('dashboard: presentación de Neisa', () => {
     expect(presence.status).toBe('idle');
     expect(presence.customStatus).toBe('descansando');
     expect(presence.customEmoji).toBe('🌙');
-    expect(presence.activities).toEqual(['leyendo']);
+    // La actividad entra al frente de la rotación sin borrar el resto.
+    expect(presence.activities[0]).toBe('leyendo');
   });
 
   it('quita una imagen del armario y audita el borrado', async () => {

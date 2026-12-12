@@ -157,7 +157,9 @@ describe('SelfPresentation: estatus', () => {
     expect(result.ok).toBe(true);
     const presence = env.settings.get().presence;
     expect(presence).toMatchObject({ status: 'idle', customStatus: 'con sueño pero feliz', customEmoji: '😴' });
-    expect(presence.activities).toEqual(['escuchando lluvia']);
+    // La actividad elegida entra al frente sin borrar la rotación que ya tenía.
+    expect(presence.activities[0]).toBe('escuchando lluvia');
+    expect(presence.activities.length).toBeGreaterThan(1);
     expect(refreshPresence).toHaveBeenCalledTimes(1);
     expect(env.memory.listAudit(5).some((row) => row.action === 'self.status')).toBe(true);
   });

@@ -426,7 +426,13 @@ export class SelfPresentation {
     if (input.emoji !== undefined) patch.customEmoji = truncate(input.emoji.trim(), 16);
     if (input.activity !== undefined) {
       const activity = truncate(input.activity.trim(), 120);
-      patch.activities = activity ? [activity] : [];
+      // La actividad elegida entra al frente de la rotación en vez de borrar
+      // las demás: así Neisa suma su estatus sin quedarse con uno solo para
+      // siempre. Una actividad vacía la quita de la lista.
+      const current = this.deps.settings.get().presence.activities;
+      patch.activities = activity
+        ? [activity, ...current.filter((entry) => entry !== activity)].slice(0, 10)
+        : [...current];
     }
     if (Object.keys(patch).length === 0) return { ok: false, error: 'no indicaste nada que cambiar' };
     this.deps.settings.update({ presence: patch }, options.actor);

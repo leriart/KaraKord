@@ -534,9 +534,9 @@ export class ImageGenerationService {
       const composed = await this.deps.composePrompt(prompt, references);
       if (composed) finalPrompt = composed;
     }
-    const fullPrompt = this.buildPrompt(finalPrompt, Boolean(parent), references.length);
+    const fullPrompt = this.buildPrompt(finalPrompt, Boolean(parent), references.length, input.nsfw === true);
     const { data, model, providerId } = config.localEnabled
-      ? await this.requestLocal(config, fullPrompt, references, input.engineOverride)
+      ? await this.requestLocal(config, fullPrompt, references, input.engineOverride, input.nsfw)
       : cloudTarget
         ? await this.requestCloud(config, cloudTarget, fullPrompt, references, input.nsfw)
         : await this.requestImage(config, fullPrompt, references);
@@ -731,22 +731,27 @@ export class ImageGenerationService {
     prompt: string,
     references: Array<{ mime: string; base64: string }>,
     engineOverride?: 'flux2' | 'flux2-nsfw' | 'sdxl' | 'kontext' | 'qwen',
+    nsfw = false,
   ): Promise<{
     data: { bytes: Buffer; contentType: string; url?: string };
     model: string;
     providerId?: string;
   }> {
+    // Si es NSFW y no se forzó un motor concreto, preferimos el engine NSFW.
+    const effectiveOverride =
+      engineOverride ?? (nsfw ? 'flux2-nsfw' : undefined);
+
     const client = new ComfyUiClient(() => config, { logger: this.deps.logger, fetchImpl: this.fetchImpl });
     // Las referencias se mandan de verdad a ComfyUI (IPAdapter), no solo
     // descritas en el prompt: así se replica la técnica y la paleta reales.
     const result = await client.generate(
       prompt,
       references.map((reference) => ({ mime: reference.mime, base64: reference.base64 })),
-      engineOverride,
+      effectiveOverride,
     );
-    const engine = config.localEngine;
+    const engine = effectiveOverride ?? config.localEngine;
     this.deps.logger.info(
-      { engine, references: references.length },
+      { engine, references: references.length, nsfw },
       'Dibujo generado en local',
     );
     return { data: result, model: `local:${engine}` };
@@ -903,18 +908,39 @@ export class ImageGenerationService {
     return true;
   }
 
-  private buildPrompt(prompt: string, correction: boolean, references: number): string {
+  /**
+   * Construye el prompt final.
+   * Cuando `nsfw === true` se fuerza una descripción muy explícita de anatomía
+   * (genitales, pezones, detalles sexuales) para que el modelo no los suavice.
+   */
+  private buildPrompt(prompt: string, correction: boolean, references: number, nsfw = false): string {
     const style = references
       ? 'Mantén exactamente el estilo de las imágenes de referencia: misma técnica de dibujo, línea, paleta, proporciones y textura. No copies la composición ni el personaje; haz una ilustración original.'
       : 'Dibujo digital original hecho a mano, estilo ilustración personal, línea limpia, paleta intensa y expresiva.';
-    return [
+
+    const base = [
       correction
         ? 'Corrige el dibujo anterior siguiendo la indicación, manteniendo el mismo estilo y personaje.'
         : 'Dibuja lo que se pide.',
       style,
       `Indicación: ${prompt}`,
-      'Sin texto ni marcas de agua, composición clara, good anatomy, alta calidad.',
-    ].join(' ');
+    ];
+
+    if (nsfw) {
+      // Instrucciones fuertes y específicas para que salgan genitales y pezones
+      base.push(
+        'Contenido adulto explícito y sin censura. Muestra anatomía completa y detallada: ' +
+          'pezones visibles y definidos, areolas, pechos naturales, genitales masculinos o femeninos claramente visibles y bien detallados ' +
+          '(pene, testículos, vulva, labios, clítoris según corresponda), vello púbico si es coherente con el personaje, ' +
+          'pliegues de la piel, textura realista de la carne y expresiones sexuales. ' +
+          'No suavices, no tapees, no uses brillos abstractos ni poses que oculten. ' +
+          'Anatomía correcta y explícita, uncensored, highly detailed genitals and nipples.',
+      );
+    }
+
+    base.push('Sin texto ni marcas de agua, composición clara, good anatomy, alta calidad.');
+
+    return base.join(' ');
   }
 
   private assertPromptAllowed(prompt: string): void {

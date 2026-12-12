@@ -511,7 +511,16 @@ describe('presencia', () => {
   it('parsea actividades con verbo', () => {
     expect(parseActivity('escuchando spotify')).toMatchObject({ name: 'spotify' });
     expect(parseActivity('jugando ajedrez')).toMatchObject({ name: 'ajedrez' });
-    expect(parseActivity('en modo chill')).toMatchObject({ name: 'en modo chill' });
+    expect(parseActivity('jugando a ajedrez')).toMatchObject({ name: 'ajedrez' });
+    expect(parseActivity('viendo una serie')).toMatchObject({ name: 'una serie' });
+  });
+
+  it('una frase sin verbo no se convierte en «jugando a»', () => {
+    // Antes caía a Playing y Discord mostraba «Jugando a en modo chill».
+    expect(parseActivity('en modo chill')).toBeNull();
+    expect(parseActivity('leyendo el ambiente')).toBeNull();
+    expect(parseActivity('   ')).toBeNull();
+    expect(parseActivity('')).toBeNull();
   });
 
   it('relee el intervalo de rotación al cambiar settings', () => {

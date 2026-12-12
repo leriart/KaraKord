@@ -354,7 +354,10 @@ export function buildDiscordMessages(input: DiscordContextInput): ChatMessage[] 
     const dropped = history.shift();
     historyTotal -= dropped?.content?.length ?? 0;
   }
-  const now = Date.now();
+  // El «ahora» sale del contexto inyectado para que pruebas y diferencias de
+  // zona horaria se calculen contra el momento real del turno, no contra el
+  // reloj del proceso (que puede ser otro).
+  const now = input.time?.now ?? Date.now();
   const ago = (at: number): string => {
     const minutes = Math.max(0, Math.round((now - at) / 60_000));
     if (minutes < 1) return 'ahora';

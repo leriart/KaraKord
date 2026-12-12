@@ -101,22 +101,28 @@ export class PresenceService {
     const raw = activities.length > 0 ? (activities[this.index % activities.length] ?? activities[0] ?? '') : '';
     const activity = raw ? [parseActivity(raw)] : [];
     const custom = settings.presence.customStatus.trim();
-    const customActivity = custom
+    // Una frase sin verbo («leyendo el ambiente») es un estado personalizado,
+    // no una actividad: Discord lo mostraría como «Jugando a leyendo el
+    // ambiente». Si ya hay frase propia, esta se descarta para no pisarla.
+    const plainText = activity[0] === null && raw ? raw : '';
+    const customText = custom || plainText;
+    const customActivity = customText
       ? [
           {
             name: 'Custom Status',
             type: ActivityType.Custom,
-            state: custom,
-            ...(settings.presence.customEmoji.trim()
+            state: customText,
+            ...(settings.presence.customEmoji.trim() && customText === custom
               ? { emoji: settings.presence.customEmoji.trim() }
               : {}),
           },
         ]
       : [];
+    const typed = activity.filter((entry): entry is { name: string; type: ActivityType } => entry !== null);
     try {
       this.client.user.setPresence({
         status: settings.presence.status,
-        activities: [...customActivity, ...activity] as never,
+        activities: [...customActivity, ...typed] as never,
       });
       this.metrics?.counter('karakord_presence_rotations_total');
       this.logger.debug({ activity: raw, status: settings.presence.status }, 'Presencia actualizada');
@@ -126,12 +132,19 @@ export class PresenceService {
   }
 }
 
-export function parseActivity(raw: string): { name: string; type: ActivityType } {
+/**
+ * Verbos que fijan el tipo de actividad. Sin verbo, el texto no es una
+ * actividad «jugando a»: se manda como estado personalizado, que es lo que
+ * Neisa quiere decir cuando escribe «leyendo el ambiente».
+ */
+export function parseActivity(raw: string): { name: string; type: ActivityType } | null {
   const text = raw.trim();
-  const match = /^(escuchando|jugando|viendo|compitiendo en|streaming)\s+(.+)$/i.exec(text);
-  if (!match) return { name: text || 'en el server', type: ActivityType.Playing };
+  if (!text) return null;
+  const match = /^(escuchando|jugando a|jugando|viendo|compitiendo en|streaming)\s+(.+)$/i.exec(text);
+  if (!match) return null;
   const verb = (match[1] ?? '').toLowerCase();
-  const name = match[2] ?? '';
+  const name = (match[2] ?? '').trim();
+  if (!name) return null;
   switch (verb) {
     case 'escuchando':
       return { name, type: ActivityType.Listening };
