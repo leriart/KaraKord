@@ -1988,7 +1988,9 @@ export class ResponseService {
           detail: { userId: authorId, channelId, ok: pinned.ok, error: pinned.error },
         });
       }
-      if (voiceNote) {
+      // Solo cuando la nota la manda este camino: si vino de la herramienta,
+      // su propio registro ya trae la duración real.
+      if (voiceNote && voicePath) {
         this.deps.logger.info(
           { channelId, messageId: sent?.id, durationMs: voiceDurationMs, waveform: Boolean(voiceWaveform) },
           'Nota de voz enviada',

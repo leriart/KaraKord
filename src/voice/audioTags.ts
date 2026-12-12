@@ -29,6 +29,8 @@ const VOICE_TAGS = new Set([
   'woo',
   'happy',
   'sad',
+  // Comprobado con la API: el modelo no lo lee en voz alta, lo usa de dirección.
+  'angry',
 ]);
 
 /** Lo que Neisa escribe en español, traducido a la etiqueta que entiende el modelo. */
@@ -68,6 +70,13 @@ const ALIASES: Record<string, string> = {
   traviesa: 'mischievously',
   travieso: 'mischievously',
   burla: 'sarcastic',
+  enojada: 'angry',
+  enojado: 'angry',
+  enojo: 'angry',
+  molesta: 'angry',
+  molesto: 'angry',
+  furiosa: 'angry',
+  furioso: 'angry',
   feliz: 'happy',
   triste: 'sad',
   canta: 'sings',

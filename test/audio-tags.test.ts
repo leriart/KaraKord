@@ -15,6 +15,11 @@ describe('etiquetas de audio', () => {
     expect(normalizeAudioTags('[llorando] ya no')).toBe('[crying] ya no');
   });
 
+  it('entiende el enojo y lo deja listo para el modelo', () => {
+    expect(normalizeAudioTags('Estoy [enojada] de verdad')).toBe('Estoy [angry] de verdad');
+    expect(stripAudioTags('Estoy [enojada] de verdad')).toBe('Estoy de verdad');
+  });
+
   it('deja intactos los corchetes que no son etiquetas', () => {
     expect(normalizeAudioTags('dijo [entre corchetes] y siguió')).toBe(
       'dijo [entre corchetes] y siguió',
