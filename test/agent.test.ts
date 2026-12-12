@@ -121,6 +121,9 @@ function build(
     type: 0,
     guildId: 'guild-1',
     isVoiceBased: () => false,
+    sendTyping: async () => {
+      typingCalls.push(Date.now());
+    },
     send: async (payload: Record<string, unknown>) => {
       sent.push(payload);
       return { id: `sent-${sent.length}`, channelId: 'channel-1' };
@@ -203,6 +206,7 @@ function build(
     },
   };
   const nicknames: Array<string | null> = [];
+  const typingCalls: number[] = [];
   const dms: Array<{ userId: string; content: unknown }> = [];
   const dmPayloads: Array<Record<string, unknown>> = [];
   const dmChannel = {
@@ -218,6 +222,11 @@ function build(
     user: { id: 'bot', username: 'KaraKord' },
     guilds: { cache: new Map([['guild-1', guild]]) },
     channels: {
+      cache: new Map<string, unknown>([
+        ['channel-1', channel],
+        ['dm-channel-1', dmChannel],
+        ['voice-1', voiceChannel],
+      ]),
       fetch: async (id: string) =>
         options.channels?.get(id) ?? (id === 'dm-channel-1' ? dmChannel : channel),
     },
@@ -259,7 +268,7 @@ function build(
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
   });
-  return { agent, brain, reactions, dms, dmPayloads, replies, humanState, guild, nicknames };
+  return { agent, brain, reactions, dms, dmPayloads, replies, humanState, guild, nicknames, typingCalls };
 }
 
 function addGuildVisibilityChannel(
@@ -497,6 +506,74 @@ describe('agente autónomo', () => {
     });
     expect(result.sent).toBe(true);
     expect(String(sent[0]?.content)).toContain('<@222>');
+  });
+
+  it('sí deja el seguimiento si la persona escribió después del anterior', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const plan =
+      '{"thought":"quiero decirle algo","actions":[{"tool":"send_followup","args":{"text":"Oye, se me olvidaba algo."}}]}';
+    const { agent, brain } = build(sent, plan);
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(sent).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    brain.text =
+      '{"thought":"ahora sí tengo algo distinto","actions":[{"tool":"send_followup","args":{"text":"Ah, era eso: desde el MD no lo cogía."}}]}';
+    env.memory.recordMessage({
+      id: 'human-despues',
+      channelId: 'channel-1',
+      guildId: 'guild-1',
+      userId: 'user-1',
+      authorName: 'Alex',
+      role: 'user',
+      content: 'Es que no lo tomabas por privado',
+    });
+    const second = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'human-despues',
+    });
+    expect(second.sent).toBe(true);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('no enciende el "escribiendo" si el turno acaba sin decir nada', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, typingCalls } = build(
+      sent,
+      '{"thought":"no hace falta decir nada","actions":[{"tool":"no_action","args":{}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(typingCalls).toHaveLength(0);
+  });
+
+  it('enciende el "escribiendo" cuando de verdad va a escribir', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, typingCalls } = build(
+      sent,
+      '{"thought":"respondo algo","actions":[{"tool":"send_message","args":{"text":"Aquí ando."}}]}',
+    );
+    await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+    });
+    expect(typingCalls.length).toBeGreaterThan(0);
   });
 
   it('no repite el seguimiento dentro del cooldown', async () => {

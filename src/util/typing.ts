@@ -27,3 +27,31 @@ export function startTyping(channel: TypingChannel | null | undefined, intervalM
     },
   };
 }
+
+export interface TypingGate {
+  /** Empieza a mostrar "escribiendo…". Idempotente. */
+  begin: () => void;
+  stop: () => void;
+}
+
+/**
+ * Como startTyping, pero no muestra nada hasta que de verdad hay algo que
+ * enviar. Evita el fantasma de "escribiendo…" en turnos que solo están
+ * pensando y acaban sin decir nada.
+ */
+export function createTypingGate(
+  channel: TypingChannel | null | undefined,
+  intervalMs = 8_000,
+): TypingGate {
+  let handle: TypingHandle | null = null;
+  return {
+    begin: () => {
+      if (handle) return;
+      handle = startTyping(channel, intervalMs);
+    },
+    stop: () => {
+      handle?.stop();
+      handle = null;
+    },
+  };
+}

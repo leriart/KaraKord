@@ -56,7 +56,7 @@ import type { SelfPresentation } from '../human/selfPresentation.js';
 import type { MessageAttachment } from '../memory/store.js';
 import { stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
 import { sleep } from '../util/async.js';
-import { startTyping } from '../util/typing.js';
+import { createTypingGate, startTyping, type TypingGate } from '../util/typing.js';
 import { KeyedQueue, withTimeout } from '../util/async.js';import { isAdmin, isDmAllowed } from '../security/access.js';
 import { collectPresence, formatPresenceContext } from '../actions/presence.js';
 import { requestsVoiceNoteForOther } from '../actions/mentions.js';
@@ -685,7 +685,10 @@ export class AgentService implements AgentToolPort {
       const channel = event.channelId
         ? (this.deps.client?.channels?.cache?.get?.(event.channelId) ?? null)
         : null;
-      const typing = startTyping(channel as { sendTyping?: () => Promise<unknown> } | null);
+      // No se muestra "escribiendo…" mientras solo piensa: si el turno acaba
+      // sin decir nada, el indicador se quedaba encendido y parecía que se
+      // arrepentía. Se enciende al ejecutar la primera acción.
+      const typing = createTypingGate(channel as { sendTyping?: () => Promise<unknown> } | null);
       try {
       // En pausa global el agente no actúa por su cuenta ni tras una respuesta.
       if (this.deps.settings.get().behavior.paused) {
@@ -695,7 +698,7 @@ export class AgentService implements AgentToolPort {
       // verdad, y el bucle deja de ejecutar herramientas y envíos.
       const controller = new AbortController();
       try {
-        return await withTimeout(this.runInner(event, now, controller.signal), 180_000, 'turno de agente', {
+        return await withTimeout(this.runInner(event, now, controller.signal, typing), 180_000, 'turno de agente', {
           onTimeout: () => controller.abort(),
         });
       } catch (error) {
@@ -806,6 +809,7 @@ export class AgentService implements AgentToolPort {
     event: AgentEvent,
     now = Date.now(),
     signal?: AbortSignal,
+    typing?: TypingGate,
   ): Promise<AgentRunResult> {
     const settings = this.deps.settings.get();
     if (!settings.agent.enabled) return { planned: 0, executed: 0, sent: false, skipped: 'agente desactivado' };
@@ -903,6 +907,7 @@ export class AgentService implements AgentToolPort {
       if (nativeCalls.length > 0) {
         const callsToRun = nativeCalls.slice(0, MAX_ACTIONS_PER_PLAN);
         planned += callsToRun.length;
+        typing?.begin();
         messages.push({ role: 'assistant', content: reply.text, toolCalls: callsToRun });
         let wroteThisStep = false;
         for (const call of callsToRun) {
@@ -960,7 +965,9 @@ export class AgentService implements AgentToolPort {
               writes += 1;
               sent = true;
             }
-            if (!result.blocked) {
+            if (result.blocked) {
+              this.logBlocked(event, call.name, result, settings);
+            } else {
               this.logAction(event, { tool: call.name, args }, result, settings);
             }
           }
@@ -982,6 +989,7 @@ export class AgentService implements AgentToolPort {
       planned += plan.actions.length;
       if (plan.actions.some((action) => action.tool === 'no_action')) break;
 
+      typing?.begin();
       const readResults: Array<Record<string, unknown>> = [];
       let wroteThisStep = false;
       for (const action of plan.actions.slice(0, MAX_ACTIONS_PER_PLAN)) {
@@ -1024,7 +1032,8 @@ export class AgentService implements AgentToolPort {
               error: result.error,
             });
           }
-          if (!result.blocked) this.logAction(event, action, result, settings);
+          if (result.blocked) this.logBlocked(event, action.tool, result, settings);
+          else this.logAction(event, action, result, settings);
           if (settings.agent.maxMessagesPerRun <= writes) break;
         }
       }
@@ -3657,9 +3666,15 @@ export class AgentService implements AgentToolPort {
             kind: 'write',
             sent: false,
             ok: false,
+            blocked: true,
             error: 'hay un mensaje nuevo; responde en el turno normal',
           };
         }
+        // Si la persona escribió después de tu último seguimiento, el margen
+        // ya se cumplió: no tiene sentido callarte lo que querías decir.
+        const lastHumanAt = recent
+          .filter((entry) => entry.role === 'user')
+          .reduce((latest, entry) => Math.max(latest, entry.createdAt), 0);
         const alreadyFollowedUp = this.deps.social
           .initiativesSince(
             Date.now() -
@@ -3670,7 +3685,8 @@ export class AgentService implements AgentToolPort {
             (entry) =>
               entry.kind === 'agent.send_followup' &&
               entry.channelId === channel.id &&
-              entry.status === 'sent',
+              entry.status === 'sent' &&
+              entry.createdAt > lastHumanAt,
           );
         if (alreadyFollowedUp) {
           return {
@@ -7332,6 +7348,26 @@ export class AgentService implements AgentToolPort {
     } catch (error) {
       // La acción ya ocurrió; un fallo de auditoría no debe fingir lo contrario.
       this.deps.logger.debug({ err: error, tool: action.tool }, 'No se pudo auditar la acción');
+    }
+  }
+
+
+  /** Un intento que el sistema frenó: se registra para poder explicarlo. */
+  private logBlocked(
+    event: AgentEvent,
+    tool: string,
+    result: { error?: string },
+    settings: ReturnType<SettingsService['get']>,
+  ): void {
+    try {
+      this.deps.memory.audit({
+        actor: settings.identity.name,
+        action: 'agent.blocked',
+        target: event.channelId,
+        detail: { tool, error: result.error, ok: false, blocked: true },
+      });
+    } catch (error) {
+      this.deps.logger.debug({ err: error, tool }, 'No se pudo auditar el bloqueo');
     }
   }
 
