@@ -306,10 +306,12 @@ async function main(): Promise<void> {
   const agentBrain = new VisionSwitchBrain(agentRouter, visionRouter, visionAssigned);
   const voiceBrain = new VisionSwitchBrain(voiceRouter, visionRouter, visionAssigned);
   let copilotImageAuth: { key: string; auth: CopilotAuth } | null = null;
-  imageHooks.resolveCloudTarget = () => {
+  imageHooks.resolveCloudTarget = (nsfw = false) => {
     const connections = settings.get().connections;
     const role = connections.roles.image;
     if (!role.provider || !role.model) return null;
+    // El adulto puede ir a otro modelo (menos filtro); el resto al de siempre.
+    const model = nsfw ? config.image.nsfwModel ?? role.model : role.model;
     const provider = providerFor(role.provider);
     if (!provider || !provider.kinds.includes('image')) return null;
     let apiKey: string | undefined;
@@ -340,7 +342,7 @@ async function main(): Promise<void> {
       providerId: provider.id,
       baseUrl: connections.providers[provider.id]?.baseUrl || provider.baseUrl,
       ...(apiKey ? { apiKey } : {}),
-      model: role.model,
+      model,
       // AI Horde encola: una imagen puede tardar varios minutos.
       ...(provider.id === 'aihorde' ? { timeoutMs: 590_000 } : {}),
     };

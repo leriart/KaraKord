@@ -171,6 +171,7 @@ export const envSchema = z.object({
   KARAKORD_IMAGE_API_URL: z.string().url().default('https://routellm.abacus.ai/v1/chat/completions'),
   KARAKORD_IMAGE_API_KEY: z.string().optional(),
   KARAKORD_IMAGE_MODEL: z.string().default('grok_imagine_image_quality'),
+  KARAKORD_IMAGE_NSFW_MODEL: z.string().optional(),
   KARAKORD_IMAGE_FALLBACK_MODELS: z.string().default('grok_imagine_image,flux2_pro'),
   KARAKORD_IMAGE_STYLE_REFERENCES: z.string().default(''),
   KARAKORD_IMAGE_OUTPUT_DIR: z.string().default('./data/generated'),
@@ -373,6 +374,8 @@ export interface ImageConfig {
   readonly apiUrl: string;
   readonly apiKey?: string;
   readonly model: string;
+  /** Modelo para contenido adulto: suele necesitar menos filtro. */
+  readonly nsfwModel?: string;
   readonly fallbackModels: readonly string[];
   readonly styleReferences: readonly string[];
   readonly outputDir: string;
@@ -717,6 +720,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       apiUrl: raw.KARAKORD_IMAGE_API_URL,
       apiKey: raw.KARAKORD_IMAGE_API_KEY ?? raw.KARAKORD_TTS_HTTP_TOKEN,
       model: raw.KARAKORD_IMAGE_MODEL,
+      nsfwModel: raw.KARAKORD_IMAGE_NSFW_MODEL,
       fallbackModels: raw.KARAKORD_IMAGE_FALLBACK_MODELS.split(',')
         .map((value) => value.trim())
         .filter(Boolean),

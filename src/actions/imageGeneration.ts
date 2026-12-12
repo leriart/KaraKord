@@ -199,7 +199,7 @@ export interface ImageGenerationDeps {
    * Destino de nube elegido por el operador en el dashboard. Si falta o
    * devuelve `null`, se mantiene el backend remoto clásico.
    */
-  resolveCloudTarget?: () => CloudImageTarget | null;
+  resolveCloudTarget?: (nsfw?: boolean) => CloudImageTarget | null;
   /** Reloj inyectable (tests); por defecto, `Date.now`. */
   now?: () => number;
   /** Clasifica las imágenes de referencia como adultas (true) o no. */
@@ -595,7 +595,7 @@ export class ImageGenerationService {
   private async generateInner(input: ImageGenerationRequest): Promise<ImageGenerationResult> {
     const config = this.deps.getConfig();
     // El worker local mantiene la preferencia actual: no consulta la nube.
-    const cloudTarget = config.localEnabled ? null : this.resolveCloudTarget();
+    const cloudTarget = config.localEnabled ? null : this.resolveCloudTarget(input.nsfw === true);
     if (!config.enabled && !config.localEnabled && !cloudTarget) {
       throw new Error('generación de imágenes desactivada');
     }
@@ -864,11 +864,11 @@ export class ImageGenerationService {
   }
 
   /** Resuelve el destino del dashboard sin tumbar el servicio si falla. */
-  private resolveCloudTarget(): CloudImageTarget | null {
+  private resolveCloudTarget(nsfw = false): CloudImageTarget | null {
     const resolve = this.deps.resolveCloudTarget;
     if (!resolve) return null;
     try {
-      const target = resolve();
+      const target = resolve(nsfw);
       if (!target || !target.baseUrl.trim() || !target.model.trim()) return null;
       return target;
     } catch (error) {
@@ -923,6 +923,37 @@ export class ImageGenerationService {
       // El rechazo de la imagen de entrada se maneja arriba, en
       // `retryWithoutRejectedReferences`: allí se distingue la referencia de la
       // persona de las del panel y se conserva su apariencia.
+      const modelMissing = /model|not found|404|unsupported/i.test(
+        error instanceof Error ? error.message : String(error),
+      );
+      if (modelMissing) {
+        for (const alt of config.fallbackModels) {
+          if (alt === effective.model) continue;
+          try {
+            const result = await generateCloudImage(
+              { ...effective, model: alt },
+              {
+                prompt,
+                nsfw,
+                timeoutMs: config.timeoutMs,
+                ...(acceptedReferences.length > 0 ? { references: acceptedReferences } : {}),
+                fetchImpl: this.fetchImpl,
+              },
+            );
+            this.deps.logger.warn(
+              { from: effective.model, to: alt },
+              'El modelo de imagen no estaba disponible; se usó el de respaldo',
+            );
+            return {
+              data: { bytes: result.data, contentType: result.mime },
+              model: result.model,
+              providerId: effective.providerId,
+            };
+          } catch {
+            // siguiente respaldo
+          }
+        }
+      }
       const retryable = error instanceof ImageProviderError && error.retryable;
       if (retryable && config.enabled) {
         this.deps.logger.warn(
@@ -1310,6 +1341,15 @@ export class ImageGenerationService {
 
     if (appearance) {
       base.push(`Apariencia y composición que hay que mantener: ${appearance}.`);
+    }
+
+    // Dos personajes en la misma escena: el modelo tiende a fundirlos y les
+    // pone la misma cara. Se pide explícitamente que sean distintos.
+    if (/(espejo|reflejo|dos personajes|dos chicas|dos mujeres|una frente a)/iu.test(prompt)) {
+      base.push(
+        'Hay dos personajes distintos en la escena. Cada uno conserva su cara, su peinado y su ropa: ' +
+          'no les pongas el mismo rostro, no los fundas en uno ni les cambies el atuendo entre ellos.',
+      );
     }
 
     // El vestuario no se toca: el compositor tendía a convertir uniformes en
