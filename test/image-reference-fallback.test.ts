@@ -137,7 +137,7 @@ function inputOf(call: CapturedCall | undefined): Record<string, unknown> {
 }
 
 describe('referencias rechazadas por el proveedor', () => {
-  it('con foto de la persona, el panel no se manda al modelo', async () => {
+  it('con foto de la persona, se manda su foto y una de estilo', async () => {
     const outputDir = await tempDir();
     const { calls, fetchImpl } = replicateFetch({ rejections: 0 });
     const describeReferences = vi.fn(async () => 'no debería usarse');
@@ -161,15 +161,16 @@ describe('referencias rechazadas por el proveedor', () => {
 
     expect(result.id).toBeTruthy();
     expect(calls).toHaveLength(1);
-    expect(inputOf(calls[0]).image_input).toEqual([
-      `data:image/jpeg;base64,${USER_REFERENCE.base64}`,
-    ]);
+    const images = inputOf(calls[0]).image_input as string[];
+    // Su foto + una de estilo para el trazo.
+    expect(images).toHaveLength(2);
+    expect(images[0]).toBe(`data:image/jpeg;base64,${USER_REFERENCE.base64}`);
     expect(describeReferences).not.toHaveBeenCalled();
   });
 
   it('si la foto de la persona también se rechaza, describe su apariencia y dibuja solo con texto', async () => {
     const outputDir = await tempDir();
-    const { calls, fetchImpl } = replicateFetch({ rejections: 1 });
+    const { calls, fetchImpl } = replicateFetch({ rejections: 2 });
     const describeReferences = vi.fn(async () =>
       'adult woman with long red hair, green eyes, glasses, seated, three-quarter framing',
     );
@@ -191,14 +192,15 @@ describe('referencias rechazadas por el proveedor', () => {
     });
 
     expect(result.id).toBeTruthy();
-    // Ya no hay referencias de panel: primer intento con la foto de la
-    // persona, segundo sin imágenes y con la apariencia descrita.
-    expect(calls).toHaveLength(2);
-    expect(inputOf(calls[0]).image_input).toEqual([
-      `data:image/jpeg;base64,${USER_REFERENCE.base64}`,
-    ]);
-    expect(inputOf(calls[1]).image_input).toBeUndefined();
-    const prompt = String(inputOf(calls[1]).prompt ?? '');
+    // Primer intento con su foto y una de estilo; el estilo se cae y se
+    // reintenta con su foto sola; si también la rechazan, se describe y se
+    // dibuja sin imágenes.
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    const firstImages = inputOf(calls[0]).image_input as string[];
+    expect(firstImages[0]).toBe(`data:image/jpeg;base64,${USER_REFERENCE.base64}`);
+    const lastCall = calls[calls.length - 1];
+    const prompt = String(inputOf(lastCall).prompt ?? '');
+    expect(inputOf(lastCall).image_input).toBeUndefined();
     expect(prompt).toContain('Apariencia y composición que hay que mantener');
     expect(prompt).toContain('adult woman with long red hair');
     // El bloque adulto sigue ahí, pero ya no exige anatomía que la escena no pide.
@@ -258,11 +260,14 @@ describe('compositor del prompt con referencia de persona', () => {
       references: [USER_REFERENCE],
     });
 
-    expect(composePrompt).toHaveBeenCalledWith(
-      'la misma chica, ahora con un micro bikini',
-      [USER_REFERENCE],
-      { subjectReference: true, styleOnly: false },
-    );
+    // La primera referencia es la persona; la última, su estilo.
+    const composedRefs = composePrompt.mock.calls[0]?.[1] as Array<{ mime: string; base64: string }>;
+    expect(composedRefs[0]).toEqual(USER_REFERENCE);
+    expect(composedRefs.length).toBeGreaterThanOrEqual(2);
+    expect(composePrompt.mock.calls[0]?.[2]).toEqual({
+      subjectReference: true,
+      styleOnly: false,
+    });
     const prompt = String(inputOf(calls[0]).prompt ?? '');
     expect(prompt).toContain('a woman with long red hair and glasses');
     expect(prompt).toContain('conserva su rostro, rasgos, color de pelo');

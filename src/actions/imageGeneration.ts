@@ -676,12 +676,15 @@ export class ImageGenerationService {
       /(estilo|acuarela|óleo|oleo|anime|realista|fotorrealista|c[oó]mic|cómic|3d|pixel|boceto|tinta|blanco y negro|caricatura|l[ií]nea)/iu.test(
         prompt,
       );
-    const useOwnStyle = !asksStyle && userReferences.length === 0;
+    // Su trazo va siempre que no pidan un estilo: una imagen de estilo si hay
+    // referencias de personaje (para no competir con ellas) y dos si no hay.
+    const useOwnStyle = !asksStyle;
+    const styleRefs = useOwnStyle
+      ? (await this.loadReferencePool(config)).slice(0, userReferences.length > 0 ? 1 : 2)
+      : [];
     const pool = wantsHer
       ? (await this.loadReferencePool(config)).slice(0, 1)
-      : useOwnStyle
-        ? (await this.loadReferencePool(config)).slice(0, 2)
-        : [];
+      : styleRefs;
     const references = dedupeReferences([...userReferences, ...pool], panelCap);
     // El estilo viaja sobre todo en el prompt que escribe el compositor con
     // visión. Al generador se le mandan pocas imágenes para que no manden
@@ -705,14 +708,16 @@ export class ImageGenerationService {
     const twoSubjects =
       userReferences.length >= 2 &&
       /(espejo|reflejo|reflejada|reflejado|dos|ambas|ambos|las dos|los dos)/iu.test(prompt);
+    const styleRef = styleRefs[0];
     const generationReferences = hasSubjectPhoto
       ? dedupeReferences(
           wantsCharacter && pool[0]
             ? [pool[0], userReferences[0]!]
-            : twoSubjects
-              ? userReferences.slice(0, 2)
-              : userReferences.slice(0, 1),
-          2,
+            : [
+                ...(twoSubjects ? userReferences.slice(0, 2) : userReferences.slice(0, 1)),
+                ...(styleRef ? [styleRef] : []),
+              ],
+          3,
         )
       : referenceDigest
         ? userReferences.slice(0, 1)
@@ -737,7 +742,7 @@ export class ImageGenerationService {
       wantsCharacter && pool[0]
         ? dedupeReferences([pool[0], ...userReferences.slice(0, 2)], 3)
         : hasSubjectPhoto
-          ? userReferences.slice(0, 3)
+          ? dedupeReferences([...userReferences.slice(0, 2), ...(styleRef ? [styleRef] : [])], 3)
           : references.slice(0, 3);
     if (config.visionPrompts && this.deps.composePrompt && composerReferences.length > 0) {
       const composed = await this.deps.composePrompt(prompt, composerReferences, {
