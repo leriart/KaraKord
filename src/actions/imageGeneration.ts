@@ -263,7 +263,7 @@ export class ImageGenerationService {
     const recent = [...this.jobs.values()].filter(
       (item) => item.channelId === input.channelId && this.now() - item.createdAt < DEDUPE_WINDOW_MS,
     );
-    // Una orden explícita del owner (comando advanced) nunca se deduplica.
+    // Una orden explícita del owner nunca se deduplica.
     // Una corrección o un pedido nuevo con clave propia nunca reutiliza:
     // el usuario está pidiendo un cambio, no el mismo dibujo.
     const isCorrection = Boolean(input.correctionOf) || Boolean(requestKey);

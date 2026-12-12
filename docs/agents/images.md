@@ -210,8 +210,8 @@ y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
   del mensaje citado. Si pide «rehacer» sin adjunto, toma el último dibujo del
   mismo canal como base.
 - El bloque de anatomía explícita del prompt solo se activa si la persona
-  escribe `NSFW` (o usa el flag `advanced nsfw`). Palabras como «erótica»,
-  «bikini» o «desnuda» piden el dibujo, pero no añaden ese bloque.
+  escribe `NSFW`. Palabras como «erótica», «bikini» o «desnuda» piden el
+  dibujo, pero no añaden ese bloque.
 - Las referencias fijas viven en `<outputDir>/references/` con un `index.json`.
   Solo el owner las gestiona con `GET/POST/DELETE /api/image-references`; se
   valida la firma del archivo (PNG, JPEG o WEBP), 8 MB por imagen y 8 como
@@ -219,9 +219,9 @@ y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
 - Con el proveedor elegido en Modelos, OpenAI y GitHub Copilot las reciben por
   `/images/edits` (multipart y JSON respectivamente, hasta 4), Gemini y los
   proveedores por chat en la misma petición, y el resto no admite referencias.
-- Quién puede pedir dibujos lo decide `humanity.actions.imageRequesters`
-  (`owner` por defecto, `admins` o `members`). Quien no es owner tiene el tope
-  `imageDailyPerUser` por día y nunca puede pedir contenido adulto.
+- Solo el owner puede pedir dibujos. No hay ajuste para habilitar a admins ni
+  miembros, ni tope diario por persona; el control sigue siendo
+  `humanity.actions.imageGeneration`.
 
 ## Límites y seguridad
 

@@ -14,7 +14,7 @@ const MEMBER = '333333333333333333';
 let env: TestEnv;
 afterEach(() => env?.cleanup());
 
-function build(drawn: Array<{ userId: string; createdAt: number }> = []) {
+function build() {
   env = createTestEnv();
   const jobs: string[] = [];
   const image = {
@@ -22,7 +22,7 @@ function build(drawn: Array<{ userId: string; createdAt: number }> = []) {
       jobs.push(input.prompt);
       return { id: `job-${jobs.length}`, status: 'queued' };
     },
-    gallery: async () => drawn,
+    gallery: async () => [],
   } as unknown as ImageGenerationService;
   const client = {
     user: { id: '999999999999999999' },
@@ -64,7 +64,7 @@ async function draw(agent: AgentService, userId: string, prompt = 'un gato con s
 }
 
 describe('permiso para pedir dibujos', () => {
-  it('por defecto solo el owner puede', async () => {
+  it('solo el owner puede pedir dibujos, sin excepciones', async () => {
     const { agent, jobs } = build();
     expect((await draw(agent, MEMBER)).error).toMatch(/solo el owner/);
     expect((await draw(agent, ADMIN)).error).toMatch(/solo el owner/);
@@ -72,26 +72,14 @@ describe('permiso para pedir dibujos', () => {
     expect(jobs).toHaveLength(1);
   });
 
-  it('con «admins» pueden los admins pero no los miembros', async () => {
+  it('un no-owner tampoco puede reenviar un dibujo existente', async () => {
     const { agent } = build();
-    env.settings.update({ humanity: { actions: { imageRequesters: 'admins' } } }, 'test');
-    expect((await draw(agent, ADMIN)).jobId).toBeDefined();
-    expect((await draw(agent, MEMBER)).error).toMatch(/solo el owner/);
-  });
-
-  it('con «members» respeta el tope diario y nunca acepta contenido adulto de otros', async () => {
-    const { agent, jobs } = build([
-      { userId: MEMBER, createdAt: Date.now() - 60_000 },
-      { userId: MEMBER, createdAt: Date.now() - 30 * 3_600_000 },
-    ]);
-    env.settings.update(
-      { humanity: { actions: { imageRequesters: 'members', imageDailyPerUser: 2 } } },
-      'test',
+    const result = await agent.executeTool(
+      'send_image',
+      { imageId: 'img-1' },
+      eventFor(MEMBER),
     );
-    expect((await draw(agent, MEMBER, 'un retrato desnuda')).error).toMatch(/solo lo puede pedir el owner/);
-    expect((await draw(agent, MEMBER)).jobId).toBeDefined();
-    env.settings.update({ humanity: { actions: { imageDailyPerUser: 1 } } }, 'test');
-    expect((await draw(agent, MEMBER)).error).toMatch(/límite de dibujos/);
-    expect(jobs).toHaveLength(1);
+    const value = result.kind === 'read' ? result.value : {};
+    expect(value.error).toMatch(/solo el owner/);
   });
 });

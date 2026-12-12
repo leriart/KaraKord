@@ -115,19 +115,6 @@ describe('referencias de un pedido de dibujo', () => {
     expect(parts[0]?.base64).toBe(PNG_B64);
   });
 
-  it('puede desactivar el historial para un pedido explícito', async () => {
-    const recent = fakeMessage({
-      id: 'm0',
-      channel: null,
-      authorId: 'u1',
-      attachments: [attachment('anterior.png')],
-    });
-    const channel = fakeChannel([recent]);
-    const message = fakeMessage({ id: 'm1', channel });
-    const parts = await collectDrawReferenceParts(message, deps, { recentFallback: false });
-    expect(parts).toEqual([]);
-  });
-
   it('ignora imágenes de otras personas en el historial', async () => {
     const other = fakeMessage({
       id: 'm0',

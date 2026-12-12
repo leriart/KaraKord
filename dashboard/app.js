@@ -3033,7 +3033,7 @@ async function renderHumanity(main) {
       <div class="panel">
         <h2>Acciones</h2>
         <p class="hint">Recursos de Discord que KaraKord puede usar en una conversación. Si falta el permiso, debe degradar con naturalidad y no romper el turno.</p>
-        <div class="notice warn"><b>Permisos y riesgo:</b> fijar mensajes (pins) y las acciones de moderación requieren «Gestionar mensajes» y pueden alterar el canal; hilos, encuestas, reenvíos, invitaciones y eventos dependen de los permisos del servidor. La generación de imágenes consume presupuesto y debe pasar moderación. La lectura de enlaces solo procesa URLs compartidas y aplica protección SSRF.</div>
+        <div class="notice warn"><b>Permisos y riesgo:</b> fijar mensajes (pins) y las acciones de moderación requieren «Gestionar mensajes» y pueden alterar el canal; hilos, encuestas, reenvíos, invitaciones y eventos dependen de los permisos del servidor. La generación de imágenes consume presupuesto y debe pasar moderación; solo el owner puede pedir dibujos. La lectura de enlaces solo procesa URLs compartidas y aplica protección SSRF.</div>
         <div class="grid two">
           <label class="check"><input data-path="humanity.actions.threads" data-kind="bool" type="checkbox" ${h.actions.threads ? 'checked' : ''} /> Hilos para respuestas largas</label>
           <label class="check"><input data-path="humanity.actions.polls" data-kind="bool" type="checkbox" ${h.actions.polls ? 'checked' : ''} /> Encuestas nativas</label>
@@ -3044,16 +3044,7 @@ async function renderHumanity(main) {
           <label class="check"><input data-path="humanity.actions.customEmojis" data-kind="bool" type="checkbox" ${h.actions.customEmojis ? 'checked' : ''} /> Emojis personalizados del servidor</label>
           <label class="check"><input data-path="humanity.actions.linkReading" data-kind="bool" type="checkbox" ${h.actions.linkReading ? 'checked' : ''} /> Leer enlaces compartidos</label>
           <label class="check"><input data-path="humanity.actions.attachments" data-kind="bool" type="checkbox" ${h.actions.attachments ? 'checked' : ''} /> Adjuntos salientes</label>
-          <label class="check"><input data-path="humanity.actions.imageGeneration" data-kind="bool" type="checkbox" ${h.actions.imageGeneration ? 'checked' : ''} /> Dibujos por MD del owner</label>
-          <label class="field"><span>Quién puede pedir dibujos</span>
-            <select data-path="humanity.actions.imageRequesters" data-kind="text">
-              <option value="owner" ${(h.actions.imageRequesters ?? 'owner') === 'owner' ? 'selected' : ''}>Solo el owner</option>
-              <option value="admins" ${(h.actions.imageRequesters ?? 'owner') === 'admins' ? 'selected' : ''}>Owner y admins</option>
-              <option value="members" ${(h.actions.imageRequesters ?? 'owner') === 'members' ? 'selected' : ''}>Cualquier miembro permitido</option>
-            </select>
-            <small class="field-hint">El contenido adulto es siempre solo del owner.</small>
-          </label>
-          <label class="field"><span>Dibujos por persona al día (no aplica al owner)</span><input data-path="humanity.actions.imageDailyPerUser" data-kind="number" type="number" min="1" max="50" value="${esc(h.actions.imageDailyPerUser ?? 3)}" /></label>
+          <label class="check"><input data-path="humanity.actions.imageGeneration" data-kind="bool" type="checkbox" ${h.actions.imageGeneration ? 'checked' : ''} /> Generación de imágenes (solo owner)</label>
         </div>
       </div>
 

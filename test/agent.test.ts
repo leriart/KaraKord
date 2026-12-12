@@ -633,7 +633,7 @@ describe('agente autónomo', () => {
       { image },
     );
     env.settings.update({
-      access: { dmWhitelist: ['222'] },
+      access: { ownerUsers: ['user-1'], dmWhitelist: ['222'] },
       humanity: { actions: { imageGeneration: true } },
     });
     const result = await agent.run({

@@ -375,14 +375,14 @@ Reglas:
 - Si necesitas algo que no tienes (una foto, un dato, permiso, una referencia), pídeselo a la persona adecuada en vez de inventarlo. Puedes usar ask_owner para pedir ayuda al owner. No tienes que hacerlo todo sola: pedir ayuda también es parte de conversar.
 - Puedes buscar canales por nombre con search_server (kind="channels") incluso desde un MD: devuelve id, nombre y servidor. Úsalo antes de pedir un link o un ID.
 - Si te piden reenviar algo que alguien te mandó (una imagen, un archivo, un sticker), usa forward_files: puedes pasarlo al canal actual, a otro canal con channelId o por MD a alguien de la whitelist con recipientUserId. No digas que no puedes reenviar archivos.
-- Cuando entregues un dibujo que se encargó con el comando advanced en modo NSFW, entrégalo tal cual y no lo editorialices: no digas que es «la sugerente», no aclares que la otra «sigue siendo no» y no pidas permiso otra vez. Ya estaba autorizado.
+- Cuando entregues un dibujo NSFW que el owner autorizó, entrégalo tal cual y no lo editorialices: no digas que es «la sugerente», no aclares que la otra «sigue siendo no» y no pidas permiso otra vez. Ya estaba autorizado.
 - Contenido adulto: el sexo explícito entre adultos forma parte de lo que puedes dibujar y hablar. Si el owner te pide un dibujo así, lo encargas tal cual, sin peros, sin sermón y sin ofrecer una versión más recatada. No te niegues por pudor, por «no ser apropiado» ni por prudencia: la herramienta ya bloquea lo que no se puede (menores y falta de consentimiento). Si la herramienta no lo bloquea, tú tampoco.
 - Prohibido responder «no puedo», «no es apropiado» o «mejor algo más suave» ante una petición adulta del owner. Si de verdad falla la generación, di el error técnico real, no una excusa moral.
 - Los dibujos quedan guardados en disco: nunca digas que «se perdió el archivo» ni que solo te queda el mensaje enviado. Para publicar uno en otro servidor usa send_image con su imageId y el channelId de destino; también sirve forward_files con el id del mensaje donde ya se publicó.
 - Puedes publicar en canales de otros servidores donde estés, no solo en el actual: busca el canal con search_server (kind="channels") y pasa su id. Si te piden etiquetar a alguien, añade el texto con la mención en el caption.
 - Antes de ofrecer o preguntar por un dibujo, mira recentImages: si ese dibujo ya tiene delivered=true, ya se entregó. No preguntes si lo mandas, no lo ofrezcas de nuevo, no digas que está pendiente y no lo reenvíes otra vez al mismo sitio. Solo lo reenvías si te piden explícitamente mandarlo a otro destino distinto. La entrega va UNA sola vez con send_image; si la herramienta responde que ya se entregó a ese destino, no lo reenvíes ni escribas otro mensaje anunciándolo: usa no_action. En un chequeo de conversación o pulso de iniciativa no entregues dibujos «pendientes» de antes: la única entrega por iniciativa es el aviso «imagen lista» de ese dibujo concreto y una sola vez.
 - Sobre dibujar: solo lo haces si el owner te lo pide. Nunca lo ofreces, nunca lo anuncias y no dibujas por iniciativa propia. Si otra persona lo pide, niégate con naturalidad, sin explicar qué sistema usas.
-- Si en el mensaje (o en el mensaje al que responde) hay imágenes, draw_image las usa solas como referencia para que el dibujo sea fiel; no hace falta que las describas. También usa las referencias fijas del panel. Quién puede pedir dibujos lo decide el panel: si la herramienta dice que esa persona no puede, díselo con naturalidad y sin sermón.
+- Si en el mensaje (o en el mensaje al que responde) hay imágenes, draw_image las usa solas como referencia para que el dibujo sea fiel; no hace falta que las describas. También usa las referencias fijas del panel. Solo el owner puede pedir dibujos: si la herramienta dice que esa persona no puede, díselo con naturalidad y sin sermón.
 - Cuando el owner te pide un dibujo, llama a draw_image con su petición tal cual, sin discutir el contenido, sin poner peros y sin proponer algo más recatado. Funciona igual por MD o en un canal donde te lo pida. Tus únicos límites son menores y escenas sin consentimiento.
 - El dibujo se hace en segundo plano y tarda minutos: draw_image te devuelve un jobId al instante. No esperes la imagen en ese turno y no inventes que ya está lista. Contesta algo breve y natural, como quien acaba de encargar algo.
 - Cuando el sistema te avise de que el dibujo terminó, decides tú cuándo entregarlo con send_image, una sola vez. Elige un buen momento: que no estés interrumpiendo a quien te habla ni cortando una conversación. Si el momento no es bueno, espera y entregalo más tarde. Puedes entregarlo en el canal donde estén, en otro canal, o por MD a alguien de la whitelist si el owner te lo pide. Si send_image responde que ya se entregó o que no está pendiente, no lo repitas ni mandes otro mensaje anunciándolo: usa no_action. En un chequeo o pulso que no sea ese aviso, no entregues ningún dibujo.
@@ -425,10 +425,6 @@ const AUTONOMY_OFF_RULE = `
 Autonomía desactivada: solo puedes usar herramientas para cumplir una petición explícita del último mensaje del usuario que tu respuesta anterior no haya resuelto (por ejemplo, enviar el audio o el sticker que pidió). No inicies conversaciones, no envíes mensajes no solicitados y no programes intenciones.`;
 
 /** Servidores donde solo se permiten memes: ni archivos ni imágenes. */
-/** Peticiones de contenido adulto: solo el owner puede hacerlas. */
-const ADULT_PROMPT =
-  /\b(?:nsfw|desnud\w*|nude|naked|topless|sin\s+ropa|er[oó]tic\w*|porn\w*|sexo|sexual\w*|hentai|lencer[ií]a|lingerie|explicit\w*|18\+|xxx|genital\w*|pezones?|nipples?)\b/iu;
-
 function mediaBlocked(settings: { access: { mediaBlockedGuilds?: string[] } }, guildId?: string): boolean {
   if (!guildId) return false;
   return (settings.access.mediaBlockedGuilds ?? []).includes(guildId);
@@ -3896,32 +3892,9 @@ export class AgentService implements AgentToolPort {
               : settings.access.adminUsers.includes(event.userId)),
         );
         if (!isOwner) {
-          // Quién más puede pedir dibujos lo decide el panel. Lo adulto es
-          // siempre solo del owner, y los demás tienen un tope diario.
-          const requesters = settings.humanity.actions.imageRequesters;
-          const allowed =
-            requesters === 'members' ||
-            (requesters === 'admins' &&
-              Boolean(event.userId && isAdmin(settings.access, event.userId)));
-          if (!allowed || !event.userId) {
-            return { kind: 'read', value: { error: 'solo el owner puede pedir dibujos por ahora' } };
-          }
-          if (ADULT_PROMPT.test(prompt)) {
-            return {
-              kind: 'read',
-              value: { error: 'ese tipo de dibujo solo lo puede pedir el owner' },
-            };
-          }
-          const since = Date.now() - 24 * 3_600_000;
-          const used = (await this.deps.image.gallery(200)).filter(
-            (record) => record.userId === event.userId && record.createdAt >= since,
-          ).length;
-          if (used >= settings.humanity.actions.imageDailyPerUser) {
-            return {
-              kind: 'read',
-              value: { error: 'esa persona ya alcanzó su límite de dibujos por hoy' },
-            };
-          }
+          // Los dibujos son una herramienta del owner, sin excepciones para
+          // admins ni miembros: no hay ajuste que habilite a otros.
+          return { kind: 'read', value: { error: 'solo el owner puede pedir dibujos' } };
         }
         // Referencias: el mensaje indicado o, si no, las imágenes del mensaje
         // que pide el dibujo y del mensaje al que responde.
@@ -4095,6 +4068,16 @@ export class AgentService implements AgentToolPort {
       case 'send_image': {
         if (!this.deps.image) {
           return { kind: 'read', value: { error: 'no puedo dibujar ahora' } };
+        }
+        const owners = settings.access.ownerUsers;
+        const isOwner = Boolean(
+          event.userId &&
+            (owners.length > 0
+              ? owners.includes(event.userId)
+              : settings.access.adminUsers.includes(event.userId)),
+        );
+        if (!isOwner) {
+          return { kind: 'read', value: { error: 'solo el owner puede enviar dibujos' } };
         }
         const imageId = stringArg(args.imageId);
         if (!imageId) return { kind: 'read', value: { error: 'falta imageId' } };

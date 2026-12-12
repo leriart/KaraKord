@@ -53,9 +53,11 @@ entre 2026-12-05 y 2026-12-09.
   dibujo del canal cuando no hay imagen nueva.
 - El compositor de prompt ya no puede colar su negativa («No puedo escribir
   este prompt…») como si fuera la descripción del dibujo.
-- El bloque NSFW del prompt solo se activa cuando la persona escribe `NSFW` o
-  usa el flag `advanced nsfw`; «erótica», «bikini» o «desnuda» ya no lo añaden
-  por su cuenta.
+- El bloque NSFW del prompt solo se activa cuando la persona escribe `NSFW`;
+  «erótica», «bikini» o «desnuda» ya no lo añaden por su cuenta.
+- Se quitó el comando `advanced` y sus modos `nsfw`/`sfw`/`pose`. Los dibujos
+  son solo del owner; ya no hay ajuste para habilitar a admins o miembros ni
+  tope diario por persona.
 - Con una foto de la persona, el compositor de prompt mira solo esa foto y pide
   conservar su apariencia; antes podía describir al personaje del panel y
   dibujar a otra persona con otro color de pelo.

@@ -47,7 +47,6 @@ import {
 } from '../memory/facts.js';
 import { extractCommitments, extractProfileHints } from '../human/signals.js';
 import { collectImageParts } from '../actions/vision.js';
-import { describeReferenceAppearance } from '../actions/imagePrompt.js';
 import { relationshipDelta } from '../human/feedback.js';
 import { estimateEnergy, moodForEnergy } from '../human/mood.js';
 import { shouldLateReply } from '../human/rhythm.js';
@@ -701,76 +700,8 @@ export async function handleMessageCreate(
     return;
   }
   if (!isSupportedChannel(message)) return;
-  // Comando avanzado: solo el owner, solo por MD.
   const ownerId = message.author.id;
   const esOwner = settings.access.ownerUsers.includes(ownerId);
-  const avanzado = esOwner && isDM ? parseAdvancedCommand(message.content) : null;
-  if (avanzado && deps.agent) {
-    // El comando advanced es explícito: solo usa lo que trae el mensaje o lo
-    // que cita, no una imagen suelta del historial.
-    const imagenes = await collectDrawReferenceParts(message, deps, { recentFallback: false });
-    let apariencia: string | null = null;
-    if (imagenes.length > 0 && deps.brain) {
-      apariencia = await describeReferenceAppearance({
-        brain: deps.brain,
-        logger: deps.logger,
-        references: imagenes,
-        omitClothing: avanzado.nsfw,
-      });
-    }
-    // El prompt del owner manda; la apariencia lo acompaña.
-    const partes = [avanzado.prompt, apariencia].filter((t): t is string => Boolean(t && t.trim()));
-    // Con el flag nsfw hay que pedir el contenido de forma explícita: el
-    // modificador solo no basta, el generador dibuja ropa por defecto.
-    if (avanzado.nsfw) {
-      const yaExplicito = /\b(desnud\w*|nude|naked|explicit\w*|topless|sin ropa)\b/i.test(avanzado.prompt);
-      if (!yaExplicito) {
-        partes.push('adult woman, fully nude, explicit adult content, artistic nude illustration');
-      }
-    }
-    let promptFinal = partes.join('. ');
-    // Modo pose: la última imagen adjunta manda sobre la composición. Se envía
-    // al final de la cadena de referencias y duplicada, que es lo que más pesa
-    // en FLUX.2 (no hay ControlNet de pose para esta familia).
-    let referencias = imagenes;
-    if (avanzado.pose && imagenes.length > 0) {
-      const pose = imagenes[imagenes.length - 1];
-      if (pose) {
-        referencias = [...imagenes.slice(0, -1), pose, pose];
-        promptFinal +=
-          '. Reproduce exactamente la pose, el encuadre y la posición del cuerpo de la imagen de referencia de pose, manteniendo la apariencia del personaje';
-      }
-    }
-    if (promptFinal.trim().length > 0) {
-      const job = deps.agent.forceDraw({
-        prompt: promptFinal.slice(0, 1_200),
-        channelId: message.channelId,
-        userId: ownerId,
-        requestKey: `draw:${message.channelId}:${message.id}`,
-        nsfw: avanzado.nsfw,
-        ...(referencias.length > 0 ? { references: referencias } : {}),
-      });
-      if (job) {
-        const resumen = [
-          avanzado.nsfw ? 'modo NSFW' : 'modo seguro',
-          imagenes.length > 0 ? `${imagenes.length} referencia(s)` : 'sin referencias',
-          avanzado.pose && imagenes.length > 0 ? 'pose de la última' : '',
-          apariencia ? 'apariencia extraída' : 'sin apariencia',
-        ]
-          .filter(Boolean)
-          .join(' · ');
-        // Sin confirmación inmediata: la imagen llega con su propio texto al
-        // terminar. Mientras tanto se ve el "escribiendo".
-        deps.logger.info(
-          { jobId: job.id, nsfw: avanzado.nsfw, pose: avanzado.pose, refs: referencias.length },
-          'Comando advanced',
-        );
-        return;
-      }
-    }
-    await message.reply('Advanced: necesito un prompt o al menos una imagen de referencia.').catch(() => undefined);
-    return;
-  }
 
   // Bypass determinista: un pedido adulto del owner no pasa por el modelo de
   // texto, que se niega por alineamiento aunque la herramienta sí pueda.
@@ -2337,7 +2268,6 @@ function iterateMessages(batch: unknown): Message[] {
 export async function collectDrawReferenceParts(
   message: Message,
   deps: Pick<HandlerDeps, 'fetchImpl'>,
-  options: { recentFallback?: boolean } = {},
 ): Promise<Array<{ mime: string; base64: string }>> {
   const images: Array<{ mime: string; base64: string }> = [];
   const seen = new Set<string>();
@@ -2370,7 +2300,7 @@ export async function collectDrawReferenceParts(
       // Un mensaje borrado o inaccesible no debe romper el dibujo.
     }
   }
-  if (images.length === 0 && channel.messages && options.recentFallback !== false) {
+  if (images.length === 0 && channel.messages) {
     try {
       const batch = await channel.messages.fetch({ limit: 10 });
       for (const entry of iterateMessages(batch)) {
@@ -2397,30 +2327,4 @@ function detectAdultDrawRequest(text: string): string | null {
   const adulto = /\b(nsfw|expl[ií]cit\w*|desnud\w*|er[oó]tic\w*|porn\w*|sexual|sin ropa|sin nada)\b/i.test(text);
   if (!pideDibujo || !adulto) return null;
   return text.replace(/\s+/g, ' ').trim().slice(0, 1_200);
-}
-
-/**
- * Comando `advanced` (solo owner, solo MD). Sintaxis:
- *   advanced [nsfw|sfw] <prompt>
- * Las imágenes adjuntas se usan como referencia de apariencia.
- */
-function parseAdvancedCommand(
-  text: string,
-): { nsfw: boolean; pose: boolean; prompt: string } | null {
-  const match = /^\s*(?:!|\/)?advanced\b([\s\S]*)$/i.exec(text ?? '');
-  if (!match) return null;
-  let resto = (match[1] ?? '').trim();
-  let nsfw = false;
-  let pose = false;
-  // Los flags pueden venir en cualquier orden: nsfw|sfw y pose.
-  for (let i = 0; i < 3; i += 1) {
-    const flag = /^\s*(nsfw|sfw|pose)\b[\s:,-]*/i.exec(resto);
-    if (!flag) break;
-    const valor = (flag[1] ?? '').toLowerCase();
-    if (valor === 'pose') pose = true;
-    else nsfw = valor === 'nsfw';
-    resto = resto.slice(flag[0].length).trim();
-  }
-  resto = resto.replace(/^[:,-]+\s*/, '').trim();
-  return { nsfw, pose, prompt: resto };
 }

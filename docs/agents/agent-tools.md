@@ -199,7 +199,7 @@ Lógica en `src/agent/lifeTools.ts`. Cada herramienta exige
 | `send_media` | Sticker, GIF o meme |
 | `send_voice_note` | Generar y enviar una nota de voz real |
 | `draw_image` | Encargar un dibujo en segundo plano (solo owner); un mismo mensaje es un solo encargo y `variant` solo separa varios si el mensaje los pide |
-| `send_image` | Entregar un dibujo existente una sola vez por destino; `resend` solo si lo piden expresamente |
+| `send_image` | Entregar un dibujo existente una sola vez por destino (solo owner); `resend` solo si lo piden expresamente |
 | `forward_files` | Reenviar archivos de un mensaje |
 
 ### Voz
@@ -361,6 +361,8 @@ por privado a quien habla, y una petición explícita de privado («por privado�
 - Las imágenes del mensaje, del mensaje citado o de `referenceMessageId` entran
   como referencia de personaje. Si no hay ninguna y se pide rehacer, se usa el
   último dibujo del canal como base.
+- `send_image` también es solo del owner: nadie más puede reenviar un dibujo
+  existente.
 - `send_image` entrega un `imageId` existente, reserva la entrega antes de
   enviar, vuelve a comprobar que no esté entregada justo antes de publicar,
   evita duplicados por destino e incluso por pedido (`requestKey`: dos imágenes

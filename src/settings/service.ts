@@ -194,10 +194,6 @@ export const runtimeSettingsSchema = z.object({
       attachments: z.boolean(),
       imageGeneration: z.boolean(),
       imageLocalWorker: z.boolean(),
-      /** Quién puede pedir dibujos. Lo adulto es siempre solo del owner. */
-      imageRequesters: z.enum(['owner', 'admins', 'members']),
-      /** Dibujos por persona y día para quien no es owner. */
-      imageDailyPerUser: z.number().int().min(1).max(50),
     }),
     voice: z.object({
       autoJoin: z.boolean(),
@@ -472,8 +468,6 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
         attachments: true,
         imageGeneration: false,
         imageLocalWorker: false,
-        imageRequesters: 'owner',
-        imageDailyPerUser: 3,
       },
       voice: {
         autoJoin: false,

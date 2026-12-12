@@ -1053,7 +1053,7 @@ async function main(): Promise<void> {
         guildId: job.guildId,
       });
     }
-    // Los encargos del owner (comando advanced) se entregan solos: no
+    // Los encargos autoentregables del owner se entregan solos: no
     // dependemos de que el modelo de texto decida enviarlos.
     if (job.autoDeliver && job.status === 'done' && job.result) {
       const result = job.result;
