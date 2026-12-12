@@ -1142,6 +1142,32 @@ async function main(): Promise<void> {
     if (job.autoDeliver && job.status === 'done' && job.result) {
       const result = job.result;
       const target = job.guildId ? `channel:${job.channelId}` : `dm:${job.requestedBy}`;
+      // Si su propia revisión dice que no coincide con lo que pidió, no se
+      // entrega a ciegas: se le avisa para que lo mire y ofrezca corregirlo.
+      if (result.verification && result.verification.ok === false) {
+        logger.warn(
+          { jobId: job.id, imageId: result.id, problems: result.verification.problems },
+          'Dibujo retenido: no coincide con el encargo',
+        );
+        imageGeneration?.releaseDelivery(result.id, target);
+        jobs.add({
+          type: 'agent.intent',
+          runAt: Date.now(),
+          payload: {
+            imageReady: true,
+            imageId: result.id,
+            channelId: job.channelId,
+            ...(job.guildId ? { guildId: job.guildId } : {}),
+            userId: job.requestedBy,
+            goal:
+              'El dibujo que acabas de hacer no coincide con lo que pidieron: ' +
+              (result.verification.problems ?? 'revisa la escena y los personajes') +
+              '. Míralo, dile qué salió distinto y ofrécele corregirlo.',
+            reason: 'revisar el dibujo antes de entregarlo',
+          },
+        });
+        return;
+      }
       // Un dibujo plano (negro/blanco) suele ser un placeholder censurado.
       try {
         if (statSync(result.path).size < 12_000) {

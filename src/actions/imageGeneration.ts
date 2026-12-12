@@ -106,6 +106,8 @@ export interface ImageGenerationResult {
   corrections: number;
   /** El dibujo es adulto: solo se entrega en canal autorizado o por MD. */
   nsfw?: boolean;
+  /** Revisión del dibujo contra el encargo: si falla, no se entrega solo. */
+  verification?: { ok: boolean; problems?: string };
 }
 
 /** Imagen ya generada por cualquiera de los backends. */
@@ -879,6 +881,7 @@ export class ImageGenerationService {
       ...(providerId ? { providerId } : {}),
       prompt,
       corrections,
+      ...(verification ? { verification } : {}),
       ...(record.nsfw ? { nsfw: true } : {}),
     };
   }
