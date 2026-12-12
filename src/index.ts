@@ -1372,15 +1372,28 @@ async function main(): Promise<void> {
     for (const guild of readyClient.guilds.cache.values()) {
       memory.upsertGuild(guild.id, guild.name, guild.iconURL({ size: 128 }), guild.memberCount);
     }
-    const nickname = settings.get().identity.nickname;
-    if (nickname) {
-      const access = settings.get().access;
-      const ids =
-        access.guildPolicy === 'whitelist'
-          ? access.guildWhitelist
-          : [...readyClient.guilds.cache.keys()];
-      void applyNickname(client, ids, nickname).then((results) => {
-        const failed = results.filter((result) => !result.ok);
+    // El apodo se restaura por servidor: si ella eligió uno en un guild, ese
+    // manda sobre el global. Antes se aplicaba el global en todos y el
+    // reinicio le borraba lo que había elegido.
+    const identity = settings.get().identity;
+    const access = settings.get().access;
+    const nickIds =
+      access.guildPolicy === 'whitelist'
+        ? access.guildWhitelist
+        : [...readyClient.guilds.cache.keys()];
+    const nickGroups = new Map<string, string[]>();
+    for (const id of nickIds) {
+      const nick = memory.getGuildPersona(id)?.nickname ?? identity.nickname ?? '';
+      if (!nick) continue;
+      const list = nickGroups.get(nick) ?? [];
+      list.push(id);
+      nickGroups.set(nick, list);
+    }
+    if (nickGroups.size > 0) {
+      void Promise.all(
+        [...nickGroups].map(([nick, list]) => applyNickname(client, list, nick)),
+      ).then((grouped) => {
+        const failed = grouped.flat().filter((result) => !result.ok);
         if (failed.length > 0) logger.warn({ failed }, 'No se pudo aplicar el apodo en algunos guilds');
       });
     }

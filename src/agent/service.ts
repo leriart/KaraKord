@@ -3133,6 +3133,10 @@ export class AgentService implements AgentToolPort {
           guilds.map((guild) => guild.id),
           nickname,
         );
+        // Se guarda por servidor para que el reinicio no borre lo elegido.
+        for (const entry of results) {
+          if (entry.ok) this.deps.memory.setGuildPersona(entry.guildId, { nickname });
+        }
         const failed = results.filter((entry) => !entry.ok);
         const ok = failed.length === 0;
         const nameOf = (id: string): string =>

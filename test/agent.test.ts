@@ -414,6 +414,8 @@ describe('agente autónomo', () => {
     });
     expect(result.executed).toBeGreaterThan(0);
     expect(nicknames).toEqual(['Neisa']);
+    // Queda guardado por servidor: el reinicio ya no lo borra.
+    expect(env.memory.getGuildPersona('guild-1')?.nickname).toBe('Neisa');
   });
 
   it('manda un mensaje extra después de responder con send_after', async () => {
