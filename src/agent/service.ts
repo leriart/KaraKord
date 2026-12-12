@@ -3053,7 +3053,7 @@ export class AgentService implements AgentToolPort {
               .sendTyping;
             if (typeof typing === 'function') await typing.call(channel).catch(() => {});
             const sent = await channel.send({
-              content: truncate(text, MAX_AGENT_TEXT),
+              content: truncate(stripResidualDirectives(text), MAX_AGENT_TEXT),
               allowedMentions: { parse: [] },
             });
             messageIds.push(sent.id);
@@ -3562,9 +3562,10 @@ export class AgentService implements AgentToolPort {
           if (!member) return { kind: 'write', sent: false, ok: false, error: 'miembro no encontrado' };
           mentionId = member.id;
         }
-        const content = mentionId && !text.includes('<' + '@' + mentionId + '>')
-          ? '<@' + mentionId + '> ' + truncate(text, MAX_AGENT_TEXT)
-          : truncate(text, MAX_AGENT_TEXT);
+        const cleanText = stripResidualDirectives(text);
+        const content = mentionId && !cleanText.includes('<' + '@' + mentionId + '>')
+          ? '<@' + mentionId + '> ' + truncate(cleanText, MAX_AGENT_TEXT)
+          : truncate(cleanText, MAX_AGENT_TEXT);
         const sent = await channel.send({
           content,
           allowedMentions: {
@@ -4250,7 +4251,7 @@ export class AgentService implements AgentToolPort {
           await this.recordDelivered(
             { id: sent.channelId ?? event.channelId ?? 'dm' },
             sent.id,
-            `[Envié un dibujo por MD: ${truncate(caption, 160)}]`,
+            `[Envié un dibujo por MD: ${truncate(stripResidualDirectives(caption), 160)}]`,
             [galleryAttachment(record.id)],
           );
           if (recipient !== event.userId) {
@@ -4341,7 +4342,7 @@ export class AgentService implements AgentToolPort {
           sent.id,
           silentNsfw
             ? '[Envié un dibujo a un canal NSFW, sin texto]'
-            : `[Envié un dibujo: ${truncate(caption, 160)}]`,
+            : `[Envié un dibujo: ${truncate(stripResidualDirectives(caption), 160)}]`,
           [galleryAttachment(record.id)],
         );
         if (channel!.id !== event.channelId) {

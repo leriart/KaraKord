@@ -1,4 +1,5 @@
 import type { Db } from './db.js';
+import { stripResidualDirectives } from '../actions/toolDirectives.js';
 import {
   blobToVector,
   cosine,
@@ -741,6 +742,11 @@ export class MemoryStore {
 
   recordMessage(input: MessageInput): boolean {
     const createdAt = input.createdAt ?? Date.now();
+    // Ningún marcador interno entra al historial: si el modelo lo ve, lo imita.
+    const content =
+      typeof input.content === 'string' && input.content.includes('[[')
+        ? stripResidualDirectives(input.content)
+        : input.content;
     const result = this.db
       .prepare(
         `INSERT INTO messages(id, channel_id, guild_id, user_id, author_name, role, content,
@@ -755,7 +761,7 @@ export class MemoryStore {
         input.userId,
         input.authorName ?? null,
         input.role,
-        input.content,
+        content,
         createdAt,
         input.tokensIn ?? 0,
         input.tokensOut ?? 0,
