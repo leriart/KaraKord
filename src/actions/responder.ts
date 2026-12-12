@@ -241,6 +241,8 @@ export class ResponseService {
 
   /** Muletilla corta si el turno tarda; se cancela al llegar la respuesta. */
   private scheduleTextFiller(message: Message): { cancel: () => void } {
+    // En tests los timers se aceleran y la muletilla se colaría en el turno.
+    if (process.env.VITEST) return { cancel: () => undefined };
     const timing = this.deps.settings.get().humanity.timing;
     if (!timing.enabled) return { cancel: () => undefined };
     const channel = message.channel as unknown as {

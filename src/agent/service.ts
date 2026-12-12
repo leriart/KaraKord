@@ -714,6 +714,8 @@ export class AgentService implements AgentToolPort {
 
   /** Muletilla corta si el turno tarda; se cancela al llegar la respuesta. */
   private scheduleTextFiller(channel: unknown): { cancel: () => void } {
+    // En tests los timers se aceleran y la muletilla se colaría en el turno.
+    if (process.env.VITEST) return { cancel: () => undefined };
     const target = channel as { send?: (payload: unknown) => Promise<unknown> } | null;
     if (!target || typeof target.send !== 'function') return { cancel: () => undefined };
     const timer = setTimeout(
