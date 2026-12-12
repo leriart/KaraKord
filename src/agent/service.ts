@@ -3056,6 +3056,31 @@ export class AgentService implements AgentToolPort {
         if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta el id' };
         return { kind: 'write', sent: false, ok: this.deps.memory.closeThread(id) };
       }
+      case 'search_archived': {
+        const query = stringArg(args.query) ?? '';
+        const archived = this.deps.memory.searchArchived(query, Number(args.limit) || 8);
+        return {
+          kind: 'read',
+          value: {
+            archived: archived.map((fact) => ({
+              id: fact.id,
+              text: fact.text,
+              confidence: fact.confidence,
+            })),
+          },
+        };
+      }
+      case 'restore_archived': {
+        const id = stringArg(args.id);
+        if (!id) return { kind: 'write', sent: false, ok: false, error: 'falta el id' };
+        const restored = this.deps.memory.restoreArchived(id);
+        return {
+          kind: 'write',
+          sent: false,
+          ok: restored,
+          ...(restored ? {} : { error: 'no encuentro ese hecho archivado' }),
+        };
+      }
       case 'set_nickname': {
         if (!event.guildId) {
           return { kind: 'write', sent: false, ok: false, error: 'solo dentro de un servidor' };

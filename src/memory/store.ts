@@ -833,6 +833,39 @@ export class MemoryStore {
     return rows.map(mapThread);
   }
 
+  /** Busca en los hechos archivados; se pueden recuperar. */
+  searchArchived(query: string, limit = 8): FactRecord[] {
+    const term = query.trim();
+    const capped = Math.max(1, Math.min(30, limit));
+    const rows = (
+      term
+        ? this.db
+            .prepare(
+              `SELECT * FROM facts
+                WHERE archived_at IS NOT NULL AND text LIKE ?
+                ORDER BY archived_at DESC LIMIT ?`,
+            )
+            .all(`%${term}%`, capped)
+        : this.db
+            .prepare(
+              'SELECT * FROM facts WHERE archived_at IS NOT NULL ORDER BY archived_at DESC LIMIT ?',
+            )
+            .all(capped)
+    ) as FactRow[];
+    return rows.map(mapFact);
+  }
+
+  /** Devuelve un hecho archivado a la memoria activa. */
+  restoreArchived(id: string): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE facts SET archived_at = NULL, confidence = 0.3, updated_at = ?
+          WHERE id = ? AND archived_at IS NOT NULL`,
+      )
+      .run(Date.now(), id);
+    return result.changes > 0;
+  }
+
   closeThread(id: string): boolean {
     const result = this.db
       .prepare(
@@ -1770,6 +1803,7 @@ export class MemoryStore {
       channelId?: string;
       limit?: number;
       includeExpired?: boolean;
+      includeArchived?: boolean;
     } = {},
   ): FactRecord[] {
     const now = Date.now();
@@ -1787,6 +1821,9 @@ export class MemoryStore {
     if (options.channelId) {
       conditions.push('f.channel_id = ?');
       params.push(options.channelId);
+    }
+    if (!options.includeArchived) {
+      conditions.push('f.archived_at IS NULL');
     }
     if (!options.includeExpired) {
       conditions.push('(f.expires_at IS NULL OR f.expires_at > ?)');
@@ -2537,7 +2574,8 @@ export class MemoryStore {
            FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
            WHERE facts_fts MATCH ?
              AND (f.expires_at IS NULL OR f.expires_at > ?)
-             AND f.confidence >= ?${factScope.sql}
+             AND f.confidence >= ?
+             AND f.archived_at IS NULL${factScope.sql}
            ORDER BY rank LIMIT 40`,
         )
         .all(ftsQuery, now, minConfidence, ...factScope.params) as Array<
@@ -2566,7 +2604,8 @@ export class MemoryStore {
            FROM embeddings e JOIN facts f ON f.id = e.owner_id
            WHERE e.owner_type = 'fact'
              AND (f.expires_at IS NULL OR f.expires_at > ?)
-             AND f.confidence >= ?${factScope.sql}
+             AND f.confidence >= ?
+             AND f.archived_at IS NULL${factScope.sql}
              LIMIT 3000`,
         )
         .all(now, minConfidence, ...factScope.params) as Array<

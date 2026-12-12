@@ -962,6 +962,24 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'search_archived',
+    description:
+      'Buscar en lo que se archivó de tu memoria (lo que dejó de reforzarse). Úsalo si alguien pregunta por algo antiguo que ya no recuerdas o si quieres recuperarlo.',
+    readOnly: true,
+    reply: true,
+    parameters: object({
+      query: string('Qué buscas en lo archivado.'),
+      limit: integer('Cuántos devolver (1-20, por defecto 8).', 1, 20),
+    }),
+  },
+  {
+    name: 'restore_archived',
+    description:
+      'Recuperar un hecho archivado y devolverlo a tu memoria activa. Úsalo cuando alguien te recuerde algo que habías archivado y quieras conservarlo.',
+    reply: true,
+    parameters: object({ id: string('ID del hecho archivado.') }, ['id']),
+  },
+  {
     name: 'set_nickname',
     description:
       'Cambiar tu apodo en el servidor, el nombre que se ve junto a tus mensajes. Vacío para volver al nombre por defecto. Úsalo solo si te apetece o te lo piden.',

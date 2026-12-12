@@ -822,6 +822,18 @@ const MIGRATIONS: Migration[] = [
     },
   },
   {
+    version: 24,
+    name: 'hechos_archivados',
+    up: (db) => {
+      // Lo que la consolidación retira no se borra: se archiva y puede
+      // recuperarse. Antes desaparecía para siempre.
+      const columns = db.prepare('PRAGMA table_info(facts)').all() as Array<{ name: string }>;
+      if (!columns.some((column) => column.name === 'archived_at')) {
+        db.exec('ALTER TABLE facts ADD COLUMN archived_at INTEGER');
+      }
+    },
+  },
+  {
     version: 23,
     name: 'hilos_mentales',
     up: (db) => {

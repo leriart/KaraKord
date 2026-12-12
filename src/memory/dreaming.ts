@@ -56,13 +56,12 @@ export function consolidateMemory(
     )
     .all(PRUNE_FLOOR, pruneAfter, ...PROTECTED_SOURCES) as Array<{ id: string }>;
 
-  const removeEmbedding = db.prepare(
-    "DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?",
+  // No se borran: se archivan. Se pueden recuperar con search_archived.
+  const archive = db.prepare(
+    'UPDATE facts SET archived_at = ?, confidence = ? WHERE id = ? AND archived_at IS NULL',
   );
-  const removeFact = db.prepare('DELETE FROM facts WHERE id = ?');
   for (const row of weak) {
-    removeEmbedding.run(row.id);
-    removeFact.run(row.id);
+    archive.run(now, MIN_CONFIDENCE, row.id);
   }
 
   return { decayed: Number(decayed), pruned: weak.length };

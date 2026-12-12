@@ -52,10 +52,13 @@ describe('consolidación de memoria', () => {
     insertFact(db, 'f-fuerte', { confidence: 0.9, source: 'extraction', updatedAt: now - 200 * DAY });
     const result = consolidateMemory(db, { now });
     expect(result.pruned).toBe(1);
-    const ids = (db.prepare('SELECT id FROM facts').all() as Array<{ id: string }>).map(
-      (row) => row.id,
-    );
-    expect(ids).toContain('f-fuerte');
-    expect(ids).not.toContain('f-debil');
+    const rows = db
+      .prepare('SELECT id, archived_at FROM facts')
+      .all() as Array<{ id: string; archived_at: number | null }>;
+    const debil = rows.find((row) => row.id === 'f-debil');
+    const fuerte = rows.find((row) => row.id === 'f-fuerte');
+    // Se archiva, no se borra: queda recuperable.
+    expect(debil?.archived_at).toBeTruthy();
+    expect(fuerte?.archived_at).toBeNull();
   });
 });
