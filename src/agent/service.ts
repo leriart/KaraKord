@@ -3924,13 +3924,6 @@ export class AgentService implements AgentToolPort {
                 : null;
               referenceUrls = [...imagesOf(current), ...imagesOf(quoted)];
             }
-            // En MD la imagen suele llegar antes que la petición: si este
-            // mensaje no trae ninguna, se toma la última que la persona envió
-            // al mismo canal. Así «te mando esta foto» + «dibújame algo»
-            // funciona como un solo encargo.
-            if (!referenceUrls || referenceUrls.length === 0) {
-              referenceUrls = await recentAttachmentUrls(referenceChannel, event.userId, 10);
-            }
             referenceUrls = referenceUrls?.slice(0, 4);
           } catch (error) {
             this.deps.logger.debug(
@@ -3939,41 +3932,11 @@ export class AgentService implements AgentToolPort {
             );
           }
         }
-        const channelKey = event.channelId ?? 'dm';
-        // El texto que dijo la persona de verdad. `event.goal` viene resumido
-        // por el modelo y suele perder «rehacer esta imagen», que es la señal
-        // que hace falta para encadenar con el dibujo anterior.
-        const recentMessages = this.deps.memory.recentMessages(channelKey, 8);
-        const lastUserMessage = [...recentMessages]
-          .reverse()
-          .find((message) => message.role === 'user' && message.userId === event.userId);
-        const userText = lastUserMessage?.content ?? '';
-        // Si el fetch de Discord no dio adjuntos, se usan los guardados en
-        // memoria (solo URLs absolutas; las de galería se resuelven abajo).
-        if (!referenceUrls || referenceUrls.length === 0) {
-          const memoryUrls = (lastUserMessage?.attachments ?? [])
-            .filter((attachment) => attachment.kind === 'image' && /^https?:/i.test(attachment.url))
-            .map((attachment) => attachment.url);
-          if (memoryUrls.length > 0) referenceUrls = memoryUrls.slice(0, 4);
-        }
-        // «Rehacer esta imagen» sin adjunto ni correctionOf: se toma el último
-        // dibujo del mismo canal como base, que es lo que la persona quiere.
-        let correctionOf = stringArg(args.correctionOf);
-        if (!correctionOf && (!referenceUrls || referenceUrls.length === 0)) {
-          const asksRedo = looksLikeRedoRequest(`${userText} ${event.goal ?? ''} ${prompt}`);
-          if (asksRedo) {
-            const last = (await this.deps.image.gallery(30)).find(
-              (record) => record.channelId === channelKey,
-            );
-            if (last) {
-              correctionOf = last.id;
-              this.deps.logger.info(
-                { imageId: last.id, channelId: channelKey },
-                'Rehacer: se usa el último dibujo del canal como base',
-              );
-            }
-          }
-        }
+        // Referencias solo cuando la persona las señala: adjuntas en su
+        // mensaje, en el citado, o indicadas con referenceMessageId. Nunca se
+        // toma por su cuenta la última imagen del canal ni el dibujo anterior:
+        // eso hacía que un encargo nuevo saliera encadenado a otro sin pedirlo.
+        const correctionOf = stringArg(args.correctionOf);
         // Un mismo mensaje del usuario es un solo encargo, aunque lo llame la
         // respuesta y luego el turno after_reply. La `variant` del modelo solo
         // crea claves separadas si el propio mensaje pide varios dibujos
@@ -6867,6 +6830,20 @@ export function serializeToolOutcome(tool: string, result: ToolOutcome): string 
   return text.length > 4_000 ? `${text.slice(0, 4_000)}…` : text;
 }
 
+/**
+ * ¿La persona pide explícitamente rehacer o retocar un dibujo anterior?
+ *
+ * Solo se usa en el bypass adulto del owner, donde no hay modelo de por medio:
+ * la frase tiene que nombrar la acción. En el flujo normal la decisión es de
+ * Neisa, que pasa `correctionOf` cuando corresponde.
+ */
+export function looksLikeRedoRequest(text: string): boolean {
+  const t = text.toLowerCase();
+  return /reha[cz]|rehacer|esta imagen|esa imagen|la misma imagen|el mismo dibujo|mismo dibujo|edit(a|ar|es)|retoc(a|ar)|cambia(le|rla)?\b|ponle|quit(a|á)le|versi[oó]n(es)?\b|variante/.test(
+    t,
+  );
+}
+
 function isReadOnlyTool(name: string): boolean {
   return AGENT_TOOLS.some((tool) => tool.name === name && tool.readOnly === true);
 }
@@ -6933,18 +6910,4 @@ function iterMessages(batch: unknown): AttachmentMessage[] {
   if (Array.isArray(batch)) return batch as AttachmentMessage[];
   const values = (batch as { values?: () => Iterable<AttachmentMessage> }).values;
   return typeof values === 'function' ? [...values.call(batch)] : [];
-}
-
-/**
- * ¿La persona pide rehacer o retocar un dibujo anterior?
- *
- * Se usa solo cuando no hay adjunto ni correctionOf explícito: en ese caso el
- * último dibujo del canal es la base evidente. Se pide una señal clara para no
- * convertir un dibujo nuevo en una corrección.
- */
-export function looksLikeRedoRequest(text: string): boolean {
-  const t = text.toLowerCase();
-  return /reha[cz]|rehacer|esta imagen|esa imagen|la misma imagen|el mismo dibujo|mismo dibujo|edit(a|ar|es)|retoc(a|ar)|cambia(le|rla)?\b|ponle|quit(a|á)le|versi[oó]n(es)?\b|variante/.test(
-    t,
-  );
 }

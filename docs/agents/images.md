@@ -207,8 +207,9 @@ y las de `KARAKORD_IMAGE_STYLE_REFERENCES`.
   El bloque de prompt NSFW configurado por el owner se mantiene intacto en los
   dos pasos.
 - El bypass adulto del owner (solo MD) también usa las imágenes del mensaje o
-  del mensaje citado. Si pide «rehacer» sin adjunto, toma el último dibujo del
-  mismo canal como base.
+  del mensaje citado. Solo encadena con el último dibujo cuando la persona lo
+  pide con palabras («rehacer», «cámbiale», «esta imagen»); un encargo nuevo no
+  hereda la imagen anterior.
 - El bloque de anatomía explícita del prompt solo se activa si la persona
   escribe `NSFW`. Palabras como «erótica», «bikini» o «desnuda» piden el
   dibujo, pero no añaden ese bloque.

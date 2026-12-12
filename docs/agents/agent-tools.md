@@ -358,9 +358,10 @@ por privado a quien habla, y una petición explícita de privado («por privado�
   permite reintentar. La `variant` del modelo solo crea encargos separados si el
   texto del mensaje pide explícitamente varios dibujos (dos/2, tres/3, versiones,
   variantes…); «otra imagen» o «una más» no cuentan.
-- Las imágenes del mensaje, del mensaje citado o de `referenceMessageId` entran
-  como referencia de personaje. Si no hay ninguna y se pide rehacer, se usa el
-  último dibujo del canal como base.
+- Solo se usan como referencia las imágenes que la persona señala: las adjuntas
+  en su mensaje, las del mensaje citado o las de `referenceMessageId`. Nunca se
+  toma por cuenta propia el dibujo anterior ni la última imagen del canal: para
+  rehacer hay que pasar `correctionOf` con el id del dibujo.
 - `send_image` también es solo del owner: nadie más puede reenviar un dibujo
   existente.
 - `send_image` entrega un `imageId` existente, reserva la entrega antes de
