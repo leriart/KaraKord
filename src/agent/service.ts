@@ -4365,16 +4365,27 @@ export class AgentService implements AgentToolPort {
         if (!source?.messages) return { kind: 'read', value: { error: 'canal no disponible' } };
         const original = await source.messages.fetch(sourceId).catch(() => null);
         if (!original) return { kind: 'read', value: { error: 'no encuentro ese mensaje' } };
-        const urls = new Set<string>();
-        for (const attachment of original.attachments.values()) urls.add(attachment.url);
-        for (const embed of original.embeds) {
-          const candidate = embed.image?.url ?? embed.thumbnail?.url;
-          if (candidate) urls.add(candidate);
+        const collectFiles = (message: Message): string[] => {
+          const found = new Set<string>();
+          for (const attachment of message.attachments.values()) found.add(attachment.url);
+          for (const embed of message.embeds) {
+            const candidate = embed.image?.url ?? embed.thumbnail?.url;
+            if (candidate) found.add(candidate);
+          }
+          for (const sticker of message.stickers.values()) {
+            if (sticker.url) found.add(sticker.url);
+          }
+          return [...found];
+        };
+        let files = collectFiles(original);
+        // «Envía esto» suele responder a un mensaje con la imagen: si el
+        // mensaje actual no trae archivos, se miran los del citado.
+        const quotedId = (original as { reference?: { messageId?: string } }).reference?.messageId;
+        if (files.length === 0 && quotedId) {
+          const quoted = await source.messages.fetch(quotedId).catch(() => null);
+          if (quoted) files = collectFiles(quoted);
         }
-        for (const sticker of original.stickers.values()) {
-          if (sticker.url) urls.add(sticker.url);
-        }
-        const files = [...urls].slice(0, 10);
+        files = files.slice(0, 10);
         if (files.length === 0) {
           return { kind: 'read', value: { error: 'ese mensaje no tiene archivos que reenviar' } };
         }

@@ -25,6 +25,8 @@ interface BuildOptions {
   forwardFiles?: string[];
   /** El canal está marcado 18+ en Discord. */
   channelNsfw?: boolean;
+  /** Mensaje citado por el mensaje actual (para probar el reenvío). */
+  quotedMessageId?: string;
 }
 
 function build(options: BuildOptions = {}) {
@@ -61,7 +63,7 @@ function build(options: BuildOptions = {}) {
         ),
         embeds: [],
         stickers: new Map(),
-        reference: undefined,
+        reference: options.quotedMessageId ? { messageId: options.quotedMessageId } : undefined,
       }),
     },
   };
@@ -688,5 +690,18 @@ describe('entrega de dibujos adultos', () => {
     expect(result.kind).toBe('read');
     if (result.kind === 'read') expect(String(result.value.error)).toMatch(/no está autorizado/);
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('reenvío siguiendo el mensaje citado', () => {
+  it('si el mensaje actual no trae archivos, usa los del citado', async () => {
+    const { agent, sent } = build({
+      forwardFiles: ['https://example.test/citado.png'],
+      quotedMessageId: 'quoted-1',
+    });
+    const result = await agent.executeTool('forward_files', { messageId: 'message-1' }, event);
+    expect(result.kind).toBe('write');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.files).toHaveLength(1);
   });
 });
