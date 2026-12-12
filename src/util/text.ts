@@ -98,6 +98,44 @@ export function trimIncompleteEnding(text: string, minLength = 60): string {
   return cut > 30 ? clean.slice(0, cut + 1).trimEnd() : clean;
 }
 
+
+/**
+ * Introduce una errata de vez en cuando: cambia dos letras de una palabra y
+ * devuelve la palabra correcta para corregirla con un asterisco. Nunca toca
+ * URLs, menciones, código ni palabras cortas.
+ */
+export function maybeTypo(
+  text: string,
+  options: { chance?: number; rng?: () => number; minLength?: number } = {},
+): { text: string; corrected?: string } {
+  const chance = options.chance ?? 0.015;
+  const rng = options.rng ?? Math.random;
+  if (text.length < (options.minLength ?? 40)) return { text };
+  if (rng() >= chance) return { text };
+
+  const candidates: Array<{ word: string; index: number }> = [];
+  const pattern = /[a-záéíóúñü]{5,}/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const index = match.index;
+    const before = index > 0 ? text[index - 1] : '';
+    if (before && /[/:@#&=._-]/.test(before)) continue;
+    if (text.slice(index + match[0].length, index + match[0].length + 1) === '@') continue;
+    candidates.push({ word: match[0], index });
+  }
+  if (candidates.length === 0) return { text };
+
+  const target = candidates[Math.floor(rng() * candidates.length)];
+  if (!target) return { text };
+  const word = target.word;
+  const at = 1 + Math.floor(rng() * (word.length - 2));
+  const typo = word.slice(0, at) + word[at + 1] + word[at] + word.slice(at + 2);
+  return {
+    text: text.slice(0, target.index) + typo + text.slice(target.index + word.length),
+    corrected: word,
+  };
+}
+
 export function sha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }

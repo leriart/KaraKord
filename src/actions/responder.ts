@@ -21,6 +21,8 @@ import type { AgentToolPort, ToolOutcome } from '../agent/port.js';
 import type { HumanStateService } from '../human/state.js';
 import { jaccard, splitMessage, splitParagraphs, stripRepeatedPrefix, truncate } from '../util/text.js';
 import { humanizeReplyText, stripInternalTags, stripMetaSilence, stripToolMarkers } from '../util/humanity.js';
+import { pickTextFiller } from '../human/textFillers.js';
+import { maybeTypo } from '../util/text.js';
 import { parseTextualToolCalls } from './toolDirectives.js';
 import { safeTimezone } from '../util/ids.js';
 import { startTyping } from '../util/typing.js';
@@ -226,11 +228,36 @@ export class ResponseService {
     options: ResponseOptions = {},
   ): Promise<ResponseOutcome> {
     const typing = startTyping(message.channel as { sendTyping?: () => Promise<unknown> });
+    // Si el turno tarda, una muletilla corta cubre el silencio. Se cancela en
+    // cuanto hay respuesta; no es una frase hecha ni un mensaje de relleno.
+    const filler = this.scheduleTextFiller(message);
     try {
       return await this.respondInner(message, verdict, options);
     } finally {
       typing.stop();
+      filler.cancel();
     }
+  }
+
+  /** Muletilla corta si el turno tarda; se cancela al llegar la respuesta. */
+  private scheduleTextFiller(message: Message): { cancel: () => void } {
+    const timing = this.deps.settings.get().humanity.timing;
+    if (!timing.enabled) return { cancel: () => undefined };
+    const channel = message.channel as unknown as {
+      send?: (payload: unknown) => Promise<unknown>;
+    };
+    if (typeof channel.send !== 'function') return { cancel: () => undefined };
+    const timer = setTimeout(
+      () => {
+        if (Math.random() > 0.7) return;
+        void channel
+          .send?.({ content: pickTextFiller(), allowedMentions: { parse: [] } })
+          .catch(() => undefined);
+      },
+      6_000 + Math.random() * 3_000,
+    );
+    timer.unref?.();
+    return { cancel: () => clearTimeout(timer) };
   }
 
   private async respondInner(
@@ -1858,7 +1885,13 @@ export class ResponseService {
     }
 
     const firstPayload: MessageReplyOptions = { allowedMentions: allowed };
-    if (first) firstPayload.content = sanitizeOutgoingText(first);
+    let typoCorrection: string | undefined;
+    if (first) {
+      const outgoing = sanitizeOutgoingText(first);
+      const typo = maybeTypo(outgoing);
+      firstPayload.content = typo.text;
+      typoCorrection = typo.corrected;
+    }
     if (stickerId) firstPayload.stickers = [stickerId];
     else if (mediaFile) {
       firstPayload.files = [new AttachmentBuilder(mediaFile.path, { name: mediaFile.name })];
@@ -1950,6 +1983,15 @@ export class ResponseService {
         });
         sent = replySent;
         messageIds.push(replySent.id);
+        if (typoCorrection) {
+          const correction = typoCorrection;
+          const timer = setTimeout(() => {
+            void channel
+              .send({ content: `*${correction}`, allowedMentions: { parse: [] } })
+              .catch(() => undefined);
+          }, 1_500 + Math.random() * 1_500);
+          timer.unref?.();
+        }
       } else if (!pollSent) {
         firstPayload.content = 'No pude crear la encuesta.';
         sent = await this.sendQueue.send(channelId, async () =>
