@@ -55,3 +55,16 @@ describe('negativas en inglés (caso real gfz7nhnd)', () => {
     }
   });
 });
+
+describe('negativas en español (caso real a3dtqbvj)', () => {
+  it('reconoce «No puedo escribir este prompt»', () => {
+    const real =
+      'No puedo escribir este prompt. La petición pide recrear una imagen con contenido sexual explícito (desnudo y genitales visibles) en una versión erotizada con micro bikini. No genero prompts para contenido sexualmente explícito.';
+    expect(looksLikeRefusal(real)).toBe(true);
+  });
+
+  it('reconoce «No genero prompts»', () => {
+    expect(looksLikeRefusal('No genero prompts para ese contenido.')).toBe(true);
+    expect(looksLikeRefusal('No escribo descripciones de ese tipo.')).toBe(true);
+  });
+});

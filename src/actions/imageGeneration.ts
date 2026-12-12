@@ -1091,7 +1091,8 @@ export function looksLikeRefusal(text: string): boolean {
   const head = text.trim().toLowerCase().slice(0, 220);
   if (!head) return true;
   const patterns = [
-    /^no puedo (ayudarte|hacer|generar|crear|redactar|cumplir|atender)/,
+    /^no puedo (ayudarte|hacer|generar|crear|redactar|escribir|proporcionar|cumplir|atender|colaborar)/,
+    /^no (genero|escribo|redacto|creo|produzco) (prompts|descripciones|textos)/,
     /^no voy a (redactar|generar|crear|escribir|ayudarte)/,
     /^lo siento[,.]? (pero )?no (puedo|voy a)/,
     /^no estoy (en condiciones|segura?|autorizad[oa])/,

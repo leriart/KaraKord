@@ -3945,14 +3945,29 @@ export class AgentService implements AgentToolPort {
             );
           }
         }
-        // «Rehacer esta imagen» sin adjunto ni correctionOf: el modelo se
-        // olvida de pasar el id del dibujo anterior. Se toma el último dibujo
-        // del mismo canal como base, que es lo que la persona quiere decir.
+        const channelKey = event.channelId ?? 'dm';
+        // El texto que dijo la persona de verdad. `event.goal` viene resumido
+        // por el modelo y suele perder «rehacer esta imagen», que es la señal
+        // que hace falta para encadenar con el dibujo anterior.
+        const recentMessages = this.deps.memory.recentMessages(channelKey, 8);
+        const lastUserMessage = [...recentMessages]
+          .reverse()
+          .find((message) => message.role === 'user' && message.userId === event.userId);
+        const userText = lastUserMessage?.content ?? '';
+        // Si el fetch de Discord no dio adjuntos, se usan los guardados en
+        // memoria (solo URLs absolutas; las de galería se resuelven abajo).
+        if (!referenceUrls || referenceUrls.length === 0) {
+          const memoryUrls = (lastUserMessage?.attachments ?? [])
+            .filter((attachment) => attachment.kind === 'image' && /^https?:/i.test(attachment.url))
+            .map((attachment) => attachment.url);
+          if (memoryUrls.length > 0) referenceUrls = memoryUrls.slice(0, 4);
+        }
+        // «Rehacer esta imagen» sin adjunto ni correctionOf: se toma el último
+        // dibujo del mismo canal como base, que es lo que la persona quiere.
         let correctionOf = stringArg(args.correctionOf);
         if (!correctionOf && (!referenceUrls || referenceUrls.length === 0)) {
-          const asksRedo = looksLikeRedoRequest(`${event.goal ?? ''} ${prompt}`);
+          const asksRedo = looksLikeRedoRequest(`${userText} ${event.goal ?? ''} ${prompt}`);
           if (asksRedo) {
-            const channelKey = event.channelId ?? 'dm';
             const last = (await this.deps.image.gallery(30)).find(
               (record) => record.channelId === channelKey,
             );
