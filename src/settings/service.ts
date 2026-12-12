@@ -453,8 +453,9 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
         welcome: false,
         birthdays: true,
         events: true,
-        maxPerDay: 3,
-        cooldownMs: 21_600_000,
+        // Varios seguimientos al día, pero con margen entre ellos.
+        maxPerDay: 20,
+        cooldownMs: 120_000,
       },
       relationship: {
         enabled: true,
@@ -505,7 +506,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
       followUps: true,
       maxSteps: 3,
       maxActionsPerHour: 6,
-      maxMessagesPerRun: 1,
+      maxMessagesPerRun: 3,
       allowDm: false,
       allowMedia: true,
       allowVoice: false,

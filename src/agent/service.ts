@@ -236,7 +236,6 @@ const MAX_PENDING_CAPTIONS = 50;
 const MAX_DELIVERED_IMAGE_LINKS = 200;
 const MAX_AGENT_TEXT = 1_900;
 const MAX_FOLLOWUP_TEXT = 800;
-const FOLLOWUP_COOLDOWN_MS = 10 * 60_000;
 const MAX_SCHEDULE_DAYS = 60;
 /** Un dibujo de hace más de esto no se considera pendiente por iniciativa. */
 const IMAGE_PENDING_WINDOW_MS = 2 * 60 * 60_000;
@@ -1216,10 +1215,15 @@ export class AgentService implements AgentToolPort {
       : [];
     const recent = history.slice(-20);
     const focus = event.channelId ? this.deps.humanState?.getFocus(event.channelId) : null;
+    // El margen entre seguimientos lo decide el panel, no una constante.
+    const followupCooldownMs = Math.max(
+      0,
+      this.deps.settings.get().humanity.initiative.cooldownMs,
+    );
     const lastFollowUp =
       event.type === 'after_reply'
         ? this.deps.social
-            .initiativesSince(now - FOLLOWUP_COOLDOWN_MS, event.guildId)
+            .initiativesSince(now - followupCooldownMs, event.guildId)
             .filter(
               (entry) =>
                 entry.kind === 'agent.send_followup' &&
@@ -3554,7 +3558,11 @@ export class AgentService implements AgentToolPort {
           };
         }
         const alreadyFollowedUp = this.deps.social
-          .initiativesSince(Date.now() - FOLLOWUP_COOLDOWN_MS, event.guildId)
+          .initiativesSince(
+            Date.now() -
+              Math.max(0, this.deps.settings.get().humanity.initiative.cooldownMs),
+            event.guildId,
+          )
           .some(
             (entry) =>
               entry.kind === 'agent.send_followup' &&
