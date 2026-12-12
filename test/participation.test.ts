@@ -637,6 +637,7 @@ function dynamics(overrides: Partial<ConversationDynamics> = {}): ConversationDy
     botMessages: 1,
     engagement: 0.5,
     humanExchange: false,
+    directInvitation: false,
     pressure: 0,
     minProactiveScore: 0.45,
     notes: [],

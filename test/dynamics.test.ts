@@ -55,7 +55,7 @@ describe('addressee', () => {
       name: 'Beto',
       userId: 'beto',
     });
-    expect(dyn.minProactiveScore).toBeGreaterThanOrEqual(0.45 + 0.3);
+    expect(dyn.minProactiveScore).toBeGreaterThanOrEqual(0.38 + 0.3);
     expect(dyn.notes.some((note) => note.includes('Beto'))).toBe(true);
   });
 
@@ -68,7 +68,7 @@ describe('addressee', () => {
     );
     expect(byMention.addressee).toEqual({ target: 'bot', confidence: 'explicit' });
     expect(byMention.pressure).toBe(0);
-    expect(byMention.minProactiveScore).toBe(0.45);
+    expect(byMention.minProactiveScore).toBe(0.38);
 
     const byReply = analyzeConversationDynamics(
       history,
@@ -86,7 +86,7 @@ describe('addressee', () => {
     ];
     const dyn = analyzeConversationDynamics(history, current(), { now: clock });
     expect(dyn.addressee).toEqual({ target: 'bot', confidence: 'inferred' });
-    expect(dyn.minProactiveScore).toBeLessThan(0.45);
+    expect(dyn.minProactiveScore).toBeLessThan(0.38);
   });
 
   it('infiere que la charla va con otro humano reciente', () => {
@@ -98,7 +98,7 @@ describe('addressee', () => {
       name: 'Beto',
       userId: 'beto',
     });
-    expect(dyn.minProactiveScore).toBeGreaterThan(0.45);
+    expect(dyn.minProactiveScore).toBeGreaterThan(0.38);
   });
 });
 
@@ -150,7 +150,7 @@ describe('engagement', () => {
     );
     expect(dyn.engagement).toBe(1);
     expect(dyn.notes.some((note) => note.includes('nadie retomó'))).toBe(false);
-    expect(dyn.minProactiveScore).toBeLessThanOrEqual(0.45);
+    expect(dyn.minProactiveScore).toBeLessThanOrEqual(0.38);
   });
 });
 
@@ -158,7 +158,7 @@ describe('silencio del bot y canal tranquilo', () => {
   it('deja una pregunta abierta por debajo del umbral base', () => {
     const dyn = analyzeConversationDynamics([], current(), { now: clock });
     expect(dyn.addressee).toEqual({ target: 'open', confidence: 'inferred' });
-    expect(dyn.minProactiveScore).toBeLessThanOrEqual(0.45);
+    expect(dyn.minProactiveScore).toBeLessThanOrEqual(0.38);
     expect(dyn.botShare).toBe(0);
     expect(dyn.engagement).toBeNull();
     expect(dyn.notes.some((note) => note.includes('rato sin intervenir'))).toBe(true);
@@ -244,5 +244,26 @@ describe('ventana y límites', () => {
       baseScore: 0.6,
     });
     expect(custom.minProactiveScore).toBe(0.6);
+  });
+});
+
+describe('invitación directa', () => {
+  it('un saludo al canal invita a responder', () => {
+    const dyn = analyzeConversationDynamics([], current({ content: 'Buenos días a todos' }));
+    expect(dyn.directInvitation).toBe(true);
+    expect(dyn.minProactiveScore).toBeLessThan(0.38);
+  });
+
+  it('una pregunta abierta invita a responder', () => {
+    const dyn = analyzeConversationDynamics([], current({ content: '¿alguien juega hoy?' }));
+    expect(dyn.directInvitation).toBe(true);
+  });
+
+  it('un saludo para otra persona no invita', () => {
+    const dyn = analyzeConversationDynamics(
+      [],
+      current({ content: 'hola Beto', mentionsOnlyOthers: true }),
+    );
+    expect(dyn.directInvitation).toBe(false);
   });
 });

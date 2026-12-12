@@ -46,6 +46,8 @@ export interface ConversationDynamics {
   engagement: number | null;
   /** Los humanos se están hablando entre sí (respuestas de Discord entre ellos o alternancia sin pasar por el bot). */
   humanExchange: boolean;
+  /** Saludo o pregunta abierta al canal: una invitación directa a participar. */
+  directInvitation: boolean;
   /** Ms desde el último mensaje del bot en la ventana; undefined si no habló. */
   lastBotAgeMs?: number;
   /** Presión para callar, 0..1. */
@@ -83,7 +85,7 @@ export interface EngagementResult {
 }
 
 const DEFAULT_WINDOW_MS = 15 * 60_000;
-const DEFAULT_BASE_SCORE = 0.45;
+const DEFAULT_BASE_SCORE = 0.38;
 /** Un humano cuenta como interlocutor reciente si habló hace menos de 3 min. */
 const RECENT_HUMAN_MS = 3 * 60_000;
 /** El bot acaba de hablar si lo hizo hace menos de 45 s. */
@@ -334,6 +336,16 @@ export function analyzeConversationDynamics(
 
   const window = buildWindow(history, now, windowMs);
   const addressee = resolveAddressee(window, history, current, now);
+  // Invitación directa: un saludo o una pregunta al canal, sin destinatario
+  // humano explícito. Es la señal que más se perdía: Matt saludaba y Neisa
+  // se quedaba callada porque la charla «iba entre otros».
+  const currentText = String(current.content ?? '').trim();
+  const greeting =
+    /^\s*(hola+|buenas|buenos d[ií]as|buen d[ií]a|qu[eé] tal|saludos|hey|hello|hi|guten morgen|morning|buenas tardes|buenas noches)\b/i.test(
+      currentText,
+    );
+  const openQuestion = /\?\s*$/.test(currentText);
+  const directInvitation = (greeting || openQuestion) && addressee.target !== 'human';
 
   // Conteos directos.
   const humanIds = new Set<string>();
@@ -384,6 +396,12 @@ export function analyzeConversationDynamics(
     } else if (addressee.target === 'bot') {
       score -= BOT_INFERRED_PENALTY;
       addNote(notes, 'te acaban de contestar a ti');
+    }
+
+    // Saludo o pregunta al canal: bajar el listón para poder contestar.
+    if (directInvitation) {
+      score -= 0.18;
+      addNote(notes, greeting ? 'es un saludo al canal' : 'es una pregunta abierta');
     }
 
     // Exceso de cuota.
@@ -448,6 +466,7 @@ export function analyzeConversationDynamics(
     botMessages,
     engagement,
     humanExchange,
+    directInvitation,
     lastBotAgeMs,
     pressure,
     minProactiveScore,
