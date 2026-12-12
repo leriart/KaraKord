@@ -38,6 +38,10 @@ Reglas:
   de la referencia. Si pide pelo rosa y lentes, el prompt dice pelo rosa y lentes.
 - Si la petición es adulta, no añadas desnudos, pezones ni genitales que la indicación no pida;
   si la ropa, la pose o el encuadre los tapan, no los describas ni los insinúes.
+- Conserva la disposición: quién está a la izquierda, quién de espaldas, quién aparece
+  solo en el espejo o en el reflejo. No muevas a nadie ni fusiones dos personajes en uno.
+- Conserva el número de personajes y todos los elementos que menciona la persona (ropa,
+  objetos, fondo). No los cambies por otros ni los omitas.
 - Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
 - Nada de explicaciones, etiquetas ni comillas: devuelve solo el prompt.`;
 
@@ -55,6 +59,10 @@ Reglas:
 - No cambies su identidad por otro personaje ni inventes rasgos que no se vean.
 - Si la petición es adulta, no añadas desnudos, pezones ni genitales que la indicación no pida;
   si la ropa, la pose o el encuadre los tapan, no los describas ni los insinúes.
+- Conserva la disposición: quién está a la izquierda, quién de espaldas, quién aparece
+  solo en el espejo o en el reflejo. No muevas a nadie ni fusiones dos personajes en uno.
+- Conserva el número de personajes y todos los elementos que menciona la persona (ropa,
+  objetos, fondo). No los cambies por otros ni los omitas.
 - Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
 - Nada de explicaciones, etiquetas ni comillas: devuelve solo el prompt.`;
 
@@ -70,6 +78,10 @@ Reglas:
 - Respeta literalmente lo que pide la persona: color de pelo, lentes, ropa, cuerpo y edad.
 - Si la petición describe un personaje, ese personaje manda sobre cualquier rasgo de la
   referencia.
+- Conserva la disposición: quién está a la izquierda, quién de espaldas, quién aparece
+  solo en el espejo o en el reflejo. No muevas a nadie ni fusiones dos personajes en uno.
+- Conserva el número de personajes y todos los elementos que menciona la persona (ropa,
+  objetos, fondo). No los cambies por otros ni los omitas.
 - Nunca incluyas texto, firmas, logotipos, marcas de agua ni nombres de artistas vivos.
 - Nada de explicaciones ni comillas: devuelve solo el prompt.`;
 

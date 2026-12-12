@@ -265,6 +265,8 @@ describe('compositor del prompt con referencia de persona', () => {
     const prompt = String(inputOf(calls[0]).prompt ?? '');
     expect(prompt).toContain('a woman with long red hair and glasses');
     expect(prompt).toContain('conserva su rostro, rasgos, color de pelo');
+    // El compositor resumía y se comía la indicación: ahora viaja literal.
+    expect(prompt).toContain('Indicación literal: la misma chica, ahora con un micro bikini');
   });
 
   it('sin foto propia, el compositor sigue usando las referencias de estilo', async () => {

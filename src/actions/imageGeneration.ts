@@ -663,9 +663,18 @@ export class ImageGenerationService {
     const wantsCharacter = /\b(neisa|ti misma|tu estilo|mi estilo|tu personaje|de ti)\b/i.test(
       prompt,
     );
+    // Si hay dos referencias y la escena nombra a dos personas (o un espejo),
+    // se mandan las dos: con una sola, el segundo personaje se lo inventa.
+    const twoSubjects =
+      userReferences.length >= 2 &&
+      /(espejo|reflejo|reflejada|reflejado|dos|ambas|ambos|las dos|los dos)/iu.test(prompt);
     const generationReferences = hasSubjectPhoto
       ? dedupeReferences(
-          wantsCharacter && pool[0] ? [pool[0], userReferences[0]!] : userReferences.slice(0, 1),
+          wantsCharacter && pool[0]
+            ? [pool[0], userReferences[0]!]
+            : twoSubjects
+              ? userReferences.slice(0, 2)
+              : userReferences.slice(0, 1),
           2,
         )
       : referenceDigest
@@ -704,7 +713,14 @@ export class ImageGenerationService {
       // su negativa como texto. Eso no es un prompt de dibujo: si se manda,
       // el generador dibuja literalmente «no puedo ayudarte con esto».
       if (composed && !looksLikeRefusal(composed)) {
-        finalPrompt = composed;
+        // El compositor tiende a resumir y se come la disposición: quién está
+        // en el espejo, cuántas personas hay, qué va a la izquierda. La
+        // indicación original se queda pegada al prompt para que el generador
+        // no pierda nada de lo que pidió la persona.
+        finalPrompt =
+          composed.toLowerCase().includes(prompt.toLowerCase().slice(0, 40))
+            ? composed
+            : `${composed} Indicación literal: ${prompt}`;
       } else if (composed) {
         this.deps.logger.warn(
           { request: prompt.slice(0, 120) },
