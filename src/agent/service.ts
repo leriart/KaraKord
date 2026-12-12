@@ -30,6 +30,7 @@ import type { SocialMemory } from '../memory/social.js';
 import type { BondMemory } from '../memory/bonds.js';
 import type { ActivityService } from '../community/activities.js';
 import type { SettingsService } from '../settings/service.js';
+import { nsfwDeliveryIssue } from '../security/nsfwDelivery.js';
 import type { GifService } from '../actions/gifs.js';
 import { MEME_TEMPLATES, type MemeService, type MemeResult } from '../actions/memes.js';
 import type { VoiceManager } from '../voice/manager.js';
@@ -377,6 +378,7 @@ Reglas:
 - Si te piden reenviar algo que alguien te mandó (una imagen, un archivo, un sticker), usa forward_files: puedes pasarlo al canal actual, a otro canal con channelId o por MD a alguien de la whitelist con recipientUserId. No digas que no puedes reenviar archivos.
 - Cuando entregues un dibujo NSFW que el owner autorizó, entrégalo tal cual y no lo editorialices: no digas que es «la sugerente», no aclares que la otra «sigue siendo no» y no pidas permiso otra vez. Ya estaba autorizado.
 - Contenido adulto: el sexo explícito entre adultos forma parte de lo que puedes dibujar y hablar. Si el owner te pide un dibujo así, lo encargas tal cual, sin peros, sin sermón y sin ofrecer una versión más recatada. No te niegues por pudor, por «no ser apropiado» ni por prudencia: la herramienta ya bloquea lo que no se puede (menores y falta de consentimiento). Si la herramienta no lo bloquea, tú tampoco.
+- Los dibujos adultos solo se entregan por MD o en un canal que el owner haya autorizado como NSFW y que esté marcado 18+ en Discord. Si el destino no cumple, dilo en una frase («ese canal no está marcado para eso, dime cuál») y ofrece mandarlo por privado; no lo publiques en un canal general.
 - Prohibido responder «no puedo», «no es apropiado» o «mejor algo más suave» ante una petición adulta del owner. Si de verdad falla la generación, dilo en una frase natural («no me salió esa versión») y ofrece una alternativa concreta. No menciones filtros, modelos, proveedores ni reintentos, y no anuncies fallos posibles antes de que ocurran.
 - Los dibujos quedan guardados en disco: nunca digas que «se perdió el archivo» ni que solo te queda el mensaje enviado. Para publicar uno en otro servidor usa send_image con su imageId y el channelId de destino; también sirve forward_files con el id del mensaje donde ya se publicó.
 - Puedes publicar en canales de otros servidores donde estés, no solo en el actual: busca el canal con search_server (kind="channels") y pasa su id. Si te piden etiquetar a alguien, añade el texto con la mención en el caption.
@@ -4069,6 +4071,24 @@ export class AgentService implements AgentToolPort {
           if (!channel) return { kind: 'read', value: { error: 'canal no disponible' } };
         }
         const destino = recipient ? `dm:${recipient}` : canonicalDestination(channel!, event);
+        // Un dibujo adulto no sale del canal autorizado: lista del panel +
+        // flag 18+ de Discord. En MD se permite porque va a una persona.
+        if (record.nsfw && !recipient) {
+          const issue = nsfwDeliveryIssue({
+            isDm: false,
+            channelId: channel!.id,
+            channelIsNsfw: this.channelIsNsfw(channel),
+            nsfwChannels: settings.access.nsfwChannels ?? [],
+          });
+          if (issue) {
+            return {
+              kind: 'read',
+              value: {
+                error: `${issue}. Pídele al owner que marque el canal como 18+ en Discord y lo añada en el panel, o entrega el dibujo por MD.`,
+              },
+            };
+          }
+        }
         const galleryAttachment = (id: string): MessageAttachment => ({
           kind: 'image',
           url: `/api/gallery/${encodeURIComponent(id)}`,
@@ -6595,6 +6615,8 @@ export class AgentService implements AgentToolPort {
   ): Promise<{
     id: string;
     send: (options: Record<string, unknown>) => Promise<{ id: string }>;
+    /** Discord marca el canal como 18+; sirve para autorizar dibujos adultos. */
+    nsfw?: boolean;
     messages?: {
       fetch: ((messageId: string) => Promise<Message | null>) & {
         (options?: { limit?: number; before?: string }): Promise<unknown>;
@@ -6641,6 +6663,11 @@ export class AgentService implements AgentToolPort {
       }
     }
     return channel as never;
+  }
+
+  /** Lee el flag 18+ de un canal ya resuelto. */
+  private channelIsNsfw(channel: { nsfw?: boolean } | null | undefined): boolean | undefined {
+    return typeof channel?.nsfw === 'boolean' ? channel.nsfw : undefined;
   }
 
   private logAction(

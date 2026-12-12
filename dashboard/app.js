@@ -373,6 +373,7 @@ function checkAccessLists(form) {
     'access.dmWhitelist': 'Usuarios permitidos por MD',
     'access.adminUsers': 'Administradores',
     'access.ownerUsers': 'Owners',
+    'access.nsfwChannels': 'Canales NSFW',
   };
   for (const [path, label] of Object.entries(labels)) {
     const field = form.querySelector(`[data-path="${path}"]`);
@@ -3270,6 +3271,7 @@ async function renderAccess(main) {
           </label>
           <label class="field" style="grid-column:1/-1"><span>Servidores permitidos (IDs, uno por línea)</span><textarea data-path="access.guildWhitelist" data-kind="lines">${esc((a.guildWhitelist ?? []).join('\n'))}</textarea></label>
           <label class="field" style="grid-column:1/-1"><span>Usuarios permitidos por DM (IDs, uno por línea)</span><textarea data-path="access.dmWhitelist" data-kind="lines">${esc((a.dmWhitelist ?? []).join('\n'))}</textarea></label>
+          <label class="field" style="grid-column:1/-1"><span>Canales NSFW permitidos (IDs, uno por línea — el canal debe estar marcado 18+ en Discord)</span><textarea data-path="access.nsfwChannels" data-kind="lines">${esc((a.nsfwChannels ?? []).join('\n'))}</textarea></label>
           ${isOwner ? `<label class="field"><span>Administradores de Discord (IDs, uno por línea)</span><textarea data-path="access.adminUsers" data-kind="lines">${esc((a.adminUsers ?? []).join('\n'))}</textarea></label>
           <label class="field"><span>Owners de Discord (IDs, uno por línea)</span><textarea data-path="access.ownerUsers" data-kind="lines">${esc((a.ownerUsers ?? []).join('\n'))}</textarea></label>` : ''}
         </div>

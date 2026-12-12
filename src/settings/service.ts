@@ -267,6 +267,12 @@ export const runtimeSettingsSchema = z.object({
     ownerUsers: z.array(z.string().max(32)).max(50),
     /** Servidores donde solo se permiten memes: nada de archivos ni imágenes. */
     mediaBlockedGuilds: z.array(z.string().max(32)).max(200).default([]),
+    /**
+     * Canales donde sí se puede entregar un dibujo adulto. Deben estar además
+     * marcados como 18+ en Discord: la lista autoriza, el flag de Discord pone
+     * la barrera de edad.
+     */
+    nsfwChannels: z.array(z.string().max(32)).max(200).default([]),
   }),
   connections: z.object({
     ai: aiConnectionSettingsSchema,
@@ -525,6 +531,7 @@ export function defaultSettings(config: AppConfig): RuntimeSettings {
       adminUsers: [...config.access.adminIds],
       ownerUsers: [...config.access.ownerIds],
       mediaBlockedGuilds: [],
+      nsfwChannels: [],
     },
     connections: {
       ai,

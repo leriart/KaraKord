@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import { nsfwDeliveryIssue } from './security/nsfwDelivery.js';
 import { Client, GatewayIntentBits, Partials } from 'discord.js';
 import { assertRuntimeConfig, config } from './config.js';
 import { logger } from './logger.js';
@@ -1132,6 +1133,26 @@ async function main(): Promise<void> {
           try {
             if (job.guildId) {
               const channel = await client.channels.fetch(job.channelId).catch(() => null);
+              // Un dibujo adulto solo se publica en un canal autorizado y 18+.
+              if (channel && 'send' in channel && result.nsfw) {
+                const issue = nsfwDeliveryIssue({
+                  isDm: false,
+                  channelId: channel.id,
+                  channelIsNsfw:
+                    typeof (channel as { nsfw?: boolean }).nsfw === 'boolean'
+                      ? (channel as { nsfw?: boolean }).nsfw
+                      : undefined,
+                  nsfwChannels: settings.get().access.nsfwChannels ?? [],
+                });
+                if (issue) {
+                  logger.warn(
+                    { jobId: job.id, imageId: result.id, channelId: channel.id, issue },
+                    'Dibujo adulto no entregado: canal no autorizado',
+                  );
+                  imageGeneration?.releaseDelivery(result.id, target);
+                  return;
+                }
+              }
               if (channel && 'send' in channel) {
                 // El aviso también se siente escrito: typing y una pausa.
                 if ('sendTyping' in channel) await channel.sendTyping().catch(() => {});

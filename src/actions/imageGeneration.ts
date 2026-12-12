@@ -38,6 +38,8 @@ interface ImageRecord {
   /** Prompt final que recibió el generador (puede venir de visión). */
   promptUsed?: string;
   model: string;
+  /** El dibujo se encargó como adulto: solo se entrega en canales NSFW. */
+  nsfw?: boolean;
   /** Proveedor de nube elegido en el dashboard, si se usó uno. */
   providerId?: string;
   path: string;
@@ -96,6 +98,8 @@ export interface ImageGenerationResult {
   providerId?: string;
   prompt: string;
   corrections: number;
+  /** El dibujo es adulto: solo se entrega en canal autorizado o por MD. */
+  nsfw?: boolean;
 }
 
 /** Imagen ya generada por cualquiera de los backends. */
@@ -685,6 +689,7 @@ export class ImageGenerationService {
       prompt,
       promptUsed: finalPrompt,
       model,
+      ...(input.nsfw ? { nsfw: true } : {}),
       ...(providerId ? { providerId } : {}),
       path,
       ...(parent ? { parentId: parent.id } : {}),
@@ -703,7 +708,15 @@ export class ImageGenerationService {
       { imageId: id, model, ...(providerId ? { providerId } : {}), corrections },
       'Dibujo generado',
     );
-    return { id, path, model, ...(providerId ? { providerId } : {}), prompt, corrections };
+    return {
+      id,
+      path,
+      model,
+      ...(providerId ? { providerId } : {}),
+      prompt,
+      corrections,
+      ...(record.nsfw ? { nsfw: true } : {}),
+    };
   }
 
   /** Resuelve el destino del dashboard sin tumbar el servicio si falla. */
