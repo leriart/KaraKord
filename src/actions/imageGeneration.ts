@@ -438,6 +438,15 @@ export class ImageGenerationService {
   }
 
   /** Reinicia los límites diarios de una persona, o de todos si no se indica. */
+  /** Intentos por día y por persona: en servidor y por MD. */
+  dailyLimits(): { guild: number; dm: number } {
+    const config = this.deps.getConfig();
+    return {
+      guild: Math.max(0, config.dailyLimit ?? 2),
+      dm: Math.max(0, config.dmDailyLimit ?? 2),
+    };
+  }
+
   async resetDailyLimits(userId?: string, now = Date.now()): Promise<void> {
     const config = this.deps.getConfig();
     const state = await this.readState(config.outputDir);

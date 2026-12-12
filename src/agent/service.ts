@@ -729,7 +729,8 @@ export class AgentService implements AgentToolPort {
     const resetAt = (await this.deps.image.limitResetAt?.(event.userId ?? '').catch(() => 0)) ?? 0;
     const since = Math.max(startOfLocalDay(timeZone), resetAt);
     const isDm = !event.guildId;
-    const limit = isDm ? 1 : 2;
+    const limits = this.deps.image.dailyLimits?.() ?? { guild: 2, dm: 2 };
+    const limit = isDm ? limits.dm : limits.guild;
     const used = records.filter(
       (record) =>
         record.userId === event.userId &&
