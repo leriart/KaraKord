@@ -531,7 +531,9 @@ export class ImageGenerationService {
     // Se deduplica al final, así que una misma imagen no ocupa dos huecos.
     const sent = input.referenceUrls ?? [];
     const explicit = input.references ?? [];
-    const hasSubjectPhoto = sent.length > 0 || explicit.length > 0;
+    // Corregir un dibujo anterior también es «usar la referencia como base»:
+    // sin esto el prompt pedía mantener el personaje y a la vez no copiarlo.
+    const hasSubjectPhoto = sent.length > 0 || explicit.length > 0 || Boolean(parent?.path);
     // Con foto de la persona, el panel solo aporta un poco de estilo: cuatro
     // referencias ajenas diluían la suya y el resultado no se parecía a nadie.
     // Se dejan sus fotos + 2 del panel, con el tope global.

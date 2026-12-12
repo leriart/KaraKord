@@ -3945,6 +3945,26 @@ export class AgentService implements AgentToolPort {
             );
           }
         }
+        // «Rehacer esta imagen» sin adjunto ni correctionOf: el modelo se
+        // olvida de pasar el id del dibujo anterior. Se toma el último dibujo
+        // del mismo canal como base, que es lo que la persona quiere decir.
+        let correctionOf = stringArg(args.correctionOf);
+        if (!correctionOf && (!referenceUrls || referenceUrls.length === 0)) {
+          const asksRedo = looksLikeRedoRequest(`${event.goal ?? ''} ${prompt}`);
+          if (asksRedo) {
+            const channelKey = event.channelId ?? 'dm';
+            const last = (await this.deps.image.gallery(30)).find(
+              (record) => record.channelId === channelKey,
+            );
+            if (last) {
+              correctionOf = last.id;
+              this.deps.logger.info(
+                { imageId: last.id, channelId: channelKey },
+                'Rehacer: se usa el último dibujo del canal como base',
+              );
+            }
+          }
+        }
         // Un mismo mensaje del usuario es un solo encargo, aunque lo llame la
         // respuesta y luego el turno after_reply. La `variant` del modelo solo
         // crea claves separadas si el propio mensaje pide varios dibujos
@@ -3966,7 +3986,7 @@ export class AgentService implements AgentToolPort {
           ...(event.guildId ? { guildId: event.guildId } : {}),
           userId: event.userId ?? 'owner',
           requestedBy: event.userId ?? 'owner',
-          ...(stringArg(args.correctionOf) ? { correctionOf: stringArg(args.correctionOf) } : {}),
+          ...(correctionOf ? { correctionOf } : {}),
           ...(requestKey ? { requestKey } : {}),
         });
         if (requestKey) {
@@ -6880,4 +6900,18 @@ function iterMessages(batch: unknown): AttachmentMessage[] {
   if (Array.isArray(batch)) return batch as AttachmentMessage[];
   const values = (batch as { values?: () => Iterable<AttachmentMessage> }).values;
   return typeof values === 'function' ? [...values.call(batch)] : [];
+}
+
+/**
+ * ¿La persona pide rehacer o retocar un dibujo anterior?
+ *
+ * Se usa solo cuando no hay adjunto ni correctionOf explícito: en ese caso el
+ * último dibujo del canal es la base evidente. Se pide una señal clara para no
+ * convertir un dibujo nuevo en una corrección.
+ */
+export function looksLikeRedoRequest(text: string): boolean {
+  const t = text.toLowerCase();
+  return /reha[cz]|rehacer|esta imagen|esa imagen|la misma imagen|el mismo dibujo|mismo dibujo|edit(a|ar|es)|retoc(a|ar)|cambia(le|rla)?\b|ponle|quit(a|á)le|versi[oó]n(es)?\b|variante/.test(
+    t,
+  );
 }
