@@ -946,10 +946,18 @@ export class ImageGenerationService {
       // El rechazo de la imagen de entrada se maneja arriba, en
       // `retryWithoutRejectedReferences`: allí se distingue la referencia de la
       // persona de las del panel y se conserva su apariencia.
-      const modelMissing = /model|not found|404|unsupported/i.test(
-        error instanceof Error ? error.message : String(error),
-      );
-      if (modelMissing) {
+      const message = error instanceof Error ? error.message : String(error);
+      // El modelo elegido puede no existir, o negarse por su filtro de
+      // contenido. En ambos casos se prueba el de respaldo, que suele ser más
+      // permisivo. Una referencia rechazada NO entra aquí: eso se resuelve
+      // arriba describiendo a la persona.
+      const inputRejected = isInputReferenceRejection(error);
+      const shouldFallback =
+        !inputRejected &&
+        /model|not found|404|unsupported|sensitive|nsfw|policy|safety|moderation|blocked|content/i.test(
+          message,
+        );
+      if (shouldFallback) {
         for (const alt of config.fallbackModels) {
           if (alt === effective.model) continue;
           try {
