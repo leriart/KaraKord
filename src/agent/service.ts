@@ -711,7 +711,7 @@ export class AgentService implements AgentToolPort {
     });
   }
 
-  /** Límite diario de dibujos: 2 por servidor, 3 por MD. El owner no tiene. */
+  /** Límite diario de dibujos: 2 por servidor, 1 por MD. El owner no tiene. */
   private async drawDailyLimit(
     event: AgentEvent,
     settings: ReturnType<SettingsService['get']>,
@@ -721,7 +721,7 @@ export class AgentService implements AgentToolPort {
     const timeZone = settings.participation?.quietHours?.timezone ?? 'UTC';
     const since = startOfLocalDay(timeZone);
     const isDm = !event.guildId;
-    const limit = isDm ? 3 : 2;
+    const limit = isDm ? 1 : 2;
     const used = records.filter(
       (record) =>
         record.userId === event.userId &&
