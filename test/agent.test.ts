@@ -157,6 +157,12 @@ function build(
       ]),
     },
     members: {
+      me: {
+        setNickname: async (value: string | null) => {
+          nicknames.push(value);
+          return undefined;
+        },
+      },
       cache: new Map([
         ['user-1', { voice: { channelId: 'voice-1' } }],
         [
@@ -196,6 +202,7 @@ function build(
       ]),
     },
   };
+  const nicknames: Array<string | null> = [];
   const dms: Array<{ userId: string; content: unknown }> = [];
   const dmPayloads: Array<Record<string, unknown>> = [];
   const dmChannel = {
@@ -252,7 +259,7 @@ function build(
       ? (input) => scheduleIntent({ at: input.at, goal: input.goal })
       : undefined,
   });
-  return { agent, brain, reactions, dms, dmPayloads, replies, humanState, guild };
+  return { agent, brain, reactions, dms, dmPayloads, replies, humanState, guild, nicknames };
 }
 
 function addGuildVisibilityChannel(
@@ -381,6 +388,43 @@ describe('agente autónomo', () => {
     expect(result.sent).toBe(false);
     expect(result.skipped).toBe('pausa global');
     expect(sent).toHaveLength(0);
+  });
+
+  it('cambia el apodo por privado en los servidores que le digo', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent, nicknames } = build(
+      sent,
+      '{"thought":"me lo pidió","actions":[{"tool":"set_nickname","args":{"nickname":"Neisa","servers":["Test Guild"]}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      channelId: 'dm-channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+      goal: 'cambia tu apodo en Test Guild',
+    });
+    expect(result.executed).toBeGreaterThan(0);
+    expect(nicknames).toEqual(['Neisa']);
+  });
+
+  it('manda un mensaje extra después de responder con send_after', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const { agent } = build(
+      sent,
+      '{"thought":"ya quedó","actions":[{"tool":"send_after","args":{"text":"ya quedó lo que pediste","delaySeconds":2}}]}',
+    );
+    const result = await agent.run({
+      type: 'after_reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      userId: 'user-1',
+      messageId: 'message-1',
+      goal: 'hazlo y avísame',
+    });
+    expect(result.executed).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 2_300));
+    const texts = sent.map((payload) => String(payload.content ?? ''));
+    expect(texts.some((text) => text.includes('ya quedó lo que pediste'))).toBe(true);
   });
 
   it('envía 2-3 mensajes seguidos con send_consecutive', async () => {

@@ -681,6 +681,20 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'send_after',
+    description:
+      'Mandar un mensaje corto más tarde, después de la respuesta principal: avisar que ya quedó lo que te pidieron, soltar algo que te quedó dando vueltas, cerrar un pendiente. Es lo que haría una persona que responde algo y a los segundos añade otra frase. No lo uses para repetir ni para rellenar.',
+    parameters: object(
+      {
+        text: string('Mensaje corto que se envía después.'),
+        delaySeconds: number('Segundos de espera antes de mandarlo, entre 2 y 180. Por defecto 10.'),
+        channelId: string('Canal destino; por defecto el actual.'),
+        replyToMessageId: string('Mensaje que quieres citar; opcional.'),
+      },
+      ['text'],
+    ),
+  },
+  {
     name: 'send_followup',
     description:
       'Enviar un segundo mensaje breve con un pensamiento propio después de haber respondido. Puedes citar el mensaje al que respondes con replyToMessageId o mencionar a la persona con mentionUserId. Úsalo solo si la conversación te interesa (por el tema o por la persona) y tienes algo nuevo que aportar; nunca para repetir, resumir o rellenar.',
@@ -992,10 +1006,11 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: 'set_nickname',
     description:
-      'Cambiar tu apodo en el servidor, el nombre que se ve junto a tus mensajes. Vacío para volver al nombre por defecto. Úsalo solo si te apetece o te lo piden.',
+      'Cambiar tu apodo, el nombre que se ve junto a tus mensajes. Funciona también por privado: indica en servers los servidores por nombre o id, o déjalo vacío para el servidor actual. Vacío en nickname para volver al nombre por defecto. Devuelve qué servidores cambiaron y cuáles fallaron; si falla alguno, dilo tal cual.',
     reply: true,
     parameters: object({
       nickname: string('Nuevo apodo (máximo 32 caracteres). Vacío para quitarlo.'),
+      servers: strings('Servidores donde aplicarlo, por nombre o id. Opcional.'),
     }),
   },
   {

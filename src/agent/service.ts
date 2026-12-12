@@ -35,6 +35,7 @@ import type { GifService } from '../actions/gifs.js';
 import { MEME_TEMPLATES, type MemeService, type MemeResult } from '../actions/memes.js';
 import type { VoiceManager } from '../voice/manager.js';
 import { createNativePoll } from '../actions/discordActions.js';
+import { applyNickname } from '../actions/nickname.js';
 import { fetchLinkPreview } from '../actions/links.js';
 import { searchTenorGif } from '../actions/media.js';
 import { listGuildEmojis, resolveGuildEmoji } from '../actions/emojis.js';
@@ -574,6 +575,8 @@ function filesToAttachments(files: string[]): MessageAttachment[] {
     return { kind, url, name };
   });
 }
+
+const SEND_AFTER_DEFAULT_SECONDS = 10;
 
 export class AgentService implements AgentToolPort {
   private readonly queue = new KeyedQueue();
@@ -3106,31 +3109,42 @@ export class AgentService implements AgentToolPort {
         };
       }
       case 'set_nickname': {
-        if (!event.guildId) {
-          return { kind: 'write', sent: false, ok: false, error: 'solo dentro de un servidor' };
-        }
-        const guild = this.deps.client.guilds.cache.get(event.guildId);
-        const me = guild?.members.me;
-        if (!me) {
-          return { kind: 'write', sent: false, ok: false, error: 'no encuentro mi miembro' };
-        }
         const nickname = (stringArg(args.nickname) ?? '').trim().slice(0, 32);
-        try {
-          await me.setNickname(nickname || null);
-          return {
-            kind: 'write',
-            sent: false,
-            ok: true,
-            result: { nickname: nickname || null },
-          };
-        } catch (error) {
+        const guilds = this.resolveGuildTargets(args.servers, event);
+        if (guilds.length === 0) {
           return {
             kind: 'write',
             sent: false,
             ok: false,
-            error: `no pude cambiar el apodo: ${error instanceof Error ? error.message : 'error'}`,
+            error: 'no encuentro esos servidores; revisa el nombre o dime el id',
           };
         }
+        const results = await applyNickname(
+          this.deps.client,
+          guilds.map((guild) => guild.id),
+          nickname,
+        );
+        const failed = results.filter((entry) => !entry.ok);
+        const ok = failed.length === 0;
+        const nameOf = (id: string): string =>
+          guilds.find((guild) => guild.id === id)?.name ?? id;
+        return {
+          kind: 'write',
+          sent: false,
+          ok,
+          ...(ok
+            ? {}
+            : {
+                error: failed
+                  .map((entry) => nameOf(entry.guildId) + ': ' + (entry.error ?? 'sin permiso'))
+                  .join(' · '),
+              }),
+          result: {
+            nickname: nickname || null,
+            changed: results.filter((entry) => entry.ok).map((entry) => nameOf(entry.guildId)),
+            failed: failed.map((entry) => ({ guild: nameOf(entry.guildId), error: entry.error })),
+          },
+        };
       }
       case 'set_energy': {
         if (!this.deps.humanState) {
@@ -3498,6 +3512,95 @@ export class AgentService implements AgentToolPort {
           detail: { count: messageIds.length, reason: event.reason ?? event.goal },
         });
         return { kind: 'write', sent: true, ok: true, result: { messageIds } };
+      }
+      case 'send_after': {
+        const text = stringArg(args.text);
+        if (!text) {
+          return { kind: 'write', sent: false, ok: false, error: 'falta el texto' };
+        }
+        const delaySeconds = Math.max(
+          2,
+          Math.min(180, Number(args.delaySeconds) || SEND_AFTER_DEFAULT_SECONDS),
+        );
+        const channel = await this.resolveTextChannel(
+          stringArg(args.channelId) ?? event.channelId,
+          event,
+        );
+        if (!channel || typeof channel.send !== 'function') {
+          return { kind: 'write', sent: false, ok: false, error: 'canal no disponible' };
+        }
+        const clean = this.cleanTextForSend(event, text, 'send_after');
+        if (!clean) {
+          return { kind: 'write', sent: false, ok: false, error: 'mensaje vacío' };
+        }
+        const guard = this.guardOutgoingText({
+          tool: 'send_after',
+          texts: [clean],
+          channelId: channel.id,
+          event,
+          settings,
+          now,
+        });
+        if (guard.blocked) {
+          return {
+            kind: 'write',
+            sent: false,
+            ok: false,
+            error: guard.message,
+            blocked: true,
+          };
+        }
+        const replyTo = stringArg(args.replyToMessageId);
+        this.textSends.set(event, (this.textSends.get(event) ?? 0) + 1);
+        const timer = setTimeout(() => {
+          void (async () => {
+            try {
+              const typing = (channel as unknown as { sendTyping?: () => Promise<void> })
+                .sendTyping;
+              if (typeof typing === 'function') await typing.call(channel).catch(() => {});
+              const body = trimIncompleteEnding(stripResidualDirectives(clean));
+              const sent = await channel.send({
+                content: truncate(body, MAX_AGENT_TEXT),
+                ...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false } } : {}),
+                allowedMentions: { parse: [] },
+              });
+              this.deps.memory.recordMessage({
+                id: sent.id,
+                channelId: channel.id,
+                guildId: event.guildId,
+                userId: this.deps.client.user?.id ?? 'bot',
+                authorName: settings.identity.name,
+                role: 'assistant',
+                content: truncate(body, MAX_AGENT_TEXT),
+                isDm: !event.guildId,
+              });
+              this.deps.memory.audit({
+                actor: settings.identity.name,
+                action: 'agent.send_after',
+                target: channel.id,
+                detail: { messageId: sent.id, delaySeconds, ok: true },
+              });
+            } catch (error) {
+              this.deps.memory.audit({
+                actor: settings.identity.name,
+                action: 'agent.send_after',
+                target: channel.id,
+                detail: {
+                  delaySeconds,
+                  ok: false,
+                  error: error instanceof Error ? error.message : 'error al enviar',
+                },
+              });
+            }
+          })();
+        }, delaySeconds * 1_000);
+        timer.unref?.();
+        return {
+          kind: 'write',
+          sent: false,
+          ok: true,
+          result: { scheduledInSeconds: delaySeconds },
+        };
       }
       case 'send_followup': {
         if (event.type !== 'after_reply') {
@@ -6998,6 +7101,49 @@ export class AgentService implements AgentToolPort {
    * el actual y los que `@everyone` puede ver; excluye los de política `off`.
    * En MD no hay conjunto (undefined) y no se filtra.
    */
+  /**
+   * Servidores donde aplicar un cambio. Acepta ids o nombres sueltos, y si no
+   * se indica nada usa el servidor del mensaje. Sirve también desde un MD.
+   */
+  private resolveGuildTargets(
+    requested: unknown,
+    event: AgentEvent,
+  ): Array<{ id: string; name: string }> {
+    const raw = Array.isArray(requested)
+      ? requested
+      : typeof requested === 'string'
+        ? [requested]
+        : [];
+    const wanted = raw
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean);
+    if (wanted.length === 0) {
+      if (!event.guildId) return [];
+      const only = this.deps.client.guilds.cache.get(event.guildId);
+      return only ? [{ id: only.id, name: only.name }] : [];
+    }
+    const guilds = [...this.deps.client.guilds.cache.values()].map((guild) => ({
+      id: guild.id,
+      name: guild.name,
+    }));
+    const found = new Map<string, { id: string; name: string }>();
+    for (const term of wanted) {
+      const lower = term.toLowerCase();
+      const bare = normalize(lower).replace(/\s+/g, ' ').trim();
+      const matches = guilds.filter((guild) => {
+        const name = normalize(guild.name.toLowerCase()).replace(/\s+/g, ' ').trim();
+        return (
+          guild.id === term ||
+          name === bare ||
+          name.includes(bare) ||
+          bare.includes(name)
+        );
+      });
+      for (const match of matches) found.set(match.id, match);
+    }
+    return [...found.values()];
+  }
+
   private visibleChannelIdsFor(event: AgentEvent): Set<string> | undefined {
     if (!event.guildId || !event.channelId) return undefined;
     const guild = this.deps.client.guilds.cache.get(event.guildId);
