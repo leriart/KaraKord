@@ -321,6 +321,21 @@ describe('encargo de dibujos idempotente por mensaje', () => {
     expect(planAsksQuestion([{ tool: 'draw_image', args: { prompt: 'un gato' } }])).toBe(false);
   });
 
+  it('no deja anunciar un dibujo que no encargó', async () => {
+    const { agent, sent } = build();
+    const result = await agent.executeTool(
+      'send_message',
+      { text: 'Ya me puse a dibujarte, te la mando en cuanto salga.' },
+      event,
+    );
+    expect(result.kind).toBe('write');
+    if (result.kind === 'write') {
+      expect((result as { blocked?: boolean }).blocked).toBe(true);
+      expect(String(result.error)).toMatch(/No anuncies un dibujo/);
+    }
+    expect(sent).toHaveLength(0);
+  });
+
   it('no dibuja un «lo mismo de antes» sin referencia ni ficha: pregunta antes', async () => {
     const { agent, jobs } = build();
     const result = await agent.executeTool(

@@ -1678,6 +1678,22 @@ export class AgentService implements AgentToolPort {
     // herramientas de voz ya acotan rondas y entregas. Solo se limpian
     // directivas en `cleanTextForSend`.
     if (event.type === 'voice') return { blocked: false };
+    // No anunciar un dibujo que no se encargó: decía «ya me puse a dibujarme»
+    // sin haber llamado a la herramienta y la imagen nunca salía.
+    if (texts.some((text) => promisesDrawing(text))) {
+      const working = (this.deps.image?.listJobs?.(30) ?? []).some(
+        (job) =>
+          job.channelId === channelId && (job.status === 'queued' || job.status === 'running'),
+      );
+      if (!working) {
+        return {
+          blocked: true,
+          reason: 'promise_without_drawing',
+          message:
+            'No anuncies un dibujo que no encargaste: primero llama a draw_image en este turno y luego avisa. Si ya lo encargaste, espera a que salga antes de decir que está en camino.',
+        };
+      }
+    }
     const trigger = followUpTriggerFor(event);
     const isFollowUpTool = tool === 'send_followup';
     const initiative = event.type === 'scheduled' || event.autonomous === true;
@@ -7570,6 +7586,14 @@ export class AgentService implements AgentToolPort {
   }
 }
 
+
+
+/** ¿El texto promete un dibujo en camino? */
+export function promisesDrawing(text: string): boolean {
+  return /(ya (me )?(puse|estoy) (a )?dibuj|lo estoy dibujando|te la mando (en cuanto|cuando|apenas)|en cuanto (salga|termine)|ya casi (sale|termina) el dibujo|te la mando al rato)/iu.test(
+    text,
+  );
+}
 
 /** Herramientas que mandan texto y pueden llevar una pregunta. */
 const TEXT_SEND_TOOLS = new Set([
