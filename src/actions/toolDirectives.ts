@@ -73,6 +73,7 @@ export function parseTextualToolCalls(
  */
 export function stripResidualDirectives(text: string): string {
   const complete = text.replace(/\[\[\s*[a-zA-Z_][\w-]*(?:\s+[\s\S]*?)?\]\]/g, '');
-  const partial = complete.replace(/\[\[\s*[a-zA-Z_][\w-]*\s+[\s\S]*$/g, '');
+  // También cubre el marcador cortado sin argumentos: «hola [[reply_to».
+  const partial = complete.replace(/\[\[\s*[a-zA-Z_][\w-]*(?:[\s:][\s\S]*)?$/g, '');
   return cleanText(partial);
 }

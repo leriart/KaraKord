@@ -43,5 +43,9 @@ describe('directivas de herramientas escritas como texto', () => {
     );
     expect(stripResidualDirectives('[[send_voice_note text="x" userId="1"')).toBe('');
     expect(stripResidualDirectives('[[voice]]')).toBe('');
+    expect(stripResidualDirectives('Te aviso cuando salga.\n\n[[reply_to')).toBe(
+      'Te aviso cuando salga.',
+    );
+    expect(stripResidualDirectives('hola [[reply_to:')).toBe('hola');
   });
 });

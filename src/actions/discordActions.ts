@@ -261,7 +261,7 @@ const INTERNAL_DIRECTIVE_PATTERN =
 export function sanitizeOutgoingText(text: unknown): string {
   if (typeof text !== 'string') return '';
   const stripped = stripResidualDirectives(text);
-  return stripped.replace(/\[\[\s*[a-zA-Z_][\w-]*(?:\s[^\]\n]*)?$/g, '').trim();
+  return stripped.replace(/\[\[\s*[a-zA-Z_][\w-]*(?:[\s:][^\]\n]*)?$/g, '').trim();
 }
 
 /**
