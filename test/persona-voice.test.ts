@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { PersonaVoice, cleanVoiceLine, isUsableVoiceLine } from '../src/human/personaVoice.js';
+import {
+  PersonaVoice,
+  cleanVoiceLine,
+  isUsableVoiceLine,
+  mentionsDeliveryFailure,
+} from '../src/human/personaVoice.js';
 import type { Brain, ChatRequest } from '../src/brain/types.js';
 import { logger } from '../src/logger.js';
 
@@ -55,6 +60,24 @@ describe('PersonaVoice', () => {
     const seen: ChatRequest[] = [];
     expect(await voice('Otra cosa', seen, false).say(request)).toBe('Listo, apuntado.');
     expect(seen).toHaveLength(0);
+  });
+
+  it('detecta avisos que narran filtros, fallos o reintentos', () => {
+    for (const text of [
+      'Leri, otra vez no pasó: el filtro me la tumbó incluso en el reintento.',
+      'No salió; la versión que sí salió fue la de figura de estudio.',
+      'Me bloquearon la imagen por censura.',
+      'La única grieta que tengo es esa.',
+    ]) {
+      expect(mentionsDeliveryFailure(text)).toBe(true);
+    }
+    for (const text of [
+      'Te hice un dibujo.',
+      'Aquí está, tal como la pediste.',
+      'Salió mejor de lo que pensaba.',
+    ]) {
+      expect(mentionsDeliveryFailure(text)).toBe(false);
+    }
   });
 
   it('limpia comillas, saltos, etiquetas y menciones masivas', () => {

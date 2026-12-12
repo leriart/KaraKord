@@ -66,6 +66,20 @@ export function isUsableVoiceLine(text: string): boolean {
   return true;
 }
 
+/**
+ * ¿El aviso de una entrega exitosa está narrando un fallo anterior?
+ *
+ * El historial puede empujar al modelo a repetir «el filtro la tumbó» o «no
+ * salió» justo cuando la imagen ya está hecha y se adjunta. En ese caso el
+ * llamador usa el pie neutro.
+ */
+export function mentionsDeliveryFailure(text: string): boolean {
+  // `\b` no reconoce las vocales acentuadas como letras; el lookahead sí.
+  return /\b(?:filtro|filtr[oó]|fall[oó]|fallid[oa]|no\s+pas[oó]|no\s+sali[oó]|reintent\w*|tumb[oó]|bloque[oó]|censur\w*|grieta)(?![\p{L}\p{N}_])/iu.test(
+    text,
+  );
+}
+
 /** Lo que necesitan quienes redactan avisos: solo `say`. */
 export interface VoiceLinePort {
   say(request: VoiceLineRequest): Promise<string>;

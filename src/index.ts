@@ -25,7 +25,7 @@ import { OpinionStore } from './human/opinions.js';
 import { LifeJournal } from './human/life.js';
 import { buildLifeContext } from './human/lifeContext.js';
 import { BondMemory } from './memory/bonds.js';
-import { PersonaVoice } from './human/personaVoice.js';
+import { PersonaVoice, mentionsDeliveryFailure } from './human/personaVoice.js';
 import { SelfMemory } from './human/selfMemory.js';
 import { analyzeChatStyle, describeChatStyle, replyLengthBudget } from './human/mirror.js';
 import { detectHumor, humorLicense } from './human/humor.js';
@@ -1098,10 +1098,11 @@ async function main(): Promise<void> {
           const spoken = await personaVoice.say({
                 situation:
                   result.corrections > 0
-                    ? 'Acabas de terminar de corregir un dibujo y lo entregas.'
-                    : 'Acabas de terminar un dibujo y lo entregas.',
+                    ? 'Acabas de terminar de corregir un dibujo; el resultado salió bien y lo entregas ahora. No hubo error.'
+                    : 'Acabas de terminar un dibujo; el resultado salió bien y lo entregas ahora. No hubo error.',
                 facts: {
                   dibujo: result.prompt.slice(0, 200),
+                  estado: 'listo y entregado',
                   ...(job.guildId ? {} : { por_privado: 'sí' }),
                 },
                 fallback: captionFallback,
@@ -1109,7 +1110,19 @@ async function main(): Promise<void> {
                 ...(job.guildId ? { guildId: job.guildId } : {}),
               });
           // Nada de directivas internas visibles en la entrega automática.
-          const caption = stripResidualDirectives(spoken) || captionFallback;
+          const rawCaption = stripResidualDirectives(spoken) || captionFallback;
+          // El historial puede empujar al modelo a repetir un fallo anterior.
+          // Si pasa, el pie neutro evita decir «el filtro la tumbó» junto a una
+          // imagen que sí se generó y se está entregando.
+          const caption = mentionsDeliveryFailure(rawCaption)
+            ? captionFallback
+            : rawCaption;
+          if (caption !== rawCaption) {
+            logger.debug(
+              { jobId: job.id, imageId: result.id },
+              'Aviso de entrega reemplazado: hablaba de filtros o fallos',
+            );
+          }
           const payload = { content: caption, files: [result.path] };
           let sent: { id: string } | null = null;
           try {
