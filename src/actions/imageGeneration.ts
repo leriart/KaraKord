@@ -531,13 +531,29 @@ export class ImageGenerationService {
     // Se deduplica al final, así que una misma imagen no ocupa dos huecos.
     const sent = input.referenceUrls ?? [];
     const explicit = input.references ?? [];
-    // Con referencias explícitas también se completa con el panel: la imagen
-    // enviada ocupa el primer puesto y las del panel rellenan el resto.
+    const hasSubjectPhoto = sent.length > 0 || explicit.length > 0;
+    // Con foto de la persona, el panel solo aporta un poco de estilo: cuatro
+    // referencias ajenas diluían la suya y el resultado no se parecía a nadie.
+    // Se dejan sus fotos + 2 del panel, con el tope global.
+    const ownPhotos = explicit.length > 0 ? explicit.length : sent.length;
+    const panelCap = hasSubjectPhoto
+      ? Math.min(MAX_REFERENCES, Math.max(2, ownPhotos + 2))
+      : MAX_REFERENCES;
     const references = dedupeReferences(
       explicit.length > 0
-        ? [...explicit, ...(await this.loadReferencePool(config))]
-        : await this.loadReferences(config, parent?.path, sent),
-      MAX_REFERENCES,
+        ? [...explicit, ...(await this.loadReferencePool(config))].slice(0, panelCap)
+        : (await this.loadReferences(config, parent?.path, sent)).slice(0, panelCap),
+      panelCap,
+    );
+    this.deps.logger.info(
+      {
+        sent: sent.length,
+        explicit: explicit.length,
+        parent: Boolean(parent?.path),
+        total: references.length,
+        subject: hasSubjectPhoto,
+      },
+      'Referencias del dibujo',
     );
     // El prompt final lo escribe un modelo que ve las referencias; si falla,
     // se usa tal cual lo pidió la persona.
@@ -556,7 +572,13 @@ export class ImageGenerationService {
         );
       }
     }
-    const fullPrompt = this.buildPrompt(finalPrompt, Boolean(parent), references.length, input.nsfw === true);
+    const fullPrompt = this.buildPrompt(
+      finalPrompt,
+      Boolean(parent),
+      references.length,
+      input.nsfw === true,
+      hasSubjectPhoto,
+    );
     const { data, model, providerId } = config.localEnabled
       ? await this.requestLocal(config, fullPrompt, references, input.engineOverride, input.nsfw)
       : cloudTarget
@@ -972,10 +994,21 @@ export class ImageGenerationService {
    * Cuando `nsfw === true` se fuerza una descripción muy explícita de anatomía
    * (genitales, pezones, detalles sexuales) para que el modelo no los suavice.
    */
-  private buildPrompt(prompt: string, correction: boolean, references: number, nsfw = false): string {
-    const style = references
-      ? 'Mantén exactamente el estilo de las imágenes de referencia: misma técnica de dibujo, línea, paleta, proporciones y textura. No copies la composición ni el personaje; haz una ilustración original.'
-      : 'Dibujo digital original hecho a mano, estilo ilustración personal, línea limpia, paleta intensa y expresiva.';
+  private buildPrompt(
+    prompt: string,
+    correction: boolean,
+    references: number,
+    nsfw = false,
+    subjectReference = false,
+  ): string {
+    // Con una foto enviada por la persona, la referencia manda sobre el
+    // personaje: se conserva su identidad y no se inventa otro. Sin foto,
+    // las referencias del panel son solo de estilo.
+    const style = subjectReference
+      ? 'Usa la imagen de referencia como base del personaje: conserva su rostro, rasgos, color de pelo, complexión, ropa y accesorios. Adapta la pose y la escena a la indicación sin cambiar quién es.'
+      : references
+        ? 'Mantén exactamente el estilo de las imágenes de referencia: misma técnica de dibujo, línea, paleta, proporciones y textura. No copies la composición ni el personaje; haz una ilustración original.'
+        : 'Dibujo digital original hecho a mano, estilo ilustración personal, línea limpia, paleta intensa y expresiva.';
 
     const base = [
       correction
