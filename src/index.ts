@@ -1100,7 +1100,9 @@ async function main(): Promise<void> {
           // Siempre en su voz: el texto fijo delataba que no era ella.
           void recentRequest;
           const captionFallback = result.corrections > 0 ? 'Corregí el dibujo.' : 'Te hice un dibujo.';
-          const spoken = await personaVoice.say({
+          // Adulto en su canal: se publica la imagen sola, sin pie de texto.
+          const silentNsfw = Boolean(result.nsfw) && Boolean(job.guildId);
+          const spoken = silentNsfw ? null : await personaVoice.say({
                 situation:
                   result.corrections > 0
                     ? 'Acabas de terminar de corregir un dibujo; el resultado salió bien y lo entregas ahora. No hubo error.'
@@ -1115,7 +1117,7 @@ async function main(): Promise<void> {
                 ...(job.guildId ? { guildId: job.guildId } : {}),
               });
           // Nada de directivas internas visibles en la entrega automática.
-          const rawCaption = stripResidualDirectives(spoken) || captionFallback;
+          const rawCaption = stripResidualDirectives(spoken ?? '') || captionFallback;
           // El historial puede empujar al modelo a repetir un fallo anterior.
           // Si pasa, el pie neutro evita decir «el filtro la tumbó» junto a una
           // imagen que sí se generó y se está entregando.
@@ -1128,7 +1130,9 @@ async function main(): Promise<void> {
               'Aviso de entrega reemplazado: hablaba de filtros o fallos',
             );
           }
-          const payload = { content: caption, files: [result.path] };
+          const payload = silentNsfw
+            ? { files: [result.path] }
+            : { content: caption, files: [result.path] };
           let sent: { id: string } | null = null;
           try {
             if (job.guildId) {

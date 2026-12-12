@@ -4073,6 +4073,9 @@ export class AgentService implements AgentToolPort {
         const destino = recipient ? `dm:${recipient}` : canonicalDestination(channel!, event);
         // Un dibujo adulto no sale del canal autorizado: lista del panel +
         // flag 18+ de Discord. En MD se permite porque va a una persona.
+        // Un dibujo adulto en su canal se publica sin pie de texto: allí se va
+        // a ver la imagen, no a leer un comentario.
+        const silentNsfw = Boolean(record.nsfw) && !recipient;
         if (record.nsfw && !recipient) {
           const issue = nsfwDeliveryIssue({
             isDm: false,
@@ -4277,7 +4280,7 @@ export class AgentService implements AgentToolPort {
           stringArg(args.caption) ?? this.pendingCaptionFor(record.id) ?? 'Te hice un dibujo.',
           400,
         );
-        if (!this.recentlyDrew(event)) {
+        if (!silentNsfw && !this.recentlyDrew(event)) {
           const line = await this.deps.voiceLine?.say({
             situation: 'Acabas de publicar un dibujo en un canal.',
             facts: {
@@ -4310,7 +4313,9 @@ export class AgentService implements AgentToolPort {
         }
         let sent: { id: string };
         try {
-          sent = await channel!.send({ content: caption, files: [record.path] });
+          sent = await channel!.send(
+            silentNsfw ? { files: [record.path] } : { content: caption, files: [record.path] },
+          );
         } catch (error) {
           if (!effectiveResend) this.deps.image.releaseDelivery(record.id, destino);
           return {
@@ -4334,7 +4339,9 @@ export class AgentService implements AgentToolPort {
         await this.recordDelivered(
           channel!,
           sent.id,
-          `[Envié un dibujo: ${truncate(caption, 160)}]`,
+          silentNsfw
+            ? '[Envié un dibujo a un canal NSFW, sin texto]'
+            : `[Envié un dibujo: ${truncate(caption, 160)}]`,
           [galleryAttachment(record.id)],
         );
         if (channel!.id !== event.channelId) {

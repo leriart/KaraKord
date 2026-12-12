@@ -23,6 +23,8 @@ interface BuildOptions {
   dm?: boolean;
   /** Archivos que devuelve el mensaje de origen de forward_files. */
   forwardFiles?: string[];
+  /** El canal está marcado 18+ en Discord. */
+  channelNsfw?: boolean;
 }
 
 function build(options: BuildOptions = {}) {
@@ -33,6 +35,7 @@ function build(options: BuildOptions = {}) {
     id: CHANNEL,
     name: 'general',
     type: options.dm ? 1 : 0,
+    nsfw: options.channelNsfw === true,
     ...(options.dm ? { recipientId: OWNER } : { guildId: GUILD }),
     isVoiceBased: () => false,
     send: async (payload: { content?: string; files?: unknown[] }) => {
@@ -649,5 +652,25 @@ describe('contexto de dibujos recientes', () => {
       }),
       expect.objectContaining({ id: 'img-2', delivered: false, deliveredTo: [] }),
     ]);
+  });
+});
+
+describe('entrega de dibujos adultos', () => {
+  it('en un canal NSFW autorizado se publica sin texto', async () => {
+    const { agent, sent } = build({ channelNsfw: true, records: { [IMAGE]: { nsfw: true } } });
+    env.settings.update({ access: { nsfwChannels: [CHANNEL] } });
+    const result = await agent.executeTool('send_image', { imageId: IMAGE }, event);
+    expect(result.kind).toBe('write');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.content).toBe('');
+    expect(sent[0]?.files).toHaveLength(1);
+  });
+
+  it('en un canal sin autorización no se envía nada', async () => {
+    const { agent, sent } = build({ channelNsfw: true, records: { [IMAGE]: { nsfw: true } } });
+    const result = await agent.executeTool('send_image', { imageId: IMAGE }, event);
+    expect(result.kind).toBe('read');
+    if (result.kind === 'read') expect(String(result.value.error)).toMatch(/no está autorizado/);
+    expect(sent).toHaveLength(0);
   });
 });
