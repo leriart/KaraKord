@@ -366,6 +366,31 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     ),
   },
   {
+    name: 'research',
+    description:
+      'Investigar un tema a fondo: hace varias búsquedas, reúne fuentes y devuelve un resumen. Úsalo cuando una sola búsqueda no baste (noticias, comparativas, contexto amplio).',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      { topic: string('Tema o pregunta a investigar.') },
+      ['topic'],
+    ),
+  },
+  {
+    name: 'read_page',
+    description:
+      'Abrir una web con un navegador real y devolver su texto ya renderizado. Úsalo cuando read_link devuelva poco o nada porque la página carga con JavaScript.',
+    readOnly: true,
+    reply: true,
+    parameters: object(
+      {
+        url: string('URL completa que empiece por http:// o https://.'),
+        maxChars: integer('Máximo de caracteres a devolver (por defecto 6000).', 500, 20000),
+      },
+      ['url'],
+    ),
+  },
+  {
     name: 'look_around',
     description:
       'Ver quién está conectado, su estado, su actividad y quién está en canales de voz.',

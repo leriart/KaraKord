@@ -7,6 +7,7 @@ import { Db } from './memory/db.js';
 import { EmbeddingService } from './memory/embeddings.js';
 import { MemoryStore } from './memory/store.js';
 import { KnowledgeService } from './memory/knowledge.js';
+import { consolidateMemory } from './memory/dreaming.js';
 import { SocialMemory } from './memory/social.js';
 import { describeOwnActions } from './human/ownActions.js';
 import { pickPendingChat } from './filter/pendingChats.js';
@@ -1250,6 +1251,10 @@ async function main(): Promise<void> {
       async () => {
         const episodes = await summaries.runDaily();
         logger.info({ episodes: episodes.length }, 'Resumen diario completado');
+        // Consolidación: lo que no se refuerza pierde fuerza y lo que queda
+        // sin sustancia se archiva. Nunca toca lo que dijo el usuario.
+        const consolidated = consolidateMemory(db);
+        logger.info(consolidated, 'Consolidación de memoria');
       },
     ),
     // Resumen rodante: mantiene fresco el contexto de los canales con actividad
