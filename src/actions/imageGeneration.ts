@@ -1377,6 +1377,12 @@ export class ImageGenerationService {
       correction
         ? 'Corrige el dibujo anterior siguiendo la indicación, manteniendo el mismo estilo y personaje.'
         : 'Dibuja lo que se pide.',
+      ...(withStyleReference
+        ? [
+            'ESTILO OBLIGATORIO: la imagen adjunta define el trazo, la paleta y el sombreado. ' +
+              'Cópialos exactamente; no los suavices ni los cambies por un acabado genérico.',
+          ]
+        : []),
       style,
       `Indicación: ${prompt}`,
     ];

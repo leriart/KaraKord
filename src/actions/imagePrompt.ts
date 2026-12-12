@@ -116,7 +116,15 @@ export async function composeImagePrompt(input: ComposeImagePromptInput): Promis
       })),
     ];
     if (styleHint) {
-      parts.push({ type: 'text' as const, text: `Estilo base a respetar: ${styleHint}` });
+      // El estilo va primero y como orden, no como sugerencia: si va al final
+      // el modelo lo ignora y devuelve un acabado genérico.
+      parts.unshift({
+        type: 'text' as const,
+        text:
+          'ESTILO OBLIGATORIO (manda sobre cualquier otro acabado): ' +
+          styleHint +
+          ' El prompt final debe describir exactamente este estilo.',
+      });
     }
 
     const messages: ChatMessage[] = [
