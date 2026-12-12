@@ -3491,10 +3491,17 @@ export class VoiceManager {
           .map((entry) => entry.speakerId)
           .filter((id) => Boolean(id)),
       );
-      const crosstalk = groupCall && !addressed && recentSpeakers.size >= 3;
+      // Un saludo al grupo también es una invitación: antes se quedaba callada
+      // en cuanto había tres personas hablando.
+      const greeted =
+        /^\s*(hola+|buenas|buenos d[ií]as|buen d[ií]a|qu[eé] tal|saludos|hey|hello|hi|guten morgen|morning|buenas tardes|buenas noches)\b/i.test(
+          query,
+        );
+      const crosstalk = groupCall && !addressed && !greeted && recentSpeakers.size >= 3;
       const wordsInTurn = query.trim().split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
       const likelyInvitation =
         kind === 'question' ||
+        greeted ||
         wordsInTurn >= 8 ||
         session.timeline.silenceMs() > 2_500 ||
         voiceSettings.respondToAll === true;
@@ -3506,7 +3513,9 @@ export class VoiceManager {
         SECOND_PERSON_TO_BOT_RE.test(query);
       const fallbackRespond =
         !addressedToOther &&
-        (addressed || soloCall || (groupCall && (voiceSettings.respondToAll || directQuestion)));
+        (addressed ||
+          soloCall ||
+          (groupCall && (voiceSettings.respondToAll || directQuestion || greeted)));
       // La mencion directa se responde siempre. Todo lo demas pasa por el
       // jurado, tambien el 1:1: una persona no contesta cada "mmm" ni cada
       // risa, pero puede tener curiosidad y sumarse cuando aporta.
@@ -5423,7 +5432,7 @@ export class VoiceManager {
       relationship ? `Relacion: calidez ${relationship.warmth.toFixed(2)}, familiaridad ${relationship.familiarity.toFixed(2)}.` : '',
       input.soloCall
         ? 'En 1:1 suele responderse, pero si es una muletilla, una risa, una repeticion o no aporta nada, puedes callar.'
-        : 'En grupo no interrumpas una conversacion ajena muy activa; si el turno va para otra persona, solo sumate si aportas algo distinto.',
+        : 'En grupo no interrumpas una conversacion ajena muy activa; si el turno va para otra persona, solo sumate si aportas algo distinto. Si es un saludo al grupo o una pregunta abierta, responde breve: es una invitacion.',
       input.respondToAll === true
         ? 'La configuracion prefiere que respondas a casi todo, pero igual usa criterio.'
         : '',
